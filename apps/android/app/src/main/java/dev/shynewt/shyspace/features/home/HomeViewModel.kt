@@ -3,6 +3,7 @@ package dev.shynewt.shyspace.features.home
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.shynewt.shyspace.core.ShyCore
+import dev.shynewt.shyspace.core.WorkspaceHandle
 import dev.shynewt.shyspace.core.coreCall
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,7 +41,7 @@ class HomeViewModel(private val core: ShyCore) : ViewModel() {
     private val mutableState = MutableStateFlow<HomeState>(HomeState.Loading)
     val state: StateFlow<HomeState> = mutableState.asStateFlow()
     /** The handle on the workspace shown, released when another replaces it or Home ends. */
-    private var shown: ShyWorkspace? = null
+    private var shown: WorkspaceHandle? = null
     /** Keeps the shown workspace current; stopped before its handle is released. */
     private var showing: Job? = null
 
@@ -55,7 +56,9 @@ class HomeViewModel(private val core: ShyCore) : ViewModel() {
             val workspace = coreCall({ reason -> mutableState.value = HomeState.NoWorkspace(createError = reason) }) {
                 core.app.createWorkspace(workspaceName, memberName, bucket)
             } ?: return@launch
-            show(workspace, emptyList())
+            val workspaceId = workspace.workspaceId()
+            workspace.close()
+            show(workspaceId, emptyList())
         }
     }
 
@@ -68,7 +71,7 @@ class HomeViewModel(private val core: ShyCore) : ViewModel() {
     private suspend fun open() {
         val failures = coreCall(::fail) { core.app.openAll() } ?: return
         val listed = coreCall(::fail) { core.app.workspaces() } ?: return
-        val first = listed.firstOrNull()?.let { core.app.workspace(it.workspaceId) }
+        val first = listed.firstOrNull()?.workspaceId?.takeIf { id -> failures.none { it.workspaceId == id } }
         if (first == null) {
             mutableState.value = if (failures.isEmpty()) HomeState.NoWorkspace() else HomeState.Failed(failures.describe())
             return
@@ -76,30 +79,39 @@ class HomeViewModel(private val core: ShyCore) : ViewModel() {
         show(first, failures)
     }
 
-    private fun show(workspace: ShyWorkspace, failures: List<OpenFailure>) {
-        showing?.cancel()
-        shown?.close()
-        shown = workspace
+    private fun show(workspaceId: String, failures: List<OpenFailure>) {
+        stopShowing()
+        // A link that ended takes the reading workspace away with nothing joined: load again, and
+        // the welcome screen shows the core's reason.
+        val handle = WorkspaceHandle(core, workspaceId, onFailure = ::fail, onClosed = ::retry)
+        shown = handle
         showing = viewModelScope.launch {
-            core.changes(workspace).collect { change ->
+            handle.changes().collect { change ->
                 if (change is Change.Channels || change is Change.Messages || change is Change.Members || change is Change.Sync) {
-                    val channels = coreCall(::fail) { workspace.channels() } ?: return@collect
-                    val members = coreCall(::fail) { workspace.members() } ?: return@collect
-                    mutableState.value = HomeState.Ready(
-                        workspaceId = workspace.workspaceId(),
-                        workspaceName = workspace.name(),
-                        channels = channels,
-                        members = members,
-                        openFailures = failures,
-                    )
+                    handle.withWorkspace { workspace -> showReady(workspace, failures) }
                 }
             }
         }
     }
 
-    override fun onCleared() {
+    private suspend fun showReady(workspace: ShyWorkspace, failures: List<OpenFailure>) {
+        val channels = coreCall(::fail) { workspace.channels() } ?: return
+        val members = coreCall(::fail) { workspace.members() } ?: return
+        mutableState.value = HomeState.Ready(
+            workspaceId = workspace.workspaceId(),
+            workspaceName = workspace.name(),
+            channels = channels,
+            members = members,
+            openFailures = failures,
+        )
+    }
+
+    override fun onCleared() = stopShowing()
+
+    private fun stopShowing() {
         showing?.cancel()
         shown?.close()
+        shown = null
     }
 
     private fun fail(reason: String) {
