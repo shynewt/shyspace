@@ -4,16 +4,19 @@ import dev.shynewt.shyspace.MainThreadRule
 import dev.shynewt.shyspace.createAcme
 import dev.shynewt.shyspace.features.home.HomeState
 import dev.shynewt.shyspace.features.home.HomeViewModel
+import dev.shynewt.shyspace.features.home.workspaceToShow
 import dev.shynewt.shyspace.testCore
 import dev.shynewt.shyspace.unusedBucket
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import uniffi.shy_core.WorkspaceItem
+import uniffi.shy_ffi.OpenFailure
 
 class HomeViewModelTest {
     @get:Rule
@@ -69,5 +72,18 @@ class HomeViewModelTest {
         delay(500)
 
         assertEquals("Beta", (home.state.value as HomeState.Ready).workspaceName)
+    }
+
+    @Test
+    fun homeOpensOnTheWorkspaceALinkJustOpened() {
+        fun listed(id: String, isReading: Boolean) =
+            WorkspaceItem(workspaceId = id, name = id, icon = null, isLive = true, isMuted = false, isReading = isReading)
+        val acme = listed("acme", isReading = false)
+        val linking = listed("linking", isReading = true)
+
+        assertEquals("linking", workspaceToShow(listOf(acme, linking), failures = emptyList()))
+        assertEquals("acme", workspaceToShow(listOf(acme), failures = emptyList()))
+        assertEquals(null, workspaceToShow(listOf(acme), failures = listOf(OpenFailure("acme", "The bucket can't be reached."))))
+        assertEquals(null, workspaceToShow(emptyList(), failures = emptyList()))
     }
 }

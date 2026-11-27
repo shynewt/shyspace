@@ -5,6 +5,9 @@ import dev.shynewt.shyspace.features.onboarding.LinkCheck
 import dev.shynewt.shyspace.features.onboarding.LinkStep
 import dev.shynewt.shyspace.features.onboarding.LinkViewModel
 import dev.shynewt.shyspace.features.onboarding.PhoneLinking
+import dev.shynewt.shyspace.features.onboarding.PickedUpLink
+import dev.shynewt.shyspace.features.onboarding.RestartCheck
+import dev.shynewt.shyspace.features.onboarding.StopOutcome
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -37,9 +40,22 @@ class LinkViewModelTest {
 
         override suspend fun waitForLinkHandover(): String = handover.await()
 
-        override suspend fun cancelLink() {
+        override suspend fun waitUntilLinked() = error("the link screen doesn't wait to be added")
+
+        /** What a stop finds. */
+        var stopOutcome: StopOutcome = StopOutcome.Stopped
+
+        /** Where a resumed link stands, one answer per ask. */
+        val rechecks = ArrayDeque<RestartCheck>()
+
+        override suspend fun cancelLink(): StopOutcome {
             synchronized(calls) { calls += "cancel" }
+            return stopOutcome
         }
+
+        override suspend fun resumeLink(): PickedUpLink? = error("the link screen doesn't resume links")
+
+        override suspend fun recheckLink(): RestartCheck = synchronized(rechecks) { rechecks.removeFirst() }
 
         fun callsSoFar() = synchronized(calls) { calls.toList() }
     }
@@ -142,5 +158,53 @@ class LinkViewModelTest {
         stepWhere { it is LinkStep.Checking }
 
         assertEquals(listOf("begin shy-link-1234"), linking.callsSoFar())
+    }
+
+    @Test
+    fun aResumedLinkShowsItsNumberOnceTheCoreHasOneThenReads() = runBlocking {
+        synchronized(linking.rechecks) { linking.rechecks += listOf(RestartCheck.NotYet, RestartCheck.ShowNumber("482917")) }
+
+        link.resume()
+        assertEquals(LinkStep.Waiting, link.step.value)
+
+        stepWhere { it == LinkStep.Checking("482917") }
+        linking.handover.complete("w1")
+        stepWhere { it == LinkStep.Reading("w1") }
+        Unit
+    }
+
+    @Test
+    fun aResumedLinkAlreadyConfirmedWaitsForItsHandover() = runBlocking {
+        synchronized(linking.rechecks) { linking.rechecks += RestartCheck.Confirmed }
+        linking.handover.complete("w1")
+
+        link.resume()
+
+        stepWhere { it == LinkStep.Reading("w1") }
+        Unit
+    }
+
+    @Test
+    fun aStopThatFindsThePhoneAlreadyJoinedSaysSo() = runBlocking {
+        linking.stopOutcome = StopOutcome.AlreadyJoined("w1")
+        link.codeSubmitted("shy-link-1234")
+        withTimeout(5_000) { while (linking.callsSoFar().isEmpty()) delay(10) }
+
+        assertEquals(StopOutcome.AlreadyJoined("w1"), link.stop())
+    }
+
+    @Test
+    fun aRebuiltScreenDoesNotPickUpTheLinkAgainAfterStartingAgain() = runBlocking {
+        synchronized(linking.rechecks) { linking.rechecks += listOf(RestartCheck.Confirmed, RestartCheck.Confirmed) }
+        linking.handover.completeExceptionally(ShyException.Failed("Your other device stopped the link. Nothing was shared."))
+        link.resume()
+        stepWhere { it is LinkStep.Ended }
+        link.startAgain()
+
+        // A turned phone rebuilds the screen, which asks to resume again.
+        link.resume()
+
+        assertEquals(LinkStep.EnterCode(), link.step.value)
+        assertEquals(1, synchronized(linking.rechecks) { linking.rechecks.size })
     }
 }

@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import dev.shynewt.shyspace.core.coreCall
 import uniffi.shy_ffi.ShyException
 import dev.shynewt.shyspace.core.reason
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -15,6 +16,7 @@ import kotlinx.coroutines.launch
 class LinkViewModel(private val linking: PhoneLinking) : ViewModel() {
     private val mutableStep = MutableStateFlow<LinkStep>(LinkStep.EnterCode())
     val step: StateFlow<LinkStep> = mutableStep.asStateFlow()
+    private var hasResumed = false
 
     /** The code field changed: a code is taken as soon as it's whole, typed or pasted. */
     fun codeChanged(text: String) {
@@ -34,6 +36,17 @@ class LinkViewModel(private val linking: PhoneLinking) : ViewModel() {
         begin(text)
     }
 
+    /**
+     * Picks up a link a restart interrupted, still waiting for its hand-over; once, as the screen
+     * asks again each time it's rebuilt.
+     */
+    fun resume() {
+        if (hasResumed || mutableStep.value !is LinkStep.EnterCode) return
+        hasResumed = true
+        mutableStep.value = LinkStep.Waiting
+        viewModelScope.launch { followResumed() }
+    }
+
     /** After the link ended: back to entering a code. */
     fun startAgain() {
         if (mutableStep.value !is LinkStep.Ended) return
@@ -45,11 +58,11 @@ class LinkViewModel(private val linking: PhoneLinking) : ViewModel() {
      * core stops a running step itself, which then ends here as usual. Only for leaving the
      * screen: closing the app keeps the link, to pick up at the next start.
      */
-    suspend fun stop() {
+    suspend fun stop(): StopOutcome? {
         val step = mutableStep.value
-        if (step !is LinkStep.Waiting && step !is LinkStep.Checking) return
+        if (step !is LinkStep.Waiting && step !is LinkStep.Checking) return null
         // The screen is closing, so a failure can only go to the log.
-        coreCall({ reason -> Log.w(TAG, "couldn't stop linking: $reason") }) { linking.cancelLink() }
+        return coreCall({ reason -> Log.w(TAG, "couldn't stop linking: $reason") }) { linking.cancelLink() }
     }
 
     /** Whether [text] is a whole link code that hasn't run out, as the core reads it. */
@@ -69,6 +82,21 @@ class LinkViewModel(private val linking: PhoneLinking) : ViewModel() {
         // The code read as whole, so a failure from here on is the link ending.
         val check = coreCall(::end) { linking.beginLink(code) } ?: return
         if (check is LinkCheck.ShowNumber) mutableStep.value = LinkStep.Checking(check.code)
+        awaitHandover()
+    }
+
+    /** Asks the core where a resumed link stands until it has a number or is confirmed, then waits for the hand-over. */
+    private suspend fun followResumed() {
+        var check = coreCall(::end) { linking.recheckLink() } ?: return
+        while (check == RestartCheck.NotYet || check == RestartCheck.Unreachable) {
+            delay(RECHECK_MILLIS)
+            check = coreCall(::end) { linking.recheckLink() } ?: return
+        }
+        if (check is RestartCheck.ShowNumber) mutableStep.value = LinkStep.Checking(check.code)
+        awaitHandover()
+    }
+
+    private suspend fun awaitHandover() {
         val workspaceId = coreCall(::end) { linking.waitForLinkHandover() } ?: return
         mutableStep.value = LinkStep.Reading(workspaceId)
     }
@@ -79,5 +107,8 @@ class LinkViewModel(private val linking: PhoneLinking) : ViewModel() {
 
     private companion object {
         const val TAG = "LinkViewModel"
+
+        /** How often to ask again while the other device hasn't opened the request. */
+        const val RECHECK_MILLIS = 3_000L
     }
 }

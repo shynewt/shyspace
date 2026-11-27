@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import uniffi.shy_core.Change
 import uniffi.shy_core.Channel
 import uniffi.shy_core.Member
+import uniffi.shy_core.WorkspaceItem
 import uniffi.shy_ffi.BucketSettings
 import uniffi.shy_ffi.OpenFailure
 import uniffi.shy_ffi.ShyWorkspace
@@ -71,12 +72,12 @@ class HomeViewModel(private val core: ShyCore) : ViewModel() {
     private suspend fun open() {
         val failures = coreCall(::fail) { core.app.openAll() } ?: return
         val listed = coreCall(::fail) { core.app.workspaces() } ?: return
-        val first = listed.firstOrNull()?.workspaceId?.takeIf { id -> failures.none { it.workspaceId == id } }
-        if (first == null) {
+        val toShow = workspaceToShow(listed, failures)
+        if (toShow == null) {
             mutableState.value = if (failures.isEmpty()) HomeState.NoWorkspace() else HomeState.Failed(failures.describe())
             return
         }
-        show(first, failures)
+        show(toShow, failures)
     }
 
     private fun show(workspaceId: String, failures: List<OpenFailure>) {
@@ -119,4 +120,13 @@ class HomeViewModel(private val core: ShyCore) : ViewModel() {
     }
 
     private fun List<OpenFailure>.describe() = joinToString("\n") { "${it.workspaceId}: ${it.reason}" }
+}
+
+/**
+ * The workspace Home opens on: one this phone is still reading, as a link just opened it, or else
+ * the first listed. Null when that one failed to open, or there's none.
+ */
+internal fun workspaceToShow(listed: List<WorkspaceItem>, failures: List<OpenFailure>): String? {
+    val chosen = listed.firstOrNull { it.isReading } ?: listed.firstOrNull() ?: return null
+    return chosen.workspaceId.takeIf { id -> failures.none { it.workspaceId == id } }
 }
