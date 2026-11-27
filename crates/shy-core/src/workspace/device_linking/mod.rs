@@ -52,6 +52,7 @@ const STOPPED_HERE: &str = "You stopped linking this device. Nothing was kept.";
 
 /// What this device shows once the person's device opened its request.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum CheckOnNewDevice {
     /// The number the person taps on their other device.
     Code(String),
@@ -65,6 +66,7 @@ pub enum CheckOnNewDevice {
 /// Where a link picked up after a restart stands before its hand-over.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum CheckAfterRestart {
     /// The number to show; the person hasn't tapped it yet.
     Code { code: String },

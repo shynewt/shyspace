@@ -4,8 +4,10 @@ use std::sync::Arc;
 
 use shy_core::{
     BucketConfig, Networking, Profile,
-    views::WorkspaceItem,
-    workspaces::{DeviceKeys, Workspaces},
+    membership::link::Platform,
+    views::{LinkCodeSummary, WorkspaceItem},
+    workspace::{CheckAfterRestart, CheckOnNewDevice},
+    workspaces::{DeviceKeys, LinkStop, ResumedLinkStep, Workspaces},
 };
 
 use crate::{
@@ -22,6 +24,29 @@ pub struct ShyApp {
     /// One opening at a time: the core's would open a workspace twice if
     /// two ran together, as when screens restore at once.
     opening: Arc<tokio::sync::Mutex<()>>,
+}
+
+/// A link a restart interrupted: still waiting for the hand-over, or reading.
+#[derive(uniffi::Enum)]
+pub enum ResumedLink {
+    /// Still waiting for the hand-over, with where its check stands.
+    Waiting {
+        check: CheckAfterRestart,
+    },
+    Reading {
+        workspace: Arc<ShyWorkspace>,
+    },
+}
+
+/// How stopping a link ended.
+#[derive(uniffi::Enum)]
+pub enum LinkStopped {
+    /// Stopped, and what it held wiped.
+    Stopped,
+    /// The workspace had added this device just before: it stays, joined.
+    AlreadyJoined { workspace: Arc<ShyWorkspace> },
+    /// The app was closing: the link is kept, to pick up at the next start.
+    PutAside,
 }
 
 /// Bucket settings, opaque so the secret key can't end up in a log line.
@@ -84,6 +109,72 @@ impl ShyApp {
                     reason: format!("{error:#}"),
                 })
                 .collect())
+        })
+        .await
+    }
+
+    /// Whether `text` is a whole link code that hasn't run out, so a screen
+    /// can take it at once; the core's words for the person if not.
+    pub fn read_link_code(&self, text: String) -> Result<LinkCodeSummary, ShyError> {
+        Ok(Workspaces::read_link_code(&text)?)
+    }
+
+    /// Starts linking this device with the code from the person's other
+    /// device, and waits until that device opens the request. Like every
+    /// link step, it runs on in the core if the caller stops waiting, and
+    /// calling it again waits for that same run.
+    pub async fn begin_link(&self, code: String, platform: Platform) -> Result<CheckOnNewDevice, ShyError> {
+        let workspaces = self.workspaces.clone();
+        run(async move { workspaces.begin_link(&code, platform).await }).await
+    }
+
+    /// Waits until the person's device hands this one what it needs; the
+    /// workspace then opens for reading.
+    pub async fn wait_for_link_handover(&self) -> Result<Arc<ShyWorkspace>, ShyError> {
+        let workspaces = self.workspaces.clone();
+        run(async move { Ok(ShyWorkspace::new(workspaces.wait_for_link_handover().await?)) }).await
+    }
+
+    /// Waits until the admin's app adds this device; the joined workspace
+    /// then takes the reading one's place (`Change::ReadingClosed`).
+    pub async fn wait_until_linked(&self) -> Result<Arc<ShyWorkspace>, ShyError> {
+        let (workspaces, networking) = (self.workspaces.clone(), self.networking);
+        run(async move { Ok(ShyWorkspace::new(workspaces.wait_until_linked(networking).await?)) }).await
+    }
+
+    /// Stops linking this device for good, a running step too. Not for
+    /// closing the app: a link survives that and resumes.
+    pub async fn cancel_link(&self) -> Result<LinkStopped, ShyError> {
+        let workspaces = self.workspaces.clone();
+        run(async move {
+            Ok(match workspaces.cancel_link().await? {
+                LinkStop::Stopped => LinkStopped::Stopped,
+                LinkStop::AlreadyJoined(workspace) => LinkStopped::AlreadyJoined {
+                    workspace: ShyWorkspace::new(workspace),
+                },
+                LinkStop::PutAside => LinkStopped::PutAside,
+            })
+        })
+        .await
+    }
+
+    /// Asks again where a resumed link stands before its hand-over, until it
+    /// has a number to show or is confirmed.
+    pub async fn recheck_link(&self) -> Result<CheckAfterRestart, ShyError> {
+        let workspaces = self.workspaces.clone();
+        run(async move { workspaces.recheck_link().await }).await
+    }
+
+    /// Picks up a link a restart interrupted, after `open_all`.
+    pub async fn resume_link(&self) -> Result<Option<ResumedLink>, ShyError> {
+        let workspaces = self.workspaces.clone();
+        run(async move {
+            Ok(workspaces.resume_link().await?.map(|step| match step {
+                ResumedLinkStep::Waiting { check } => ResumedLink::Waiting { check },
+                ResumedLinkStep::Reading(workspace) => ResumedLink::Reading {
+                    workspace: ShyWorkspace::new(workspace),
+                },
+            }))
         })
         .await
     }
