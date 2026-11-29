@@ -3168,3 +3168,45 @@ async fn a_revouch_whose_op_was_not_written_is_asked_for_later() {
     })
     .await;
 }
+
+/// A link whose voucher is removed in the same pass is refused with a
+/// signed outcome, so the new device is told and wipes, and the person's
+/// other devices stop listing it as linking.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_whose_voucher_is_removed_in_the_same_pass_is_refused() {
+    within(async {
+        let (root, bucket, admin, bob) = admin_and_bob().await;
+        let laptop = link_device(&admin, &bob, &root.path().join("laptop"), &bucket).await;
+        sync_all(&[&admin, &bob, &laptop]).await;
+        let (code, linking) = handed_over(&laptop, &root.path().join("phone"), &bucket).await;
+        let phone = linking.request_device();
+        laptop.sync().await;
+        bob.remove_my_device(&crate::views::member_id(&laptop.me()))
+            .await
+            .unwrap();
+        bob.sync().await;
+
+        admin.sync().await;
+
+        let bytes = bucket
+            .link_reply(&code.token, &phone, "outcome")
+            .await
+            .unwrap()
+            .expect("an outcome");
+        let config = &admin.inner.config;
+        let signed = crate::membership::link_answers::SignedOutcome::decode(&bytes).unwrap();
+        let outcome = signed
+            .read(&config.admin, &config.workspace_id, &code.token, &phone)
+            .unwrap();
+        assert_eq!(outcome.reason, crate::membership::link_answers::Reason::Cancelled);
+        bob.sync().await;
+        assert!(
+            !bob.my_devices()
+                .unwrap()
+                .iter()
+                .any(|device| device.id == crate::views::member_id(&phone)),
+            "not listed as linking"
+        );
+    })
+    .await;
+}

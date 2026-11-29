@@ -397,7 +397,7 @@ async fn a_thiefs_removal_cannot_outrun_the_first_devices_in_one_pass() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_request_from_a_device_removed_before_the_admin_acts_is_void() {
+async fn a_request_from_a_device_removed_before_the_admin_acts_is_refused_as_cancelled() {
     let (root, bucket, admin, bob) = admin_and_bob().await;
     let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
     sync_all(&[&admin, &bob, &phone]).await;
@@ -407,12 +407,18 @@ async fn a_request_from_a_device_removed_before_the_admin_acts_is_void() {
     let epoch = epoch_of(&admin);
 
     admin.sync().await;
+    admin.sync().await;
 
     assert!(!admin.state().mls.is_member(&asked.device).unwrap());
     assert!(reply(&bucket, &asked, "welcome").await.is_none());
-    // Skipped, not refused: no outcome, and no key-only commit.
-    assert!(reply(&bucket, &asked, "outcome").await.is_none());
-    assert_eq!(epoch_of(&admin), epoch);
+    // Refused, so the device is told and wipes; refusals always make a
+    // key-only commit.
+    let outcome = reply(&bucket, &asked, "outcome").await.expect("an outcome");
+    assert_eq!(
+        outcome_in(&outcome, &admin, &asked).reason,
+        crate::membership::link_answers::Reason::Cancelled
+    );
+    assert!(epoch_of(&admin) > epoch);
 }
 
 #[tokio::test(flavor = "multi_thread")]

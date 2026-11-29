@@ -161,14 +161,17 @@ impl Workspace {
             else {
                 continue;
             };
-            let is_done = self.state().store.was_ever_member(&certificate.device)?;
-            if is_done || !self.may_still_act_for(change)? {
+            if self.state().store.was_ever_member(&certificate.device)? {
                 self.state()
                     .store
                     .atomically(|store| store.mark_acted(change, Acted::Skipped, now_ms()?))?;
                 continue;
             }
-            let reason = match self.is_cancelled(&change.person, &certificate.device)? {
+            // A link whose author was removed or frozen (in this pass too,
+            // as removals go first) is refused, so its device is told.
+            let is_cancelled =
+                !self.may_still_act_for(change)? || self.is_cancelled(&change.person, &certificate.device)?;
+            let reason = match is_cancelled {
                 true => Some(Reason::Cancelled),
                 false => self.reason_to_refuse(certificate)?,
             };

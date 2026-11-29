@@ -267,9 +267,13 @@ impl Workspace {
             };
             let device = certificate.device;
             let is_new = !linking.iter().any(|(listed, _)| *listed == device);
+            // A link whose author was removed or frozen is refused when acted on.
+            let is_author_current = state.mls.is_member(&change.author)?
+                && state.store.frozen_last_seq(&change.author)?.is_none();
             if change.person == person
                 && change.shown_ms >= since
                 && is_new
+                && is_author_current
                 && !refused.contains(&device)
                 && !state.store.was_ever_member(&device)?
             {
