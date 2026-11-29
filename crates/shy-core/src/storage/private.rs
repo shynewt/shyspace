@@ -454,6 +454,10 @@ impl OwnerFacts for ChannelFacts<'_> {
         self.store.generation_position(self.channel, generation)
     }
 
+    fn members_in_order(&self) -> Result<Vec<PublicKey>> {
+        self.store.members_in_owner_order(self.channel)
+    }
+
     fn is_announced(&self, commitment: &Commitment) -> Result<bool> {
         Ok(self
             .store

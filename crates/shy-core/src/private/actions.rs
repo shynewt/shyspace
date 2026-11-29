@@ -305,7 +305,7 @@ impl Workspace {
             let epoch = state.mls.epoch()?;
             state
                 .store
-                .judge_succession(channel, position, &self.me(), epoch, self.apply_context())?
+                .judge_succession(channel, position, &self.me(), epoch)?
         };
         if matches!(verdict, Verdict::Apply) {
             self.write_owner_op(channel, |position| PrivateOp::Succeed { position })?;

@@ -34,6 +34,7 @@ const PRIVATE_OWNER_OPS_EXCLUDING: &str = r#"
 ALTER TABLE private_owner_ops ADD COLUMN excludes_me INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX private_owner_ops_by_parent_alone ON private_owner_ops (channel, parent_author, parent_seq);
 CREATE INDEX private_positions_by_origin ON private_positions (channel, origin_author, origin_seq);
+ALTER TABLE private_owner_ops ADD COLUMN replaces BLOB;
 "#;
 
 /// Every owner op that counted on its own branch of a private channel's

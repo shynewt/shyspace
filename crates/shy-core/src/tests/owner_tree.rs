@@ -706,7 +706,7 @@ async fn a_better_branch_owes_a_rebuild_that_ends_the_tables_on_it() {
         };
         state
             .store
-            .record_owner_try(&channel, &rival, &body, Some(creation), false)
+            .record_owner_try(&channel, &rival, &body, Some(creation), false, None)
             .unwrap();
     }
     let better = owner.seal_private(
@@ -989,7 +989,7 @@ async fn a_fork_hiding_a_key_chooses_once_the_key_arrives() {
         };
         state
             .store
-            .record_owner_try(&channel, &rival, &body, Some(creation), false)
+            .record_owner_try(&channel, &rival, &body, Some(creation), false, None)
             .unwrap();
     }
     let mut owner = Forger::new(&bob);
@@ -1060,7 +1060,7 @@ async fn an_op_hiding_a_key_below_a_fork_stops_the_chain_at_the_fork() {
         };
         state
             .store
-            .record_owner_try(&channel, &rival, &body, Some(creation), false)
+            .record_owner_try(&channel, &rival, &body, Some(creation), false, None)
             .unwrap();
     }
     let mut owner = Forger::new(&bob);
@@ -1147,4 +1147,275 @@ async fn an_owner_op_written_in_a_stale_form_is_written_again_and_counts() {
             .chain_names_parents_before(&channel, 4)
             .unwrap()
     );
+}
+
+/// Someone next in line who has a linked device takes over a channel whose
+/// owner was removed: their device claims with an op naming its parent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_successor_with_a_linked_device_takes_over() {
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    bob.add_to_private_channel(&channel, &dave.my_id()).unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let _phone = link_device(&admin, &carol, &root.path().join("carols-phone"), &bucket).await;
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+
+    admin.remove_member(&bob.my_id()).await.unwrap();
+    for _ in 0..3 {
+        sync_all(&[&admin, &carol, &dave]).await;
+    }
+
+    for member in [&carol, &dave] {
+        assert_eq!(owner(member, &channel), Some(carol.my_id()));
+    }
+}
+
+/// After the chain holds an op naming its parent, a successor with one
+/// device still takes over: their claim names its parent too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_one_device_successor_takes_over_after_a_chain_naming_parents() {
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    // Bob links a phone, so his add names its parent.
+    let _phone = link_device(&admin, &bob, &root.path().join("bobs-phone"), &bucket).await;
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    bob.add_to_private_channel(&channel, &dave.my_id()).unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    assert!(
+        carol
+            .state()
+            .store
+            .chain_names_parents_before(&channel, 3)
+            .unwrap()
+    );
+
+    admin.remove_member(&bob.my_id()).await.unwrap();
+    for _ in 0..3 {
+        sync_all(&[&admin, &carol, &dave]).await;
+    }
+
+    for member in [&carol, &dave] {
+        assert_eq!(owner(member, &channel), Some(carol.my_id()));
+    }
+}
+
+/// A take-over after an earlier one: the owner is removed and the first in
+/// line takes over, then that successor is removed and the next takes over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_successor_takes_over_after_the_first_is_removed() {
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let erin = join(&admin, &root.path().join("erin"), &bucket, "Erin", false).await;
+    sync_all(&[&admin, &bob, &carol, &dave, &erin]).await;
+    let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    bob.add_to_private_channel(&channel, &dave.my_id()).unwrap();
+    bob.add_to_private_channel(&channel, &erin.my_id()).unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave, &erin]).await;
+
+    admin.remove_member(&bob.my_id()).await.unwrap();
+    for _ in 0..3 {
+        sync_all(&[&admin, &carol, &dave, &erin]).await;
+    }
+    assert_eq!(owner(&dave, &channel), Some(carol.my_id()));
+
+    admin.remove_member(&carol.my_id()).await.unwrap();
+    for _ in 0..3 {
+        sync_all(&[&admin, &dave, &erin]).await;
+    }
+
+    for member in [&dave, &erin] {
+        assert_eq!(owner(member, &channel), Some(dave.my_id()));
+    }
+}
+
+/// An op the removed owner wrote beforehand, naming a parent that never
+/// arrives, doesn't hold the take-over back.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_op_naming_a_parent_that_never_arrives_doesnt_block_a_take_over() {
+    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    bob.add_to_private_channel(&channel, &dave.my_id()).unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let key = newest_key(&carol, &channel);
+    let never = OpRef {
+        device: carol.me(),
+        seq: 1_000_000_000,
+    };
+    let blocker = Forger::new(&bob).seal_private(
+        &key,
+        PrivateOp::Owner {
+            after: never,
+            change: OwnerChange::Rotate {
+                generation: 2,
+                commitment: commitment(&new_channel_key()),
+            },
+        },
+    );
+    for member in [&admin, &carol, &dave] {
+        member.receive(blocker.clone()).unwrap();
+    }
+
+    admin.remove_member(&bob.my_id()).await.unwrap();
+    for _ in 0..3 {
+        sync_all(&[&admin, &carol, &dave]).await;
+    }
+
+    for member in [&carol, &dave] {
+        assert_eq!(owner(member, &channel), Some(carol.my_id()));
+    }
+}
+
+/// An op of the removed owner building on one of theirs nobody can open (a
+/// key nobody was given) doesn't hold the take-over back either.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_op_building_on_one_nobody_can_open_doesnt_block_a_take_over() {
+    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    bob.add_to_private_channel(&channel, &dave.my_id()).unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let key = newest_key(&carol, &channel);
+    let creation = chosen_op(&carol, &channel, 1);
+    let nobodys = next_key(&channel, 2);
+    let mut forger = Forger::new(&bob);
+    let waiting = forger.seal_private(
+        &nobodys,
+        PrivateOp::Owner {
+            after: creation,
+            change: OwnerChange::HandOver { to: dave.me() },
+        },
+    );
+    let building_on_it = forger.seal_private(
+        &key,
+        PrivateOp::Owner {
+            after: op_of(&waiting, &bob),
+            change: OwnerChange::Rotate {
+                generation: 2,
+                commitment: commitment(&new_channel_key()),
+            },
+        },
+    );
+    for member in [&admin, &carol, &dave] {
+        member.receive(waiting.clone()).unwrap();
+        member.receive(building_on_it.clone()).unwrap();
+    }
+
+    admin.remove_member(&bob.my_id()).await.unwrap();
+    for _ in 0..3 {
+        sync_all(&[&admin, &carol, &dave]).await;
+    }
+
+    for member in [&carol, &dave] {
+        assert_eq!(owner(member, &channel), Some(carol.my_id()));
+    }
+}
+
+/// A hand-over to someone no longer in the workspace doesn't count.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hand_over_to_someone_no_longer_in_the_workspace_doesnt_count() {
+    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob
+        .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
+        .unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let key = newest_key(&dave, &channel);
+    let creation = chosen_op(&dave, &channel, 1);
+    admin.remove_member(&carol.my_id()).await.unwrap();
+    sync_all(&[&admin, &dave]).await;
+
+    // Sealed after Carol's removal, before Bob's app takes her out of the
+    // channel.
+    let (epoch, epoch_key) = current_key(&dave);
+    dave.receive(Forger::new(&bob).in_epoch_with(epoch, epoch_key).seal_private(
+        &key,
+        PrivateOp::Owner {
+            after: creation,
+            change: OwnerChange::HandOver { to: carol.me() },
+        },
+    ))
+    .unwrap();
+
+    assert_eq!(owner(&dave, &channel), Some(bob.my_id()));
+}
+
+/// Nor does a chain of such ops: one naming a parent that never arrives,
+/// and one naming that.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chain_of_owner_ops_on_a_missing_parent_doesnt_block_a_take_over() {
+    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    bob.add_to_private_channel(&channel, &dave.my_id()).unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let key = newest_key(&carol, &channel);
+    let rotate = |generation| OwnerChange::Rotate {
+        generation,
+        commitment: commitment(&new_channel_key()),
+    };
+    let mut forger = Forger::new(&bob);
+    let first = forger.seal_private(
+        &key,
+        PrivateOp::Owner {
+            after: OpRef {
+                device: carol.me(),
+                seq: 1_000_000_000,
+            },
+            change: rotate(2),
+        },
+    );
+    let second = forger.seal_private(
+        &key,
+        PrivateOp::Owner {
+            after: op_of(&first, &bob),
+            change: rotate(3),
+        },
+    );
+    for member in [&admin, &carol, &dave] {
+        member.receive(first.clone()).unwrap();
+        member.receive(second.clone()).unwrap();
+    }
+
+    admin.remove_member(&bob.my_id()).await.unwrap();
+    for _ in 0..3 {
+        sync_all(&[&admin, &carol, &dave]).await;
+    }
+
+    for member in [&carol, &dave] {
+        assert_eq!(owner(member, &channel), Some(carol.my_id()));
+    }
+}
+
+/// What does hold a take-over back: part of the removed owner's log not
+/// here yet. Once it arrives, the successor takes over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_take_over_waits_for_the_rest_of_the_owners_log_then_settles() {
+    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    bob.add_to_private_channel(&channel, &dave.my_id()).unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    // Only the admin has Bob's last op, so the removal ends his log after it.
+    let last = Forger::new(&bob).seal(crate::ops::Op::Profile {
+        name: "Bob B".into(),
+        is_bot: false,
+    });
+    admin.receive(last.clone()).unwrap();
+
+    admin.remove_member(&bob.my_id()).await.unwrap();
+    for _ in 0..3 {
+        sync_all(&[&admin, &carol, &dave]).await;
+    }
+    assert_eq!(
+        owner(&dave, &channel),
+        Some(bob.my_id()),
+        "waits for the rest of his log"
+    );
+
+    for member in [&carol, &dave] {
+        member.receive(last.clone()).unwrap();
+    }
+    for _ in 0..3 {
+        sync_all(&[&admin, &carol, &dave]).await;
+    }
+
+    for member in [&carol, &dave] {
+        assert_eq!(owner(member, &channel), Some(carol.my_id()));
+    }
 }

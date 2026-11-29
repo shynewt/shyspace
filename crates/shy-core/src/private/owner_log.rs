@@ -44,6 +44,9 @@ pub(crate) trait OwnerFacts {
     fn position_origin(&self, position: u64) -> Result<Option<(PublicKey, u64)>>;
     /// The member's most recent add, unless an owner removed them since.
     fn owner_membership(&self, member: &PublicKey) -> Result<Option<Membership>>;
+    /// The members no owner removed, the earliest added first (those added
+    /// together by key): the order of succession.
+    fn members_in_order(&self) -> Result<Vec<PublicKey>>;
 }
 
 /// An owner op, and the key it was sealed with.
@@ -330,7 +333,8 @@ pub(crate) struct OwnerLog {
     owners: Vec<(u64, PublicKey)>,
     /// Each generation, its commitment, and the position that announced it.
     generations: Vec<(u64, Commitment, u64)>,
-    adds: Vec<(PublicKey, Membership)>,
+    /// Each add, with the position of the op that made it.
+    adds: Vec<(PublicKey, Membership, u64)>,
     removals: Vec<(PublicKey, u64, u64)>,
 }
 
@@ -351,7 +355,7 @@ impl OwnerLog {
                 } => {
                     self.generations.push((*generation, *commitment, position));
                 }
-                OwnerEffect::Add { member, membership } => self.adds.push((*member, *membership)),
+                OwnerEffect::Add { member, membership } => self.adds.push((*member, *membership, position)),
                 OwnerEffect::Removal {
                     member,
                     at_seq,
@@ -365,7 +369,7 @@ impl OwnerLog {
     #[cfg(test)]
     pub(crate) fn members(&self) -> Vec<PublicKey> {
         let mut members: Vec<PublicKey> = Vec::new();
-        for (member, _) in &self.adds {
+        for (member, ..) in &self.adds {
             if !members.contains(member) && self.owner_membership_of(member).is_some() {
                 members.push(*member);
             }
@@ -374,18 +378,24 @@ impl OwnerLog {
     }
 
     fn owner_membership_of(&self, member: &PublicKey) -> Option<Membership> {
-        self.adds
-            .iter()
-            .filter(|(added, membership)| {
-                added == member
-                    && !self.removals.iter().any(|(removed, at_seq, before_generation)| {
-                        removed == member
-                            && membership.from_generation < *before_generation
-                            && *at_seq >= membership.after_seq
-                    })
-            })
-            .map(|(_, membership)| *membership)
+        self.open_adds_of(member)
+            .map(|(_, membership, _)| *membership)
             .max_by_key(|membership| (membership.from_generation, membership.after_seq))
+    }
+
+    /// `member`'s adds that no owner's removal ended.
+    fn open_adds_of<'a>(
+        &'a self,
+        member: &'a PublicKey,
+    ) -> impl Iterator<Item = &'a (PublicKey, Membership, u64)> {
+        self.adds.iter().filter(move |(added, membership, _)| {
+            added == member
+                && !self.removals.iter().any(|(removed, at_seq, before_generation)| {
+                    removed == member
+                        && membership.from_generation < *before_generation
+                        && *at_seq >= membership.after_seq
+                })
+        })
     }
 }
 
@@ -453,6 +463,20 @@ impl OwnerFacts for OwnerLog {
 
     fn owner_membership(&self, member: &PublicKey) -> Result<Option<Membership>> {
         Ok(self.owner_membership_of(member))
+    }
+
+    fn members_in_order(&self) -> Result<Vec<PublicKey>> {
+        let mut members: Vec<(u64, PublicKey)> = Vec::new();
+        for (member, ..) in &self.adds {
+            if members.iter().any(|(_, listed)| listed == member) {
+                continue;
+            }
+            if let Some(earliest) = self.open_adds_of(member).map(|(.., position)| *position).min() {
+                members.push((earliest, *member));
+            }
+        }
+        members.sort_by_key(|(position, member)| (*position, *member.as_bytes()));
+        Ok(members.into_iter().map(|(_, member)| member).collect())
     }
 }
 

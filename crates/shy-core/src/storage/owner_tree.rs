@@ -52,6 +52,7 @@ type NodeRow = (
     bool,
     u64,
     u64,
+    Option<Vec<u8>>,
 );
 
 fn op_ref(device: Option<Vec<u8>>, seq: Option<u64>) -> Result<Option<OpRef>> {
@@ -101,6 +102,7 @@ impl Store {
         body: &PrivateBody,
         parent: Option<OpRef>,
         excludes_me: bool,
+        replaces: Option<PublicKey>,
     ) -> Result<TryKept> {
         let parent_author = parent.map(|parent| parent.device.as_bytes().to_vec());
         let parent_seq = parent.map(|parent| parent.seq);
@@ -130,8 +132,8 @@ impl Store {
         };
         self.db.execute(
             "INSERT INTO private_owner_ops
-                 (channel, author, seq, parent_author, parent_seq, epoch, lamport, names_parent, body, excludes_me)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 (channel, author, seq, parent_author, parent_seq, epoch, lamport, names_parent, body, excludes_me, replaces)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 channel,
                 verified.author.as_bytes(),
@@ -143,6 +145,7 @@ impl Store {
                 matches!(body.op, crate::private::ops::PrivateOp::Owner { .. }),
                 postcard::to_stdvec(body)?,
                 excludes_me,
+                replaces.map(|person| person.as_bytes().to_vec()),
             ],
         )?;
         Ok(kept)
@@ -151,7 +154,7 @@ impl Store {
     pub(crate) fn owner_tree(&self, channel: &str) -> Result<Vec<TreeNode>> {
         let mut statement = self.db.prepare(
             "SELECT o.author, o.seq, o.parent_author, o.parent_seq, o.lamport, o.body, o.excludes_me, o.epoch,
-                    COALESCE(d.added_epoch, 0)
+                    COALESCE(d.added_epoch, 0), o.replaces
              FROM private_owner_ops o LEFT JOIN devices d ON d.device = o.author
              WHERE o.channel = ?",
         )?;
@@ -167,6 +170,7 @@ impl Store {
                     row.get(6)?,
                     row.get(7)?,
                     row.get(8)?,
+                    row.get(9)?,
                 ))
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -182,6 +186,7 @@ impl Store {
                     excludes_me,
                     epoch,
                     device_added_epoch,
+                    replaces,
                 )| {
                     let body: PrivateBody =
                         postcard::from_bytes(&body).context("a kept owner op that doesn't decode")?;
@@ -194,6 +199,7 @@ impl Store {
                         epoch,
                         device_added_epoch,
                         changes_owner: body.op.changes_owner(),
+                        replaces: op_ref(replaces, Some(0))?.map(|replaced| replaced.device),
                     })
                 },
             )

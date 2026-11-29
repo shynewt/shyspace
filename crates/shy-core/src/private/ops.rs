@@ -116,6 +116,9 @@ pub enum OwnerChange {
     HandOver {
         to: PublicKey,
     },
+    /// Takes over a channel whose owner was removed from the workspace (see
+    /// `private/succession.rs`).
+    Claim,
 }
 
 impl OwnerChange {
@@ -152,6 +155,7 @@ impl OwnerChange {
                 position,
             },
             Self::HandOver { to } => PrivateOp::HandOver { to, position },
+            Self::Claim => PrivateOp::Succeed { position },
         }
     }
 }
@@ -191,7 +195,7 @@ impl PrivateBody {
                         last_seq, generation, ..
                     } => vec![*last_seq, *generation],
                     OwnerChange::Rotate { generation, .. } => vec![*generation],
-                    OwnerChange::HandOver { .. } => Vec::new(),
+                    OwnerChange::HandOver { .. } | OwnerChange::Claim => Vec::new(),
                 });
                 numbers
             }
@@ -250,6 +254,7 @@ impl PrivateOp {
                 commitment,
             },
             Self::HandOver { to, .. } => OwnerChange::HandOver { to },
+            Self::Succeed { .. } => OwnerChange::Claim,
             _ => return None,
         })
     }
@@ -261,7 +266,7 @@ impl PrivateOp {
             Self::HandOver { .. }
                 | Self::Succeed { .. }
                 | Self::Owner {
-                    change: OwnerChange::HandOver { .. },
+                    change: OwnerChange::HandOver { .. } | OwnerChange::Claim,
                     ..
                 }
         )

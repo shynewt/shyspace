@@ -13,6 +13,7 @@
 use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result, bail};
+use iroh::PublicKey;
 use tracing::warn;
 
 use super::{
@@ -46,6 +47,15 @@ pub(crate) struct TreeNode {
     pub device_added_epoch: u64,
     /// A hand-over or a claim: a change of owner a later device can't skip.
     pub changes_owner: bool,
+    /// For a claim, the person it replaces: the owner at its parent.
+    pub replaces: Option<PublicKey>,
+}
+
+/// What judging an owner op on its branch found.
+struct Judged {
+    verdict: Verdict,
+    excludes_me: bool,
+    replaces: Option<PublicKey>,
 }
 
 impl TreeNode {
@@ -71,6 +81,32 @@ impl TreeNode {
 pub(crate) fn choose_chain(
     nodes: &[TreeNode],
     holds: impl Fn(u64, &Commitment) -> bool,
+) -> Result<Vec<OpRef>> {
+    // Rule 8: a claim replacing someone counts only on the end of the chain
+    // chosen without the claims that replace them, and what sits under
+    // those. Claims replacing other people stay in.
+    let mut replaced: Vec<PublicKey> = nodes.iter().filter_map(|node| node.replaces).collect();
+    replaced.sort_unstable_by_key(|person| *person.as_bytes());
+    replaced.dedup();
+    let mut left_out = vec![false; nodes.len()];
+    for person in &replaced {
+        let without: Vec<bool> = nodes.iter().map(|node| node.replaces == Some(*person)).collect();
+        let end = choose_chain_leaving_out(nodes, &holds, &without)?.last().copied();
+        for (index, node) in nodes.iter().enumerate() {
+            if node.replaces == Some(*person) && node.parent != end {
+                left_out[index] = true;
+            }
+        }
+    }
+    choose_chain_leaving_out(nodes, &holds, &left_out)
+}
+
+/// The chosen chain with the nodes `left_out` marks, and what sits under
+/// them, left out.
+fn choose_chain_leaving_out(
+    nodes: &[TreeNode],
+    holds: &impl Fn(u64, &Commitment) -> bool,
+    left_out: &[bool],
 ) -> Result<Vec<OpRef>> {
     let mut children: HashMap<Option<OpRef>, Vec<usize>> = HashMap::new();
     for (index, node) in nodes.iter().enumerate() {
@@ -100,7 +136,7 @@ pub(crate) fn choose_chain(
             .fold(own, u64::min);
     }
     // What sits under a node that's out is never reached from the creation.
-    let mut is_out = vec![false; nodes.len()];
+    let mut is_out = left_out.to_vec();
     for &index in &post_order {
         let kids = kids_of(index);
         for &kid in kids {
@@ -110,7 +146,7 @@ pub(crate) fn choose_chain(
                 .map(|other| earliest_change[*other])
                 .min()
                 .unwrap_or(u64::MAX);
-            is_out[kid] = beside < nodes[kid].device_added_epoch;
+            is_out[kid] |= beside < nodes[kid].device_added_epoch;
         }
     }
 
@@ -126,7 +162,7 @@ pub(crate) fn choose_chain(
             .filter(|kid| !is_out[*kid])
             .collect();
         height[index] = kids.iter().map(|kid| height[*kid]).max().unwrap_or(0) + 1;
-        hides_a_key[index] = nodes[index].lacks_key(&holds) || kids.iter().any(|kid| hides_a_key[*kid]);
+        hides_a_key[index] = nodes[index].lacks_key(holds) || kids.iter().any(|kid| hides_a_key[*kid]);
     }
     let counted = |candidates: &[usize]| -> Vec<usize> {
         candidates
@@ -148,7 +184,7 @@ pub(crate) fn choose_chain(
     let mut next = best(&counted(roots));
     while let Some(index) = next {
         chain.push(nodes[index].op);
-        if nodes[index].lacks_key(&holds) {
+        if nodes[index].lacks_key(holds) {
             break;
         }
         let kids = counted(kids_of(index));
@@ -242,8 +278,9 @@ impl Store {
             return Ok(Settled::Applied(self.follow_chosen_chain(channel, verified)?));
         }
         let mut excludes_me = false;
+        let mut replaces = None;
         let mut replayed: Option<OwnerLog> = None;
-        let verdict = match self.place_owner_op(verified, body, context)? {
+        let verdict = match self.place_owner_op(verified, body)? {
             Placement::Wait => return Ok(Settled::Waiting),
             Placement::Void(reason) => Verdict::Void(reason),
             Placement::Under(Some(parent)) if self.is_older_than(channel, verified, &parent)? => {
@@ -271,9 +308,10 @@ impl Store {
                     },
                 };
                 match judged {
-                    Some((verdict, excludes)) => {
-                        excludes_me = excludes;
-                        verdict
+                    Some(judged) => {
+                        excludes_me = judged.excludes_me;
+                        replaces = judged.replaces;
+                        judged.verdict
                     }
                     None => Verdict::Void("builds on an op that doesn't reach the creation"),
                 }
@@ -286,7 +324,7 @@ impl Store {
             (Verdict::Void(reason), _) => return self.void_owner_op(verified, reason),
             (Verdict::InOwnerTree, _) => bail!("an owner op judged as needing the tree again"),
         };
-        match self.record_owner_try(channel, verified, body, parent, excludes_me)? {
+        match self.record_owner_try(channel, verified, body, parent, excludes_me, replaces)? {
             TryKept::NotEarliest => {
                 return self.void_owner_op(verified, "a later op of a device under the same parent");
             }
@@ -346,12 +384,7 @@ impl Store {
     /// Where an owner op goes: a creation at the root, an op naming its
     /// parent under it once that is in the tree, and a numbered op under the
     /// chosen op before its position, while the chain has only numbered ops.
-    fn place_owner_op(
-        &self,
-        verified: &VerifiedOp,
-        body: &PrivateBody,
-        context: ApplyContext<'_>,
-    ) -> Result<Placement> {
+    fn place_owner_op(&self, verified: &VerifiedOp, body: &PrivateBody) -> Result<Placement> {
         let channel = body.channel.as_str();
         if let PrivateOp::Create { .. } = &body.op {
             return Ok(Placement::Under(None));
@@ -396,7 +429,7 @@ impl Store {
             ));
         }
         if let PrivateOp::Succeed { .. } = body.op {
-            match self.judge_succession(channel, position, &verified.author, verified.epoch, context)? {
+            match self.judge_succession(channel, position, &verified.author, verified.epoch)? {
                 Verdict::Apply => {}
                 Verdict::Wait => return Ok(Placement::Wait),
                 Verdict::Void(reason) => return Ok(Placement::Void(reason)),
@@ -477,7 +510,7 @@ impl Store {
 
     /// The verdict on an owner op at the end of its branch, and, if it
     /// counts, whether its branch has put this device's person out once it
-    /// applies.
+    /// applies, and whom a claim replaces.
     fn judged_with_exclusion(
         &self,
         facts: &impl OwnerFacts,
@@ -485,10 +518,14 @@ impl Store {
         body: &PrivateBody,
         key: &StoredKey,
         context: ApplyContext<'_>,
-    ) -> Result<(Verdict, bool)> {
+    ) -> Result<Judged> {
         let verdict = self.judge_on_branch(facts, verified, body, key)?;
         if !matches!(verdict, Verdict::Apply) {
-            return Ok((verdict, false));
+            return Ok(Judged {
+                verdict,
+                excludes_me: false,
+                replaces: None,
+            });
         }
         let me = self.person_of(&context.me)?;
         let op = numbered(&body.op, facts.next_position()?);
@@ -503,11 +540,19 @@ impl Store {
                 _ => {}
             }
         }
-        Ok((verdict, !is_member))
+        let replaces = match op {
+            PrivateOp::Succeed { .. } => facts.owner_at(facts.next_position()?)?,
+            _ => None,
+        };
+        Ok(Judged {
+            verdict,
+            excludes_me: !is_member,
+            replaces,
+        })
     }
 
     /// The verdict on an owner op at the end of its branch, given that
-    /// branch's facts. A claim was judged when placed.
+    /// branch's facts.
     fn judge_on_branch(
         &self,
         facts: &impl OwnerFacts,
@@ -530,12 +575,22 @@ impl Store {
             return Ok(Verdict::Void("sealed with a key its branch didn't announce"));
         }
         if let PrivateOp::Succeed { .. } = op {
-            return Ok(Verdict::Apply);
+            // A numbered claim was judged when placed; one naming its
+            // parent is judged on its own branch.
+            return match body.op {
+                PrivateOp::Owner { .. } => self.judge_claim(facts, &verified.author, verified.epoch),
+                _ => Ok(Verdict::Apply),
+            };
         }
         let writing = Writing {
             author: &verified.author,
             generation: key.generation,
         };
+        if let PrivateOp::HandOver { to, .. } = &op
+            && !self.was_member_at(verified.epoch, to)?
+        {
+            return Ok(Verdict::Void("handed over to someone who isn't in the workspace"));
+        }
         judge_owner_change(facts, &body.channel, writing, &op, |member| {
             self.is_linked_device_at(member, verified.epoch)
         })
@@ -762,6 +817,7 @@ mod tests {
                 epoch: 1,
                 device_added_epoch: 0,
                 changes_owner: false,
+                replaces: None,
             };
             self.nodes.push(node);
             self
@@ -782,6 +838,15 @@ mod tests {
             let node = self.nodes.last_mut().expect("a node to change the owner with");
             node.changes_owner = true;
             node.epoch = epoch;
+            self
+        }
+
+        /// The last node added is a claim replacing `name`'s device.
+        fn claiming_for(mut self, name: &str) -> Self {
+            let replaced = self.devices[name];
+            let node = self.nodes.last_mut().expect("a node to claim with");
+            node.changes_owner = true;
+            node.replaces = Some(replaced);
             self
         }
 
@@ -862,6 +927,7 @@ mod tests {
                 epoch: 1,
                 device_added_epoch: 0,
                 changes_owner: false,
+                replaces: None,
             });
         }
 
@@ -960,5 +1026,130 @@ mod tests {
             .by_a_device_linked_in(5);
 
         assert_eq!(tree.chosen(), tree.ops(&["root", "hand_over", "after"]));
+    }
+
+    #[test]
+    fn a_claim_at_the_end_of_the_replaced_owners_chain_counts() {
+        let tree = Tree::new(&["root", "owner_op", "claim", "owner"])
+            .with("root", None, 1)
+            .with("owner_op", Some("root"), 2)
+            .with("claim", Some("owner_op"), 3)
+            .claiming_for("owner");
+
+        assert_eq!(tree.chosen(), tree.ops(&["root", "owner_op", "claim"]));
+    }
+
+    /// The removed owner's own branch goes on past the claim's parent, so
+    /// the claim isn't at its end and doesn't count.
+    #[test]
+    fn a_claim_before_the_end_of_the_replaced_owners_chain_doesnt_count() {
+        let tree = Tree::new(&["root", "owner_op", "owner_op2", "claim", "owner"])
+            .with("root", None, 1)
+            .with("owner_op", Some("root"), 2)
+            .with("owner_op2", Some("owner_op"), 3)
+            .with("claim", Some("owner_op"), 9)
+            .claiming_for("owner");
+
+        assert_eq!(tree.chosen(), tree.ops(&["root", "owner_op", "owner_op2"]));
+    }
+
+    /// A claim replacing someone else stays in while finding where claims
+    /// replacing a later owner must go: a second take-over still counts.
+    #[test]
+    fn a_second_take_over_counts_after_the_first() {
+        let tree = Tree::new(&["root", "first_claim", "tom_op", "second_claim", "ada", "tom"])
+            .with("root", None, 1)
+            .with("first_claim", Some("root"), 2)
+            .claiming_for("ada")
+            .with("tom_op", Some("first_claim"), 3)
+            .with("second_claim", Some("tom_op"), 4)
+            .claiming_for("tom");
+
+        assert_eq!(
+            tree.chosen(),
+            tree.ops(&["root", "first_claim", "tom_op", "second_claim"])
+        );
+    }
+
+    /// After the owner's removal, the person a losing hand-over named can
+    /// out-build the owner's frozen branch; the claim on that branch then
+    /// isn't at the end, and what the claimant built on it goes too.
+    #[test]
+    fn a_take_over_is_displaced_when_the_hand_overs_person_out_builds_the_branch() {
+        let names = [
+            "root",
+            "hand_over",
+            "hal1",
+            "hal2",
+            "hal3",
+            "bob1",
+            "bob2",
+            "claim",
+            "after_claim",
+            "bob",
+        ];
+        let tree = Tree::new(&names)
+            .with("root", None, 1)
+            .with("hand_over", Some("root"), 2)
+            .changing_owner_in(1)
+            .with("hal1", Some("hand_over"), 3)
+            .with("hal2", Some("hal1"), 4)
+            .with("hal3", Some("hal2"), 5)
+            .with("bob1", Some("root"), 2)
+            .with("bob2", Some("bob1"), 3)
+            .with("claim", Some("bob2"), 4)
+            .claiming_for("bob")
+            .with("after_claim", Some("claim"), 5);
+
+        assert_eq!(
+            tree.chosen(),
+            tree.ops(&["root", "hand_over", "hal1", "hal2", "hal3"])
+        );
+    }
+
+    /// The removed owner's late op moves the end of their chain, so a claim
+    /// made before it no longer counts, and a claim at the new end does.
+    #[test]
+    fn a_removed_owners_fork_moving_the_end_voids_a_claim_until_claimed_again() {
+        let early = Tree::new(&["root", "bob1", "claim", "bob2", "bob"])
+            .with("root", None, 1)
+            .with("bob1", Some("root"), 2)
+            .with("claim", Some("bob1"), 3)
+            .claiming_for("bob");
+        assert_eq!(early.chosen(), early.ops(&["root", "bob1", "claim"]));
+
+        let moved = early.with("bob2", Some("bob1"), 2);
+        assert_eq!(moved.chosen(), moved.ops(&["root", "bob1", "bob2"]));
+
+        let names = ["root", "bob1", "claim", "bob2", "claim_again", "bob"];
+        let claimed_again = Tree::new(&names)
+            .with("root", None, 1)
+            .with("bob1", Some("root"), 2)
+            .with("claim", Some("bob1"), 3)
+            .claiming_for("bob")
+            .with("bob2", Some("bob1"), 2)
+            .with("claim_again", Some("bob2"), 4)
+            .claiming_for("bob");
+        assert_eq!(
+            claimed_again.chosen(),
+            claimed_again.ops(&["root", "bob1", "bob2", "claim_again"])
+        );
+    }
+
+    /// A person is replaced at most once per chain: a later claim replacing
+    /// them again sits under the first, which the chain without their
+    /// claims leaves out. A hand-over back to someone removed from the
+    /// workspace doesn't count, so this doesn't come up.
+    #[test]
+    fn a_person_is_replaced_at_most_once_per_chain() {
+        let tree = Tree::new(&["root", "claim", "hand_back", "claim_again", "bob"])
+            .with("root", None, 1)
+            .with("claim", Some("root"), 2)
+            .claiming_for("bob")
+            .with("hand_back", Some("claim"), 3)
+            .with("claim_again", Some("hand_back"), 4)
+            .claiming_for("bob");
+
+        assert_eq!(tree.chosen(), tree.ops(&["root", "claim", "hand_back"]));
     }
 }
