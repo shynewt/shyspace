@@ -25,6 +25,18 @@ use crate::{
 /// device writes a leave again under a chain key.
 pub(super) const LOST_KEY_MEMBERSHIP: &str = "sealed with a key from a branch that lost";
 
+/// How the message an op touches stands.
+enum Target {
+    /// The op touches no message of the channel.
+    NotAMessage,
+    /// The message hasn't counted yet.
+    Unsettled,
+    /// Deleted: touching it changes nothing.
+    Deleted,
+    /// Counted, sealed with the key `key`, from a branch that lost or not.
+    Sealed { key: [u8; 32], is_lost: bool },
+}
+
 impl Store {
     /// Whether `body`, opened from `verified` with `key`, may apply now.
     pub(crate) fn judge(
@@ -62,8 +74,17 @@ impl Store {
         // kept owner op off the chosen chain announced (a lost key) still
         // reads, for what was said before the author moved on.
         let sealed_with = commitment(&key.key);
+        // What touches a message is judged against how it was sealed, so it
+        // waits for the message, whatever the order they come in.
+        let target = self.target_of(channel, &body.op)?;
+        let target_key = match target {
+            Target::Unsettled => return Ok(Verdict::Wait),
+            Target::Sealed { key, is_lost } => Some((key, is_lost)),
+            Target::NotAMessage | Target::Deleted => None,
+        };
+        let mut lost_fork = None;
         if self.announced_generation(channel, &sealed_with)? != Some(key.generation) {
-            let Some(position) = self.lost_key_position(channel, &sealed_with, key.generation)? else {
+            let Some(lost) = self.lost_key_position(channel, &sealed_with, key.generation)? else {
                 return Ok(match self.commitment_of(channel, key.generation)? {
                     None => Verdict::Wait,
                     Some(_) => Verdict::Void("a key the channel's owner didn't announce"),
@@ -73,32 +94,40 @@ impl Store {
                 return Ok(Verdict::Void(LOST_KEY_MEMBERSHIP));
             }
             // Touching a message sealed with this same key always may be.
-            let is_on_its_own_message = self
-                .target_sealing(channel, &body.op)?
-                .is_some_and(|(key, _)| key == sealed_with);
+            let is_on_its_own_message = target_key.is_some_and(|(key, _)| key == sealed_with);
             if !is_on_its_own_message {
                 // The author's earlier op under the key the chain stopped at
                 // may be waiting for it.
                 if self.is_chain_stopped(channel)? {
                     return Ok(Verdict::Wait);
                 }
-                if self.used_a_later_chain_key_before(channel, &verified.author, verified.seq, position)? {
+                if self.used_a_later_chain_key_before(
+                    channel,
+                    &verified.author,
+                    verified.seq,
+                    lost.position,
+                )? {
                     return Ok(Verdict::Void("sealed with a lost key after a newer one"));
                 }
             }
+            lost_fork = Some(lost.fork);
         }
         // An edit, reaction or delete of a message sealed with a lost key uses
         // that same key, or it would show more to people than the message did.
-        if let Some((key, true)) = self.target_sealing(channel, &body.op)?
+        if let Some((key, true)) = target_key
             && key != sealed_with
         {
             return Ok(Verdict::Void(
                 "not sealed with the key its message was sealed with",
             ));
         }
+        let membership = match lost_fork {
+            Some(fork) => self.judge_membership_before(verified, channel, fork)?,
+            None => self.judge_membership(verified, channel, key.generation)?,
+        };
         match &body.op {
-            PrivateOp::Leave | PrivateOp::Joined => self.judge_membership(verified, channel, key.generation),
-            PrivateOp::Content(op) => match self.judge_membership(verified, channel, key.generation)? {
+            PrivateOp::Leave | PrivateOp::Joined => Ok(membership),
+            PrivateOp::Content(op) => match membership {
                 Verdict::Apply => Ok(judge_content(channel, &verified.author, op, PrivateKind::Channel)),
                 other => Ok(other),
             },
@@ -106,18 +135,44 @@ impl Store {
         }
     }
 
-    /// For content touching a message (an edit, reaction, delete or file
-    /// rename), the key that message was sealed with and whether it's lost.
-    fn target_sealing(&self, channel: &str, op: &PrivateOp) -> Result<Option<([u8; 32], bool)>> {
+    /// For an op sealed with a lost key, whose branch left the chain at
+    /// position `fork`: whether its author belonged there by an add the two
+    /// branches share. Generation numbers from different branches mean
+    /// nothing to each other, so positions decide.
+    fn judge_membership_before(&self, verified: &VerifiedOp, channel: &str, fork: u64) -> Result<Verdict> {
+        Ok(
+            match self.is_covered_by_an_add_up_to(channel, &verified.author, verified.seq, fork)? {
+                true => Verdict::Apply,
+                false => Verdict::Void("written by someone who wasn't a member where its key's branch left"),
+            },
+        )
+    }
+
+    /// For content touching a message or file of `channel` (an edit,
+    /// reaction, delete or file rename), how it stands.
+    fn target_of(&self, channel: &str, op: &PrivateOp) -> Result<Target> {
         let PrivateOp::Content(content) = op else {
-            return Ok(None);
+            return Ok(Target::NotAMessage);
         };
-        let target = match content {
-            Op::Reaction { message, .. } => message,
-            Op::MessageEdit { id, .. } | Op::FileRename { id, .. } | Op::Delete { id } => id,
-            _ => return Ok(None),
+        let (id, is_file) = match content {
+            Op::Reaction { message: id, .. } | Op::MessageEdit { id, .. } | Op::Delete { id } => (id, false),
+            Op::FileRename { id, .. } => (id, true),
+            _ => return Ok(Target::NotAMessage),
         };
-        self.message_sealing(channel, target)
+        if !is_message_in(id, channel) {
+            return Ok(Target::NotAMessage);
+        }
+        let sealing = match is_file {
+            true => self.file_sealing(channel, id)?,
+            false => self.message_sealing(channel, id)?,
+        };
+        if let Some((key, is_lost)) = sealing {
+            return Ok(Target::Sealed { key, is_lost });
+        }
+        Ok(match self.is_deleted(id)? {
+            true => Target::Deleted,
+            false => Target::Unsettled,
+        })
     }
 
     fn judge_in_dm(&self, verified: &VerifiedOp, body: &PrivateBody) -> Result<Verdict> {

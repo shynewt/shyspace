@@ -146,15 +146,31 @@ impl Store {
     /// The key message `id` of `channel` was sealed with, and whether it
     /// came from a branch that lost.
     pub(crate) fn message_sealing(&self, channel: &str, id: &str) -> Result<Option<([u8; 32], bool)>> {
+        self.sealing(
+            "SELECT a.key_commitment, a.lost_position FROM messages m
+                 JOIN private_applied a ON a.channel = m.channel AND a.author = m.author AND a.seq = m.seq
+             WHERE m.channel = ? AND m.id = ?",
+            channel,
+            id,
+        )
+    }
+
+    /// The key file `id` shared in `channel` was sealed with, and whether
+    /// it came from a branch that lost.
+    pub(crate) fn file_sealing(&self, channel: &str, id: &str) -> Result<Option<([u8; 32], bool)>> {
+        self.sealing(
+            "SELECT a.key_commitment, a.lost_position FROM files f
+                 JOIN private_applied a ON a.channel = f.place AND a.author = f.author AND a.seq = f.seq
+             WHERE f.place = ? AND f.id = ?",
+            channel,
+            id,
+        )
+    }
+
+    fn sealing(&self, query: &str, channel: &str, id: &str) -> Result<Option<([u8; 32], bool)>> {
         let row: Option<(Option<Vec<u8>>, Option<u64>)> = self
             .db
-            .query_row(
-                "SELECT a.key_commitment, a.lost_position FROM messages m
-                     JOIN private_applied a ON a.channel = m.channel AND a.author = m.author AND a.seq = m.seq
-                 WHERE m.channel = ? AND m.id = ?",
-                params![channel, id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
+            .query_row(query, params![channel, id], |row| Ok((row.get(0)?, row.get(1)?)))
             .optional()?;
         let Some((Some(sealed_with), lost_position)) = row else {
             return Ok(None);
@@ -164,6 +180,22 @@ impl Store {
             .ok()
             .context("a stored key commitment of the wrong length")?;
         Ok(Some((sealed_with, lost_position.is_some())))
+    }
+
+    /// Whether `author` had an op count in `channel` after `seq`, sealed
+    /// with a lost key whose op sits before `position`.
+    pub(crate) fn used_a_lost_key_after(
+        &self,
+        channel: &str,
+        author: &PublicKey,
+        seq: u64,
+        position: u64,
+    ) -> Result<bool> {
+        self.exists(
+            "SELECT 1 FROM private_applied
+             WHERE channel = ? AND author = ? AND seq > ? AND lost_position IS NOT NULL AND lost_position < ?",
+            params![channel, author.as_bytes(), seq, position],
+        )
     }
 
     /// Whether `author` had an op count in `channel` before `seq`, sealed

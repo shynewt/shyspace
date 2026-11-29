@@ -12,6 +12,7 @@ use super::{
     ids::{MAX_DM_MEMBERS, PrivateKind, dm_id, private_kind},
     ops::{GrantBody, MAX_WRAPS_PER_GRANT, PrivateBody, PrivateOp},
     owner_log::Verdict,
+    owner_tree::Counted,
     rules::LOST_KEY_MEMBERSHIP,
 };
 use crate::{
@@ -296,22 +297,21 @@ impl Store {
 
     fn apply_judged(&self, verified: &VerifiedOp, body: &PrivateBody, key: &StoredKey) -> Result<Settled> {
         match self.with_savepoint(|store| store.apply_private(verified, body)) {
-            Ok(applied) => {
+            Ok(mut applied) => {
                 let sealed_with = commitment(&key.key);
                 let lost_position = match private_kind(&body.channel) {
-                    Some(PrivateKind::Channel) => {
-                        self.lost_key_position(&body.channel, &sealed_with, key.generation)?
-                    }
+                    Some(PrivateKind::Channel) => self
+                        .lost_key_position(&body.channel, &sealed_with, key.generation)?
+                        .map(|lost| lost.position),
                     _ => None,
                 };
-                self.record_private_applied(
-                    &body.channel,
-                    &verified.author,
-                    verified.seq,
-                    body.generation,
-                    &sealed_with,
-                    lost_position,
-                )?;
+                let counted = Counted {
+                    channel: &body.channel,
+                    author: &verified.author,
+                    seq: verified.seq,
+                    generation: key.generation,
+                };
+                applied.needs_rebuild |= self.record_counted(counted, &sealed_with, lost_position)?;
                 Ok(Settled::Applied(applied))
             }
             Err(error) if error.downcast_ref::<RuleViolation>().is_some() => {

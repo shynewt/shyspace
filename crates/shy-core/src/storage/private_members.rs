@@ -141,6 +141,28 @@ impl Store {
             .is_some())
     }
 
+    /// Whether `member`'s op `seq` falls in a time they belonged that an owner
+    /// op at chain position `position` or before started.
+    pub fn is_covered_by_an_add_up_to(
+        &self,
+        channel: &str,
+        member: &PublicKey,
+        seq: u64,
+        position: u64,
+    ) -> Result<bool> {
+        self.exists(
+            "SELECT 1 FROM private_adds a
+                 JOIN private_positions p
+                     ON p.channel = a.channel AND p.origin_author = a.origin_author AND p.origin_seq = a.origin_seq
+             WHERE a.channel = ?1 AND a.member = ?2 AND a.after_seq < ?3 AND p.position <= ?4
+               AND NOT EXISTS (SELECT 1 FROM private_closures c
+                   WHERE c.channel = a.channel AND c.member = a.member
+                     AND a.from_generation < c.before_generation
+                     AND c.at_seq >= a.after_seq AND c.at_seq < ?3)",
+            params![channel, member.as_bytes(), seq, position],
+        )
+    }
+
     /// Members whose time hasn't ended, earliest added first. With
     /// `Ending::RemovedByOwner`, those who left but weren't removed count too.
     pub fn private_members(&self, channel: &str, counting: Ending) -> Result<Vec<PublicKey>> {

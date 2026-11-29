@@ -20,7 +20,7 @@ fn bytes_file(content: &[u8]) -> NewFile {
 
 /// A file op as `author` could write it, with a blob that really is in the
 /// bucket under their prefix.
-async fn forged_file(
+pub(super) async fn forged_file(
     author: &Workspace,
     bucket: &crate::transport::bucket::Bucket,
     id: String,

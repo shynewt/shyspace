@@ -2278,3 +2278,433 @@ async fn a_lost_key_waits_while_the_chain_stops_at_a_missing_key() {
     assert!(says("under the newer key"));
     assert!(!says("lost key, after"));
 }
+
+/// The removing branch is measured from where it leaves the chain: ops by
+/// others between the fork and the removal count too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_branch_removal_counts_the_ops_above_it_on_its_branch() {
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let erin = join(&admin, &root.path().join("erin"), &bucket, "Erin", false).await;
+    let channel = bob
+        .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
+        .unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave, &erin]).await;
+    dave.send_message(&channel, "an op of Dave's", None).unwrap();
+    admin.send_message("general", "an op of the admin's", None).ok();
+    sync_all(&[&admin, &carol, &dave]).await;
+    let first = newest_key(&carol, &channel);
+    let creation = chosen_op(&carol, &channel, 1);
+    let op_of_member = |member: &Workspace| OpRef {
+        device: member.me(),
+        seq: carol.state().store.last_seq(&member.me()).unwrap(),
+    };
+    let [daves_op, admins_op] = [&dave, &admin].map(op_of_member);
+    let carols_last_seq = carol.state().store.last_seq(&carol.me()).unwrap();
+
+    // The chain's side: a rival on Dave's op with a high clock, so it wins
+    // the tie at the fork.
+    {
+        let state = carol.state();
+        let mut rival = state.store.stored_op(&daves_op.device, daves_op.seq).unwrap();
+        rival.body.lamport = u64::MAX / 2;
+        let body = crate::private::ops::PrivateBody {
+            channel: channel.clone(),
+            generation: 1,
+            op: PrivateOp::Owner {
+                after: creation,
+                change: OwnerChange::Add {
+                    invitee: invitee(&erin, &bob),
+                    from_generation: 1,
+                },
+            },
+        };
+        state
+            .store
+            .record_owner_try(&channel, &rival, &body, Some(creation), false, None)
+            .unwrap();
+    }
+    // The removing side: an op by someone else, then Bob's removal of Carol
+    // under a key she never gets.
+    keep_by_hand(
+        &carol,
+        &channel,
+        admins_op,
+        creation,
+        OwnerChange::Add {
+            invitee: invitee(&admin, &bob),
+            from_generation: 1,
+        },
+    );
+    let unseen = next_key(&channel, 2);
+    let mut owner = Forger::new(&bob);
+    carol
+        .receive(owner.seal_private(
+            &first,
+            PrivateOp::Owner {
+                after: admins_op,
+                change: OwnerChange::Remove {
+                    member: carol.me(),
+                    last_seq: carols_last_seq,
+                    generation: 2,
+                    commitment: commitment(&unseen.key),
+                },
+            },
+        ))
+        .unwrap();
+    carol
+        .receive(owner.seal_private(
+            &first,
+            PrivateOp::Owner {
+                after: daves_op,
+                change: OwnerChange::Add {
+                    invitee: invitee(&admin, &bob),
+                    from_generation: 1,
+                },
+            },
+        ))
+        .unwrap();
+    carol.finish_view_work().unwrap();
+    assert_eq!(
+        chosen_op(&carol, &channel, 2),
+        daves_op,
+        "the rival side is chosen"
+    );
+
+    // Two ops by others on each side: not strictly longer.
+    let refused = carol.send_message(&channel, "too soon", None).unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("You may have been removed"),
+        "{refused:#}"
+    );
+}
+
+/// A private channel's upkeep failing doesn't hold up the others'; it's
+/// tried again on the next pass.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_channels_failed_upkeep_doesnt_stop_the_others() {
+    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+    let channels = ["plans", "trips"].map(|name| {
+        bob.create_private_channel(name, &[carol.my_id(), dave.my_id()])
+            .unwrap()
+    });
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    for channel in &channels {
+        carol.state().store.owe_leave(channel).unwrap();
+    }
+    let is_in = |channel: &str| members_of(&carol, channel).contains(&carol.my_id());
+
+    carol
+        .inner
+        .refuse_next_sealed_write
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    carol.tend_private_channels().unwrap();
+    assert_eq!(channels.iter().filter(|channel| is_in(channel)).count(), 1);
+    assert_eq!(carol.state().store.owed_leaves().unwrap().len(), 1);
+
+    carol.tend_private_channels().unwrap();
+    assert!(channels.iter().all(|channel| !is_in(channel)));
+    assert!(carol.state().store.owed_leaves().unwrap().is_empty());
+}
+
+#[derive(Clone, Copy)]
+enum Announcement {
+    First,
+    Last,
+}
+
+/// What Carol shows when Dave writes under a newer chain key and then under
+/// a lost key from earlier in the tree, with the newer key's announcement
+/// arriving before or after both; then again after a rebuild.
+async fn a_lost_key_message_after_a_newer_key(announcement: Announcement) -> [Vec<String>; 2] {
+    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob
+        .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
+        .unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    carol.send_message(&channel, "an op of Carol's", None).unwrap();
+    let first = newest_key(&carol, &channel);
+    let creation = chosen_op(&carol, &channel, 1);
+    let [lost, chain, newer] = [
+        next_key(&channel, 2),
+        next_key(&channel, 2),
+        next_key(&channel, 3),
+    ];
+    let rotate = |key: &StoredKey| OwnerChange::Rotate {
+        generation: key.generation,
+        commitment: commitment(&key.key),
+    };
+    let mut owner = Forger::new(&bob);
+    for key in [&lost, &chain, &newer] {
+        carol
+            .receive(owner.seal(forged_grant(&bob, &carol, &channel, key.generation, key.key)))
+            .unwrap();
+    }
+    carol
+        .receive(owner.seal_private(
+            &first,
+            PrivateOp::Owner {
+                after: creation,
+                change: rotate(&lost),
+            },
+        ))
+        .unwrap();
+    let carols_op = OpRef {
+        device: carol.me(),
+        seq: carol.state().store.last_seq(&carol.me()).unwrap(),
+    };
+    keep_by_hand(&carol, &channel, carols_op, creation, rotate(&chain));
+    let add = owner.seal_private(
+        &chain,
+        PrivateOp::Owner {
+            after: carols_op,
+            change: OwnerChange::Add {
+                invitee: invitee(&admin, &bob),
+                from_generation: 2,
+            },
+        },
+    );
+    let add_op = op_of(&add, &bob);
+    carol.receive(add).unwrap();
+    // The add makes the rival branch the chosen one: the views follow it.
+    carol.finish_view_work().unwrap();
+    let announcing = owner.seal_private(
+        &chain,
+        PrivateOp::Owner {
+            after: add_op,
+            change: rotate(&newer),
+        },
+    );
+
+    let mut member = Forger::new(&dave);
+    let say = |forger: &mut Forger<'_>, key: &StoredKey, text: &str| {
+        forger.seal_private(key, PrivateOp::Content(message(&dave, &channel, text)))
+    };
+    let messages = [
+        say(&mut member, &newer, "under the newer key"),
+        say(&mut member, &lost, "lost key, after"),
+    ];
+    match announcement {
+        Announcement::First => {
+            carol.receive(announcing).unwrap();
+            for envelope in messages {
+                carol.receive(envelope).unwrap();
+            }
+        }
+        Announcement::Last => {
+            for envelope in messages {
+                carol.receive(envelope).unwrap();
+            }
+            carol.receive(announcing).unwrap();
+        }
+    }
+    let shown = texts_in(&carol, &channel);
+    carol.state().store.owe_view_rebuild().unwrap();
+    carol.finish_view_work().unwrap();
+    [shown, texts_in(&carol, &channel)]
+}
+
+/// A lost-key message after its author's op under a newer chain key never
+/// counts, whichever arrives first, and a rebuild agrees.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_lost_key_limit_holds_whenever_the_newer_keys_announcement_arrives() {
+    let expected = ["an op of Carol's", "under the newer key"];
+    for announcement in [Announcement::First, Announcement::Last] {
+        let [shown, rebuilt] = a_lost_key_message_after_a_newer_key(announcement).await;
+        assert_eq!(shown, expected);
+        assert_eq!(rebuilt, expected);
+    }
+}
+
+/// A channel Bob made with Carol and Dave in which Carol's device chose a
+/// branch announcing `chain` (its start kept by hand on her op, as one device
+/// per person can't fork for real yet), over Bob's rotation to `lost` under
+/// the creation; Bob then added the admin on the chosen branch.
+struct DecidedFork<'a> {
+    channel: String,
+    lost: StoredKey,
+    chain: StoredKey,
+    owner: Forger<'a>,
+}
+
+async fn a_decided_fork<'a>(
+    admin: &Workspace,
+    bob: &'a Workspace,
+    carol: &Workspace,
+    dave: &Workspace,
+) -> DecidedFork<'a> {
+    let channel = bob
+        .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
+        .unwrap();
+    sync_all(&[admin, bob, carol, dave]).await;
+    carol.send_message(&channel, "an op of Carol's", None).unwrap();
+    let first = newest_key(carol, &channel);
+    let creation = chosen_op(carol, &channel, 1);
+    let [lost, chain] = [next_key(&channel, 2), next_key(&channel, 2)];
+    let rotate = |key: &StoredKey| OwnerChange::Rotate {
+        generation: key.generation,
+        commitment: commitment(&key.key),
+    };
+    let mut owner = Forger::new(bob);
+    for key in [&lost, &chain] {
+        carol
+            .receive(owner.seal(forged_grant(bob, carol, &channel, key.generation, key.key)))
+            .unwrap();
+    }
+    carol
+        .receive(owner.seal_private(
+            &first,
+            PrivateOp::Owner {
+                after: creation,
+                change: rotate(&lost),
+            },
+        ))
+        .unwrap();
+    let carols_op = OpRef {
+        device: carol.me(),
+        seq: carol.state().store.last_seq(&carol.me()).unwrap(),
+    };
+    keep_by_hand(carol, &channel, carols_op, creation, rotate(&chain));
+    carol
+        .receive(owner.seal_private(
+            &chain,
+            PrivateOp::Owner {
+                after: carols_op,
+                change: OwnerChange::Add {
+                    invitee: invitee(admin, bob),
+                    from_generation: 2,
+                },
+            },
+        ))
+        .unwrap();
+    carol.finish_view_work().unwrap();
+    assert_eq!(chosen_op(carol, &channel, 2), carols_op, "the rival branch won");
+    DecidedFork {
+        channel,
+        lost,
+        chain,
+        owner,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Arrival {
+    TargetFirst,
+    ReactionsFirst,
+}
+
+/// The reactions Carol shows on Dave's message sealed with a lost key, after
+/// Bob reacts with 👍 under the chain's key and 🎉 under the message's own
+/// key, the reactions arriving before or after the message.
+async fn reactions_on_a_lost_key_message(arrival: Arrival) -> Vec<String> {
+    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+    let DecidedFork {
+        channel,
+        lost,
+        chain,
+        mut owner,
+    } = a_decided_fork(&admin, &bob, &carol, &dave).await;
+
+    let target = message(&dave, &channel, "under the lost key");
+    let crate::ops::Op::Message { id, .. } = &target else {
+        unreachable!("a message")
+    };
+    let react = |emoji: &str| {
+        PrivateOp::Content(crate::ops::Op::Reaction {
+            message: id.clone(),
+            emoji: emoji.into(),
+            active: true,
+        })
+    };
+    let reactions = [
+        owner.seal_private(&chain, react("👍")),
+        owner.seal_private(&lost, react("🎉")),
+    ];
+    let target = Forger::new(&dave).seal_private(&lost, PrivateOp::Content(target.clone()));
+    match arrival {
+        Arrival::TargetFirst => {
+            carol.receive(target).unwrap();
+            for envelope in reactions {
+                carol.receive(envelope).unwrap();
+            }
+        }
+        Arrival::ReactionsFirst => {
+            for envelope in reactions {
+                carol.receive(envelope).unwrap();
+            }
+            carol.receive(target).unwrap();
+        }
+    }
+    carol
+        .messages(&channel, None, 10)
+        .unwrap()
+        .into_iter()
+        .filter(|message| message.text == "under the lost key")
+        .flat_map(|message| message.reactions)
+        .map(|reaction| reaction.emoji)
+        .collect()
+}
+
+/// A reaction to a message sealed with a lost key counts only under that
+/// key, whether it arrives before or after the message.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reaction_to_a_lost_key_message_needs_its_key_in_any_order() {
+    for arrival in [Arrival::TargetFirst, Arrival::ReactionsFirst] {
+        assert_eq!(reactions_on_a_lost_key_message(arrival).await, ["🎉"]);
+    }
+}
+
+/// A file shared under a lost key is renamed only under that key.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_key_file_is_renamed_only_under_its_key() {
+    let (_root, bucket, admin, bob, carol, dave) = four_members().await;
+    let DecidedFork {
+        channel, lost, chain, ..
+    } = a_decided_fork(&admin, &bob, &carol, &dave).await;
+
+    let file_id = crate::private::ids::new_private_message_id(&channel, &dave.me());
+    let file = super::file_attacks::forged_file(&dave, &bucket, file_id.clone(), &channel).await;
+    let rename = |name: &str| {
+        PrivateOp::Content(crate::ops::Op::FileRename {
+            id: file_id.clone(),
+            name: name.into(),
+        })
+    };
+    let mut member = Forger::new(&dave);
+    carol
+        .receive(member.seal_private(&lost, PrivateOp::Content(file)))
+        .unwrap();
+    carol
+        .receive(member.seal_private(&lost, rename("under its key.txt")))
+        .unwrap();
+    carol
+        .receive(member.seal_private(&chain, rename("under the chain key.txt")))
+        .unwrap();
+
+    let names: Vec<String> = carol
+        .files()
+        .unwrap()
+        .into_iter()
+        .filter(|file| file.id == file_id)
+        .map(|file| file.name)
+        .collect();
+    assert_eq!(names, ["under its key.txt"]);
+}
+
+/// Membership for a message sealed with a lost key goes by position: someone
+/// the chain added after its branch left doesn't count under that key.
+#[tokio::test(flavor = "multi_thread")]
+async fn someone_added_after_the_fork_cannot_write_under_a_lost_key() {
+    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+    let DecidedFork { channel, lost, .. } = a_decided_fork(&admin, &bob, &carol, &dave).await;
+    assert!(members_of(&carol, &channel).contains(&admin.my_id()));
+
+    let says = |member: &Workspace, text: &str| {
+        Forger::new(member).seal_private(&lost, PrivateOp::Content(message(member, &channel, text)))
+    };
+    carol.receive(says(&dave, "Dave, there from the start")).unwrap();
+    carol.receive(says(&admin, "the admin, added after")).unwrap();
+
+    let texts = texts_in(&carol, &channel);
+    assert!(texts.contains(&"Dave, there from the start".to_owned()));
+    assert!(!texts.contains(&"the admin, added after".to_owned()));
+}

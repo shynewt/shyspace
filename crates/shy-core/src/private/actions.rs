@@ -5,6 +5,7 @@ use std::cell::Cell;
 
 use anyhow::{Context, Result, bail, ensure};
 use iroh::PublicKey;
+use tracing::warn;
 
 use super::{
     crypto::{ChannelKey, Granting, Slot, commitment, new_channel_key, seal, wrap_key},
@@ -250,8 +251,13 @@ impl Workspace {
             {
                 continue;
             }
-            self.confirm_joined(&channel)?;
-            self.leave_again_if_owed(&channel)?;
+            // A member's own duties in one channel failing mustn't hold up
+            // the rest; the next pass tries them again.
+            for duty in [Self::confirm_joined, Self::leave_again_if_owed] {
+                if let Err(error) = duty(self, &channel) {
+                    warn!("a private channel's upkeep failed: {error:#}");
+                }
+            }
             self.claim_if_successor(&channel)?;
             if self.ensure_owner(&channel).is_err() || self.pass_on_if_left(&channel, &workspace_members)? {
                 continue;

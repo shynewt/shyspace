@@ -19,7 +19,7 @@ use tracing::warn;
 use super::{
     apply::Settled,
     crypto::{Commitment, commitment},
-    ids::PrivateKind,
+    ids::{PrivateKind, private_kind},
     ops::{OpRef, PrivateBody, PrivateOp},
     owner_log::{
         OwnerEffect, OwnerFacts, OwnerLog, Verdict, Writing, judge_creation, judge_owner_change,
@@ -220,6 +220,24 @@ fn post_order<'a>(
         }
     }
     Ok(order)
+}
+
+/// Where a lost key's branch leaves the chosen chain, and the depth of the
+/// op that announced the key on that branch.
+#[derive(Clone, Copy)]
+pub(super) struct LostKey {
+    pub fork: u64,
+    pub position: u64,
+}
+
+/// A private op that counted.
+#[derive(Clone, Copy)]
+pub(super) struct Counted<'a> {
+    pub channel: &'a str,
+    pub author: &'a PublicKey,
+    pub seq: u64,
+    /// The generation of the key it was sealed with.
+    pub generation: u64,
 }
 
 /// The longest path down from node `index`, counting each node's weight.
@@ -760,16 +778,20 @@ impl Store {
             let Some(&index) = index_of.get(&removal) else {
                 continue;
             };
+            // The branch counts from the fork: the ops walked up to it, then
+            // the longest path down from the removal.
+            let mut above = 0;
             let mut fork = nodes[index].parent;
             while let Some(op) = fork {
                 if let Some(at) = chain.iter().position(|chained| *chained == op) {
                     let chain_after: u64 = chain[at + 1..].iter().map(is_by_others).sum();
-                    let branch = longest_path_down(&nodes, index, &children, &|node| is_by_others(&node.op));
-                    if chain_after <= branch {
+                    let below = longest_path_down(&nodes, index, &children, &|node| is_by_others(&node.op));
+                    if chain_after <= above + below {
                         return Ok(true);
                     }
                     break;
                 }
+                above += is_by_others(&op);
                 fork = index_of.get(&op).and_then(|parent| nodes[*parent].parent);
             }
         }
@@ -820,15 +842,15 @@ impl Store {
 
     /// For a key from a branch that lost (one announced as `generation` by
     /// a kept owner op whose branch leaves the chosen chain at a point the
-    /// chain goes past), the depth of that op on its branch; `None` for any
-    /// other key. A branch under a fork the chain hasn't passed (it waits
-    /// for a key there, or ends there) hasn't lost yet.
+    /// chain goes past), where that branch leaves and where the op sits on
+    /// it; `None` for any other key. A branch under a fork the chain hasn't
+    /// passed (it waits for a key there, or ends there) hasn't lost yet.
     pub(super) fn lost_key_position(
         &self,
         channel: &str,
         sealed_with: &Commitment,
         generation: u64,
-    ) -> Result<Option<u64>> {
+    ) -> Result<Option<LostKey>> {
         let end = self.next_position(channel)? - 1;
         for (op, body) in self.kept_ops_announcing(channel, sealed_with)? {
             let announces_it = body
@@ -842,7 +864,10 @@ impl Store {
                 continue;
             };
             if fork < end {
-                return Ok(Some(fork + steps));
+                return Ok(Some(LostKey {
+                    fork,
+                    position: fork + steps,
+                }));
             }
         }
         Ok(None)
@@ -958,15 +983,40 @@ impl Store {
         let sealed_with = self
             .commitment_of(channel, stored.body.generation)?
             .context("a chosen owner op sealed with a key the chain didn't announce")?;
-        self.record_private_applied(
+        let counted = Counted {
             channel,
-            &op.device,
-            op.seq,
-            stored.body.generation,
-            &sealed_with,
-            None,
-        )?;
+            author: &op.device,
+            seq: op.seq,
+            generation: stored.body.generation,
+        };
+        applied.needs_rebuild |= self.record_counted(counted, &sealed_with, None)?;
         Ok(applied)
+    }
+
+    /// Records that an op counted, sealed with `sealed_with` (a lost key
+    /// whose op sits at `lost_position`, or else a chain key), and returns
+    /// whether that makes one of its author's later ops sealed with a lost
+    /// key from before this key's position not count: those views rebuild.
+    pub(super) fn record_counted(
+        &self,
+        counted: Counted<'_>,
+        sealed_with: &Commitment,
+        lost_position: Option<u64>,
+    ) -> Result<bool> {
+        let Counted {
+            channel,
+            author,
+            seq,
+            generation,
+        } = counted;
+        self.record_private_applied(channel, author, seq, generation, sealed_with, lost_position)?;
+        if lost_position.is_some() || private_kind(channel) != Some(PrivateKind::Channel) {
+            return Ok(false);
+        }
+        let Some(position) = self.generation_position(channel, generation)? else {
+            return Ok(false);
+        };
+        self.used_a_lost_key_after(channel, author, seq, position)
     }
 }
 
