@@ -332,6 +332,7 @@ impl Store {
             TryKept::InPlaceOfALaterOne => self.owe_view_rebuild()?,
             TryKept::Kept => {}
         }
+        self.match_the_key_it_announces(channel, &body.op, context)?;
         if let Some(mut log) = replayed {
             let numbered = numbered(&body.op, log.next_position()?);
             let effects = owner_effects(&log, verified.author, verified.seq, &numbered, |member| {
@@ -373,6 +374,28 @@ impl Store {
         Ok(self
             .owner_try(channel, parent)?
             .is_some_and(|parent| verified.epoch < parent.epoch))
+    }
+
+    /// Matches the waiting ops against a key the op just kept announces:
+    /// keys no kept op announced weren't tried on them.
+    fn match_the_key_it_announces(
+        &self,
+        channel: &str,
+        op: &PrivateOp,
+        context: ApplyContext<'_>,
+    ) -> Result<()> {
+        let Some((generation, announced)) = op.announced_key() else {
+            return Ok(());
+        };
+        let keys: Vec<StoredKey> = self
+            .keys_of_generation(channel, generation)?
+            .into_iter()
+            .filter(|key| commitment(&key.key) == announced)
+            .collect();
+        if !keys.is_empty() {
+            self.match_new_keys(&keys, context)?;
+        }
+        Ok(())
     }
 
     fn void_owner_op(&self, verified: &VerifiedOp, reason: &str) -> Result<Settled> {
@@ -674,6 +697,18 @@ impl Store {
         Ok(self
             .position_of(channel, &parent)?
             .is_some_and(|position| position < end))
+    }
+
+    /// Whether a key arriving could let the chosen chain go on: the tables'
+    /// end announced a key this device lacked, or ops kept under it weren't
+    /// chosen (a fork that hid a key).
+    pub(super) fn may_go_on_with_a_key(&self, channel: &str) -> Result<bool> {
+        let next = self.next_position(channel)?;
+        if next == 1 {
+            return Ok(false);
+        }
+        let end = self.chosen_at(channel, next - 1)?;
+        Ok(self.owner_children_count(channel, &end)? > 0 || self.lacks_the_key_of(channel, &end)?)
     }
 
     /// Whether rule 6 stopped the chosen chain at the tables' end because

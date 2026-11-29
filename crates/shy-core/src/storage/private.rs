@@ -35,7 +35,7 @@ pub struct Origin<'a> {
     pub seq: u64,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct StoredKey {
     pub channel: String,
     pub generation: u64,
@@ -219,6 +219,36 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?)
+    }
+
+    /// The keys of `channel` we hold under `generation`.
+    pub(crate) fn keys_of_generation(&self, channel: &str, generation: u64) -> Result<Vec<StoredKey>> {
+        let mut statement = self.db.prepare(
+            "SELECT DISTINCT key FROM private_keys WHERE channel = ? AND generation = ? ORDER BY key",
+        )?;
+        let keys: Vec<Vec<u8>> = statement
+            .query_map(params![channel, generation], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        keys.into_iter()
+            .map(|key| {
+                Ok(StoredKey {
+                    channel: channel.to_owned(),
+                    generation,
+                    key: key
+                        .try_into()
+                        .ok()
+                        .context("a stored channel key of the wrong length")?,
+                })
+            })
+            .collect()
+    }
+
+    /// Whether we still hold `key`, under its channel and generation.
+    pub(crate) fn is_key_held(&self, key: &StoredKey) -> Result<bool> {
+        self.exists(
+            "SELECT 1 FROM private_keys WHERE channel = ? AND generation = ? AND key = ?",
+            params![key.channel, key.generation, key.key.as_slice()],
+        )
     }
 
     /// Whether we hold the key announced as `generation` with commitment

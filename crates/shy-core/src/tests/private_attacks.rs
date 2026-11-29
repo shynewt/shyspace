@@ -34,7 +34,7 @@ pub(super) fn newest_key(member: &Workspace, channel: &str) -> StoredKey {
         .unwrap()
 }
 
-fn message(member: &Workspace, channel: &str, text: &str) -> Op {
+pub(super) fn message(member: &Workspace, channel: &str, text: &str) -> Op {
     Op::Message {
         id: crate::private::ids::new_private_message_id(channel, &member.me()),
         channel: channel.to_owned(),

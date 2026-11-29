@@ -3,7 +3,7 @@
 //! `private/owner_tree.rs`).
 
 use super::{
-    private_attacks::{forged_grant, four_members, members_of, newest_key, owner},
+    private_attacks::{forged_grant, four_members, members_of, message, newest_key, owner},
     support::*,
 };
 use crate::{
@@ -1418,4 +1418,118 @@ async fn a_take_over_waits_for_the_rest_of_the_owners_log_then_settles() {
     for member in [&carol, &dave] {
         assert_eq!(owner(member, &channel), Some(carol.my_id()));
     }
+}
+
+/// Bob's grant of a new key, Carol's message sealed with it and Bob's op
+/// announcing it, in `order`: the message counts once all have arrived,
+/// and after a rebuild too.
+async fn a_message_under_a_key_announced_late_counts(order: [usize; 3]) {
+    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob
+        .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
+        .unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let first = newest_key(&bob, &channel);
+    let second = next_key(&channel, 2);
+    let mut owner = Forger::new(&bob);
+    let grant = owner.seal(forged_grant(&bob, &dave, &channel, 2, second.key));
+    let rotate = owner.seal_private(
+        &first,
+        PrivateOp::Rotate {
+            generation: 2,
+            commitment: commitment(&second.key),
+            position: 2,
+        },
+    );
+    let message = Forger::new(&carol).seal_private(
+        &second,
+        PrivateOp::Content(message(&carol, &channel, "under the new key")),
+    );
+    let parts = [grant, message, rotate];
+    for index in order {
+        dave.receive(parts[index].clone()).unwrap();
+    }
+    // An op received before an earlier one of its author's applies on the
+    // next pass.
+    dave.sync().await;
+    let texts_of = |member: &Workspace| -> Vec<String> {
+        member
+            .messages(&channel, None, 10)
+            .unwrap()
+            .into_iter()
+            .map(|message| message.text)
+            .collect()
+    };
+    assert_eq!(texts_of(&dave), ["under the new key"], "order {order:?}");
+
+    {
+        let state = dave.state();
+        state
+            .store
+            .atomically(|store| store.rebuild_views(dave.apply_context()))
+            .unwrap();
+    }
+    assert_eq!(
+        texts_of(&dave),
+        ["under the new key"],
+        "order {order:?}, after a rebuild"
+    );
+}
+
+/// Every arrival order of a new key's grant, a message sealed with it and
+/// the op announcing it ends with the message counting.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_under_a_new_key_counts_in_every_arrival_order() {
+    for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        a_message_under_a_key_announced_late_counts(order).await;
+    }
+}
+
+/// A store from before kept owner ops recorded the key each announced comes
+/// back whole: the migration forgets the kept ops, and the rebuild at open
+/// keeps them again with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_from_before_kept_ops_recorded_their_keys_still_works() {
+    let (root, bucket, admin, bob, carol, _dave) = four_members().await;
+    let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    bob.rotate_private_channel_key(&channel).unwrap();
+    bob.send_message(&channel, "before", None).unwrap();
+    sync_all(&[&admin, &bob, &carol]).await;
+    {
+        let state = carol.state();
+        state
+            .store
+            .execute_for_test("DROP INDEX private_owner_ops_announcing");
+        state
+            .store
+            .execute_for_test("ALTER TABLE private_owner_ops DROP COLUMN announces");
+        state.store.execute_for_test(&format!(
+            "PRAGMA user_version = {}",
+            crate::storage::migration_count() - 1
+        ));
+        state
+            .store
+            .set_meta(crate::storage::VIEW_RULES_META, &[crate::storage::VIEW_RULES - 1])
+            .unwrap();
+    }
+    drop(carol);
+
+    let carol = Workspace::open_with(
+        &data_dir(&root.path().join("carol")),
+        connector(&bucket),
+        crate::Networking::Offline,
+    )
+    .await
+    .unwrap();
+    bob.send_message(&channel, "after", None).unwrap();
+    sync_all(&[&admin, &bob, &carol]).await;
+    carol.send_message(&channel, "carol writes", None).unwrap();
+
+    let texts: Vec<String> = carol
+        .messages(&channel, None, 10)
+        .unwrap()
+        .into_iter()
+        .map(|message| message.text)
+        .collect();
+    assert_eq!(texts, ["before", "after", "carol writes"]);
 }

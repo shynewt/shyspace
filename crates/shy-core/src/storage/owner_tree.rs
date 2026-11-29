@@ -132,8 +132,8 @@ impl Store {
         };
         self.db.execute(
             "INSERT INTO private_owner_ops
-                 (channel, author, seq, parent_author, parent_seq, epoch, lamport, names_parent, body, excludes_me, replaces)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 (channel, author, seq, parent_author, parent_seq, epoch, lamport, names_parent, body, excludes_me, replaces, announces)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 channel,
                 verified.author.as_bytes(),
@@ -146,6 +146,7 @@ impl Store {
                 postcard::to_stdvec(body)?,
                 excludes_me,
                 replaces.map(|person| person.as_bytes().to_vec()),
+                body.op.announced_key().map(|(_, announced)| announced.to_vec()),
             ],
         )?;
         Ok(kept)
@@ -226,6 +227,22 @@ impl Store {
             |row| row.get(0),
         )?;
         Ok(usize::try_from(count)?)
+    }
+
+    /// Whether a kept owner op of `channel` announced `commitment`.
+    pub(crate) fn is_announced_by_a_kept_op(&self, channel: &str, commitment: &[u8; 32]) -> Result<bool> {
+        self.exists(
+            "SELECT 1 FROM private_owner_ops WHERE channel = ? AND announces = ?",
+            params![channel, commitment.as_slice()],
+        )
+    }
+
+    /// Whether `channel` has a kept owner op, its creation first of all.
+    pub(crate) fn has_kept_owner_ops(&self, channel: &str) -> Result<bool> {
+        self.exists(
+            "SELECT 1 FROM private_owner_ops WHERE channel = ? LIMIT 1",
+            params![channel],
+        )
     }
 
     pub(crate) fn owner_try_count(&self, channel: &str) -> Result<usize> {

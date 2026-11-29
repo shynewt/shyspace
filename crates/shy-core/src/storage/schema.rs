@@ -26,7 +26,24 @@ const MIGRATIONS: &[&str] = &[
     PENDING_OUTCOME_LIFETIMES,
     PRIVATE_OWNER_OPS,
     PRIVATE_OWNER_OPS_EXCLUDING,
+    PRIVATE_OWNER_OPS_ANNOUNCING,
 ];
+
+/// How many migrations a store made now has had.
+#[cfg(test)]
+pub(crate) fn migration_count() -> usize {
+    MIGRATIONS.len()
+}
+
+/// The commitment each kept owner op announced, so a key can be found to
+/// be announced without reading every kept op. Kept ops from before lack
+/// it, so they go, and the rebuild the raised view rules bring keeps every
+/// owner op again with it.
+const PRIVATE_OWNER_OPS_ANNOUNCING: &str = r#"
+ALTER TABLE private_owner_ops ADD COLUMN announces BLOB;
+DELETE FROM private_owner_ops;
+CREATE INDEX private_owner_ops_announcing ON private_owner_ops (channel, announces) WHERE announces IS NOT NULL;
+"#;
 
 /// Whether a kept owner op's branch had put this device's person out of the
 /// channel by then, so a key it announced isn't one to wait for.
@@ -243,7 +260,7 @@ INSERT INTO sidebar_sections (id, name, position) VALUES ('channels', 'Channels'
 /// 2 add the workspace icon and look; rules 3 let any device of a person
 /// edit their content, with equal clocks settled by device key; rules 4 add
 /// device changes.
-pub(crate) const VIEW_RULES: u8 = 5;
+pub(crate) const VIEW_RULES: u8 = 6;
 pub(crate) const VIEW_RULES_META: &str = "view_rules";
 /// The newest op format any version that opened the store reads, as a
 /// little-endian `u32`: a store whose log may hold ops in a format we can't

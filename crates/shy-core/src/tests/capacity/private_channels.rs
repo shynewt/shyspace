@@ -191,3 +191,35 @@ async fn a_member_keeps_owner_ops_behind_a_key_it_lacks() {
         ms(receive)
     );
 }
+
+/// Honest rotations: each grants a new key, so the keys a member holds
+/// grow with them, and matching each sealed op mustn't try them all.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "capacity probe; run with --ignored"]
+async fn a_member_follows_honest_rotations() {
+    let rotations = scaled(2_000);
+    let (_root, _bucket, admin, bob, carol, _dave) = four_members().await;
+    let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    for _ in 0..rotations {
+        bob.rotate_private_channel_key(&channel).unwrap();
+    }
+    sync_all(&[&admin, &bob]).await;
+
+    let started = std::time::Instant::now();
+    sync_all(&[&carol]).await;
+    let receive = started.elapsed();
+    let state = carol.state();
+    let store = &state.store;
+    assert_eq!(store.latest_generation(&channel).unwrap(), rotations as u64 + 1);
+    let ((), rebuild) = timed(|| {
+        store
+            .atomically(|store| store.rebuild_views(carol.apply_context()))
+            .unwrap()
+    });
+    assert_eq!(store.latest_generation(&channel).unwrap(), rotations as u64 + 1);
+    println!(
+        "honest rotations: {rotations}: received in {}, rebuild {}",
+        ms(receive),
+        ms(rebuild)
+    );
+}

@@ -54,6 +54,8 @@ pub use private_members::{Ending, Membership};
 pub use queries::SearchFilters;
 pub use reading::{PersonalReading, UnreadMention};
 pub use revisions::ItemKind;
+#[cfg(test)]
+pub(crate) use schema::migration_count;
 pub(crate) use schema::{VIEW_RULES, VIEW_RULES_META};
 pub use sealed::WaitingSealed;
 pub use sections::BUILTIN_SECTION;
@@ -155,6 +157,8 @@ pub struct Store {
     /// The owner-tree branch state after the op kept last off the chosen
     /// chain's end, so the next op building on it needn't replay its path.
     pub(crate) last_branch: std::cell::RefCell<Option<crate::private::owner_tree::LastBranch>>,
+    /// The key that last matched an op of each author, tried first.
+    pub(crate) last_keys: std::cell::RefCell<std::collections::HashMap<iroh::PublicKey, StoredKey>>,
 }
 
 impl Store {
@@ -169,6 +173,7 @@ impl Store {
             settling: std::cell::Cell::new(Settling::Everything),
             pending_pages: std::cell::RefCell::default(),
             last_branch: std::cell::RefCell::default(),
+            last_keys: std::cell::RefCell::default(),
         })
     }
 

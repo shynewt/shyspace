@@ -74,7 +74,7 @@ impl Store {
             if self.settling.get() != Settling::Nothing {
                 for channel in &channels {
                     if private_kind(channel) == Some(PrivateKind::Channel)
-                        && self.owner_try_count(channel)? > 0
+                        && self.may_go_on_with_a_key(channel)?
                     {
                         applied.extend(self.follow_chosen_chain(channel, verified)?);
                     }
@@ -129,10 +129,18 @@ impl Store {
 
     /// Notes which channel each unmatched sealed op belongs to, for the keys
     /// that just arrived. Returns the channels that gained keys.
-    fn match_new_keys(&self, new_keys: &[StoredKey], context: ApplyContext<'_>) -> Result<BTreeSet<String>> {
+    pub(super) fn match_new_keys(
+        &self,
+        new_keys: &[StoredKey],
+        context: ApplyContext<'_>,
+    ) -> Result<BTreeSet<String>> {
+        let new_keys = self.worth_trying(new_keys.to_vec())?;
+        if new_keys.is_empty() {
+            return Ok(BTreeSet::new());
+        }
         for waiting in self.unmatched_sealed()? {
             let slot = slot(&waiting.author, waiting.seq, context);
-            for key in new_keys {
+            for key in &new_keys {
                 if key_hint(key.labeled(), slot)? == waiting.hint {
                     self.match_waiting_sealed(&waiting.author, waiting.seq, &key.channel)?;
                     break;
@@ -149,13 +157,9 @@ impl Store {
         context: ApplyContext<'_>,
     ) -> Result<Applied> {
         let slot = slot(&verified.author, verified.seq, context);
-        let mut channel = None;
-        for key in self.channel_keys(None)? {
-            if key_hint(key.labeled(), slot)? == payload.hint {
-                channel = Some(key.channel);
-                break;
-            }
-        }
+        let channel = self
+            .matching_key(&verified.author, slot, &payload.hint, None)?
+            .map(|key| key.channel);
         self.put_waiting_sealed(&WaitingSealed {
             author: verified.author,
             seq: verified.seq,
@@ -220,42 +224,63 @@ impl Store {
         context: ApplyContext<'_>,
     ) -> Result<Settled> {
         let slot = slot(&verified.author, verified.seq, context);
+        // The matching key first; the channel's other keys only if it
+        // doesn't open the op.
+        if let Some(key) = self.matching_key(&verified.author, slot, &payload.hint, Some(channel))?
+            && let Some(settled) = self.settle_with(verified, payload, &key, context)?
+        {
+            return Ok(settled);
+        }
         for key in self.channel_keys(Some(channel))? {
             if key_hint(key.labeled(), slot)? != payload.hint {
                 continue;
             }
-            let Ok(plaintext) = open(key.labeled(), slot, payload) else {
-                continue;
-            };
-            let Ok(body) = postcard::from_bytes::<PrivateBody>(&plaintext) else {
-                // A kind of private op a newer version added.
-                return Ok(Settled::Waiting);
-            };
-            if !body.has_storable_numbers() {
-                warn!("skipping a private op with a number too large to be real");
-                self.delete_waiting_sealed(&verified.author, verified.seq)?;
-                return Ok(Settled::Void);
+            if let Some(settled) = self.settle_with(verified, payload, &key, context)? {
+                return Ok(settled);
             }
-            if !may_settle_now(self.settling.get(), &body.op) {
-                return Ok(Settled::Waiting);
-            }
-            return match self.judge(verified, &body, &key)? {
-                Verdict::Wait => Ok(Settled::Waiting),
-                Verdict::InOwnerTree => self.settle_owner_op(verified, &body, &key, context),
-                Verdict::Void(reason) => {
-                    warn!("skipping a private op: {reason}");
-                    self.delete_waiting_sealed(&verified.author, verified.seq)?;
-                    Ok(Settled::Void)
-                }
-                Verdict::Apply => {
-                    self.delete_waiting_sealed(&verified.author, verified.seq)?;
-                    self.apply_judged(verified, &body)
-                }
-            };
         }
         warn!("skipping a sealed op that none of the channel's keys opens");
         self.delete_waiting_sealed(&verified.author, verified.seq)?;
         Ok(Settled::Void)
+    }
+
+    /// Settles the op if `key` opens it, else `None`.
+    fn settle_with(
+        &self,
+        verified: &VerifiedOp,
+        payload: &SealedPayload,
+        key: &StoredKey,
+        context: ApplyContext<'_>,
+    ) -> Result<Option<Settled>> {
+        let slot = slot(&verified.author, verified.seq, context);
+        let Ok(plaintext) = open(key.labeled(), slot, payload) else {
+            return Ok(None);
+        };
+        let Ok(body) = postcard::from_bytes::<PrivateBody>(&plaintext) else {
+            // A kind of private op a newer version added.
+            return Ok(Some(Settled::Waiting));
+        };
+        if !body.has_storable_numbers() {
+            warn!("skipping a private op with a number too large to be real");
+            self.delete_waiting_sealed(&verified.author, verified.seq)?;
+            return Ok(Some(Settled::Void));
+        }
+        if !may_settle_now(self.settling.get(), &body.op) {
+            return Ok(Some(Settled::Waiting));
+        }
+        Ok(Some(match self.judge(verified, &body, key)? {
+            Verdict::Wait => Settled::Waiting,
+            Verdict::InOwnerTree => self.settle_owner_op(verified, &body, key, context)?,
+            Verdict::Void(reason) => {
+                warn!("skipping a private op: {reason}");
+                self.delete_waiting_sealed(&verified.author, verified.seq)?;
+                Settled::Void
+            }
+            Verdict::Apply => {
+                self.delete_waiting_sealed(&verified.author, verified.seq)?;
+                self.apply_judged(verified, &body)?
+            }
+        }))
     }
 
     fn apply_judged(&self, verified: &VerifiedOp, body: &PrivateBody) -> Result<Settled> {
