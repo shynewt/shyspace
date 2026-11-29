@@ -442,17 +442,17 @@ impl Workspace {
             if is_recent {
                 continue;
             }
-            self.outcomes_checked()
-                .insert((*token, *device), tokio::time::Instant::now());
             // Only the very outcome signed: one removed or overwrote goes up again.
             let up = self.bucket().link_reply(token, device, "outcome").await?;
-            if up.is_some_and(|bytes| bytes.as_ref() == outcome.outcome.as_slice()) {
-                continue;
+            if !up.is_some_and(|bytes| bytes.as_ref() == outcome.outcome.as_slice()) {
+                self.bucket()
+                    .put_link_reply(token, device, "outcome", outcome.outcome)
+                    .await
+                    .context("putting up a link's outcome")?;
             }
-            self.bucket()
-                .put_link_reply(token, device, "outcome", outcome.outcome)
-                .await
-                .context("putting up a link's outcome")?;
+            // Noted once it is up, so a failed upload is tried on the next pass.
+            self.outcomes_checked()
+                .insert((*token, *device), tokio::time::Instant::now());
         }
         Ok(())
     }

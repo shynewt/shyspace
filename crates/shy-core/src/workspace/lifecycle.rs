@@ -712,6 +712,10 @@ impl Workspace {
                 #[cfg(test)]
                 fail_next_device_add: Default::default(),
                 #[cfg(test)]
+                fail_next_device_check_read: Default::default(),
+                #[cfg(test)]
+                reject_next_key_package: Default::default(),
+                #[cfg(test)]
                 fail_segment_save: Default::default(),
                 audience_lock: Mutex::default(),
                 device_actions_lock: tokio::sync::Mutex::new(()),

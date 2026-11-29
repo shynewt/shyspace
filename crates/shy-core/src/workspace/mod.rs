@@ -409,6 +409,12 @@ pub(crate) struct Inner {
     /// Makes the next device add fail as a passing disk error would.
     #[cfg(test)]
     pub fail_next_device_add: std::sync::atomic::AtomicBool,
+    /// Makes a store read inside the next device add's rules check fail.
+    #[cfg(test)]
+    pub fail_next_device_check_read: std::sync::atomic::AtomicBool,
+    /// Makes the group reject the next device's key package.
+    #[cfg(test)]
+    pub reject_next_key_package: std::sync::atomic::AtomicBool,
     /// Held while a huddle's audience is worked out and published, so an
     /// older result can never replace a newer one.
     pub audience_lock: Mutex<()>,

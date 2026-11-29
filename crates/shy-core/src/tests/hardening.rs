@@ -8534,3 +8534,112 @@ async fn a_refusal_whose_stop_cant_go_up_stays_refused_until_it_does() {
         "{told:#}"
     );
 }
+
+/// Bob confirms a phone and then cancels it, so the admin's app refuses it
+/// with an outcome; returns the code and the phone's key.
+async fn a_cancelled_link_on_a_flaky_store(
+    root: &std::path::Path,
+    bucket: &Bucket,
+    bob: &Workspace,
+) -> (crate::membership::link::LinkCode, iroh::PublicKey) {
+    let code = bob.create_test_link_code().unwrap();
+    let mailbox = BucketLinkMailbox {
+        bucket: bucket.clone(),
+        token: code.token,
+    };
+    let linking = crate::workspace::DeviceLinking::begin_with(
+        data_dir(&root.join("phone")),
+        code.clone(),
+        crate::membership::link::Platform::Linux,
+        mailbox,
+    )
+    .await
+    .unwrap();
+    bob.pending_link().await.unwrap().unwrap();
+    let Some(crate::workspace::CheckOnNewDevice::Code(shown)) = linking.check_now().await.unwrap() else {
+        panic!("the number to show");
+    };
+    bob.confirm_link(&shown).await.unwrap();
+    let phone = linking.request_device();
+    bob.remove_my_device(&crate::views::member_id(&phone))
+        .await
+        .unwrap();
+    bob.sync().await;
+    (code, phone)
+}
+
+/// An outcome whose upload fails is tried again on the next pass, not after
+/// the pause between checks: the pause starts once it is seen up.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_outcome_whose_upload_failed_goes_up_on_the_next_pass() {
+    let root = tempfile::tempdir().unwrap();
+    let (store, bucket, admin, bob, _carol) = on_a_flaky_store(root.path()).await;
+    let (code, phone) = a_cancelled_link_on_a_flaky_store(root.path(), &bucket, &bob).await;
+    *store.refuse_puts_under.lock().unwrap() = Some("links/".to_owned());
+    admin.sync().await;
+    admin.sync().await;
+    assert!(
+        bucket
+            .link_reply(&code.token, &phone, "outcome")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    *store.refuse_puts_under.lock().unwrap() = None;
+    admin.sync().await;
+
+    assert!(
+        bucket
+            .link_reply(&code.token, &phone, "outcome")
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+/// A refused device whose code was replaced before its stop could go up is
+/// still told: the next poll of the new code puts the stop up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_codes_stop_goes_up_after_a_new_code_replaces_it() {
+    let (grace_key, phone_key) = (seeded_key(2479), seeded_key(9890));
+    let root = tempfile::tempdir().unwrap();
+    let (store, bucket, admin, bob, _carol) = on_a_flaky_store(root.path()).await;
+    let grace_dir = root.path().join("grace");
+    data_dir(&grace_dir)
+        .use_identity_for_test(&grace_key)
+        .await
+        .unwrap();
+    let _grace = join(&admin, &grace_dir, &bucket, "Grace", false).await;
+    sync_all(&[&admin, &bob]).await;
+    let phone_dir = root.path().join("phone");
+    data_dir(&phone_dir)
+        .use_identity_for_test(&phone_key)
+        .await
+        .unwrap();
+    let code = bob.create_test_link_code().unwrap();
+    let mailbox = BucketLinkMailbox {
+        bucket: bucket.clone(),
+        token: code.token,
+    };
+    let linking = crate::workspace::DeviceLinking::begin_with(
+        data_dir(&phone_dir),
+        code,
+        crate::membership::link::Platform::Linux,
+        mailbox,
+    )
+    .await
+    .unwrap();
+    *store.refuse_puts_under.lock().unwrap() = Some("links/".to_owned());
+    assert!(bob.pending_link().await.is_err());
+    bob.create_test_link_code().unwrap();
+    *store.refuse_puts_under.lock().unwrap() = None;
+
+    bob.pending_link().await.unwrap();
+
+    let told = linking.check_now().await.unwrap_err();
+    assert!(
+        told.downcast_ref::<crate::workspace::LinkRefused>().is_some(),
+        "{told:#}"
+    );
+}

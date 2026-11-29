@@ -1031,3 +1031,45 @@ async fn a_link_asked_to_be_removed_stops_counting_before_a_code() {
     );
     assert!(bob.create_test_link_code().is_ok());
 }
+
+/// The group rejecting a device's key package is the device's fault: the
+/// link is refused with an outcome.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_package_the_group_rejects_is_refused() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let mut bobs = Forger::new(&bob);
+    let asked = ask_to_link(&bob, &mut bobs, &root.path().join("phone"), &admin).await;
+    admin
+        .inner
+        .reject_next_key_package
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+
+    admin.sync().await;
+    admin.sync().await;
+
+    let outcome = reply(&bucket, &asked, "outcome").await.expect("refused");
+    assert_eq!(
+        outcome_in(&outcome, &admin, &asked).reason,
+        crate::membership::link_answers::Reason::Refused
+    );
+}
+
+/// A store read failing inside the rules check refuses nothing: the link
+/// waits for the next pass.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_failing_inside_the_rules_check_leaves_the_link_for_the_next_pass() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let mut bobs = Forger::new(&bob);
+    let asked = ask_to_link(&bob, &mut bobs, &root.path().join("phone"), &admin).await;
+    admin
+        .inner
+        .fail_next_device_check_read
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+
+    admin.sync().await;
+
+    assert!(!admin.state().mls.is_member(&asked.device).unwrap());
+    assert!(reply(&bucket, &asked, "outcome").await.is_none(), "not refused");
+    admin.sync().await;
+    assert!(admin.state().mls.is_member(&asked.device).unwrap());
+}

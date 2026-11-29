@@ -62,6 +62,9 @@ pub(crate) struct OpenLinks {
     /// The code the person last closed with a request opened, so a check
     /// landing after its stop puts the stop back.
     cancelled: Option<Token>,
+    /// A refused device's stop still owed after a new code replaced its
+    /// code: put up on the next poll or cancel.
+    owed_stop: Option<(LinkCode, iroh::PublicKey)>,
 }
 
 /// A check to put up, with what's needed to stop the link instead.
@@ -141,7 +144,6 @@ impl Workspace {
     /// one. Refuses, with the reason, when linking can't work right now.
     pub async fn create_link_code(&self) -> Result<String> {
         self.ensure_may_link()?;
-        self.stop_refused_link().await;
         let secrets = LinkSecrets::new()?;
         let links = self
             .bucket()
@@ -172,6 +174,13 @@ impl Workspace {
     fn open_link(&self, code: LinkCode, secrets: LinkSecrets) -> Result<()> {
         let now = now_ms()?;
         let mut links = self.open_link_slot();
+        if let Some((code, device)) = links
+            .current
+            .as_ref()
+            .and_then(|open| Some((open.code.clone(), open.refused_device?)))
+        {
+            links.owed_stop = Some((code, device));
+        }
         links.previous = links.current.take().filter(|previous| {
             previous.opened.is_none() && previous.refused_device.is_none() && !previous.code.is_expired(now)
         });
@@ -193,23 +202,6 @@ impl Workspace {
         } = &mut *links;
         for open in [current, previous].into_iter().flatten() {
             open.code.expires_ms -= age_ms;
-        }
-    }
-
-    /// Before a new code replaces a refused one, its device is told the
-    /// link stopped, if it can be now.
-    async fn stop_refused_link(&self) {
-        let refused = {
-            let links = self.open_link_slot();
-            links
-                .current
-                .as_ref()
-                .and_then(|open| Some((open.code.clone(), open.refused_device?)))
-        };
-        if let Some((code, device)) = refused
-            && let Err(error) = self.put_stop(&code, &device).await
-        {
-            warn!("a refused new device isn't told that the link stopped: {error:#}");
         }
     }
 
@@ -274,6 +266,7 @@ impl Workspace {
     /// open code. The first request that opens gets the check, once; junk
     /// in the slot is ignored.
     pub async fn pending_link(&self) -> Result<Option<LinkCheckShown>> {
+        self.put_owed_stop().await;
         let step = {
             let links = self.open_link_slot();
             let Some(current) = links.current.as_ref() else {
@@ -470,6 +463,7 @@ impl Workspace {
     /// the dialog. A new device that already asked is told the link
     /// stopped, so it wipes what it holds.
     pub async fn cancel_link(&self) -> Result<()> {
+        self.put_owed_stop().await;
         let open = {
             let mut links = self.open_link_slot();
             links.previous = None;
@@ -496,6 +490,27 @@ impl Workspace {
                 ..
             }) => self.put_stop(&code, &device).await,
             _ => Ok(()),
+        }
+    }
+
+    /// Puts up a refused device's stop that a new code left owed; one that
+    /// fails stays owed for the next try.
+    async fn put_owed_stop(&self) {
+        let Some((code, device)) = self.open_link_slot().owed_stop.clone() else {
+            return;
+        };
+        match self.put_stop(&code, &device).await {
+            Ok(()) => {
+                let mut links = self.open_link_slot();
+                if links
+                    .owed_stop
+                    .as_ref()
+                    .is_some_and(|(owed, _)| owed.token == code.token)
+                {
+                    links.owed_stop = None;
+                }
+            }
+            Err(error) => warn!("a refused new device isn't told yet that the link stopped: {error:#}"),
         }
     }
 

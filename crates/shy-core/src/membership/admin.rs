@@ -145,12 +145,17 @@ fn check_device_to_add(
     key_package: &[u8],
     binding: &[u8],
     certificate: &DeviceCertificate,
+    #[cfg(test)] fails_a_read: bool,
 ) -> Result<std::result::Result<(openmls::prelude::KeyPackage, u64), LinkBreaksARule>> {
     let broken = |reason: String| Ok(Err(LinkBreaksARule(reason)));
     let (device, key_package) = match state.mls.verify_key_package(key_package, binding) {
         Ok(verified) => verified,
         Err(error) => return broken(format!("{error:#}")),
     };
+    #[cfg(test)]
+    if fails_a_read {
+        bail!("a simulated store read error while checking a device");
+    }
     if device != certificate.device {
         return broken("the device's request doesn't match its certificate".to_owned());
     }
@@ -462,19 +467,41 @@ impl Workspace {
         let certificates = std::slice::from_ref(certificate);
         let (from_epoch, signed, welcome) = {
             let mut state = self.state();
-            let (key_package, from_epoch) =
-                check_device_to_add(&state, workspace_id, key_package, binding, certificate)?
-                    .map_err(anyhow::Error::new)?;
+            let (key_package, from_epoch) = check_device_to_add(
+                &state,
+                workspace_id,
+                key_package,
+                binding,
+                certificate,
+                #[cfg(test)]
+                self.inner
+                    .fail_next_device_check_read
+                    .swap(false, std::sync::atomic::Ordering::SeqCst),
+            )?
+            .map_err(anyhow::Error::new)?;
 
             let binding = self.bind_next_commit(&state, from_epoch, &[], certificates)?;
             let map_digest = binding
                 .map_key
                 .context("a commit that adds a device binds the map")?;
             // The group rejecting the key package is the device's fault.
-            let (commit, welcome) = state
+            #[cfg(test)]
+            let added = match self
+                .inner
+                .reject_next_key_package
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                true => Err(anyhow::anyhow!("a simulated rejection of the key package")),
+                false => state
+                    .mls
+                    .add_member(key_package, &binding.lists, Some(&map_digest)),
+            };
+            #[cfg(not(test))]
+            let added = state
                 .mls
-                .add_member(key_package, &binding.lists, Some(&map_digest))
-                .map_err(|error| anyhow::Error::new(LinkBreaksARule(format!("{error:#}"))))?;
+                .add_member(key_package, &binding.lists, Some(&map_digest));
+            let (commit, welcome) =
+                added.map_err(|error| anyhow::Error::new(LinkBreaksARule(format!("{error:#}"))))?;
             // The digest covers the map before the commit.
             let added = AddedDevice {
                 welcome: welcome.clone(),
