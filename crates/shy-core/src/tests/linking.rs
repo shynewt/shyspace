@@ -3210,3 +3210,105 @@ async fn a_link_whose_voucher_is_removed_in_the_same_pass_is_refused() {
     })
     .await;
 }
+
+/// A check whose upload lands after the person closed the dialog (which
+/// put a stop) puts the stop back, so the new device is still told.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_landing_after_a_stop_puts_the_stop_back() {
+    within(async {
+        let (root, bucket, _admin, bob) = admin_and_bob().await;
+        let code = bob.create_test_link_code().unwrap();
+        let linking = begin_linking(&code, &root.path().join("phone"), &bucket).await;
+        bob.pending_link().await.unwrap().unwrap();
+        let check = bucket
+            .link_slot(&code.token, "answer")
+            .await
+            .unwrap()
+            .unwrap()
+            .to_vec();
+        bob.cancel_link().await.unwrap();
+
+        bob.put_check(&code, &linking.request_device(), check)
+            .await
+            .unwrap();
+
+        let told = linking.check_now().await.unwrap_err();
+        assert!(told.downcast_ref::<LinkRefused>().is_some(), "{told:#}");
+    })
+    .await;
+}
+
+/// A confirmation that fails once the open code is taken still tells the
+/// new device the link stopped, instead of leaving it waiting an hour.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confirmation_that_fails_tells_the_new_device_the_link_stopped() {
+    within(async {
+        let (root, bucket, _admin, bob) = admin_and_bob().await;
+        let code = bob.create_test_link_code().unwrap();
+        let linking = begin_linking(&code, &root.path().join("phone"), &bucket).await;
+        bob.pending_link().await.unwrap().unwrap();
+        let Some(CheckOnNewDevice::Code(shown)) = linking.check_now().await.unwrap() else {
+            panic!("the check answers this device");
+        };
+        bob.age_open_link(crate::membership::link::ANSWER_LIFETIME_MS);
+
+        assert!(bob.confirm_link(&shown).await.is_err());
+
+        let told = linking.check_now().await.unwrap_err();
+        assert!(told.downcast_ref::<LinkRefused>().is_some(), "{told:#}");
+    })
+    .await;
+}
+
+/// A voucher removed while it confirms says so plainly, never "linked,
+/// finishing", and tells the new device the link stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_voucher_removed_while_confirming_is_not_linked_and_finishing() {
+    within(async {
+        let (root, bucket, admin, bob) = admin_and_bob().await;
+        let laptop = link_device(&admin, &bob, &root.path().join("laptop"), &bucket).await;
+        sync_all(&[&admin, &bob, &laptop]).await;
+        let code = laptop.create_test_link_code().unwrap();
+        let linking = begin_linking(&code, &root.path().join("phone"), &bucket).await;
+        laptop.pending_link().await.unwrap().unwrap();
+        let Some(CheckOnNewDevice::Code(shown)) = linking.check_now().await.unwrap() else {
+            panic!("the check answers this device");
+        };
+        admin.remove_devices(&[laptop.my_device_id()]).await.unwrap();
+
+        let refused = laptop.confirm_link(&shown).await.unwrap_err();
+
+        assert!(
+            refused
+                .downcast_ref::<crate::workspace::LinkKeptUnfinished>()
+                .is_none(),
+            "{refused:#}"
+        );
+        let told = linking.check_now().await.unwrap_err();
+        assert!(told.downcast_ref::<LinkRefused>().is_some(), "{told:#}");
+    })
+    .await;
+}
+
+/// A code replaced while the dialog stayed open still works until it runs
+/// out: a paste of the old one in its last minute links.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_code_before_a_renewal_still_links_until_it_runs_out() {
+    within(async {
+        let (root, bucket, _admin, bob) = admin_and_bob().await;
+        let old = bob.create_test_link_code().unwrap();
+        let _renewed = bob.create_test_link_code().unwrap();
+        let linking = begin_linking(&old, &root.path().join("phone"), &bucket).await;
+
+        bob.pending_link()
+            .await
+            .unwrap()
+            .expect("the old code's request opens");
+
+        let Some(CheckOnNewDevice::Code(shown)) = linking.check_now().await.unwrap() else {
+            panic!("the check answers this device");
+        };
+        bob.confirm_link(&shown).await.unwrap();
+    })
+    .await;
+}

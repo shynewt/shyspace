@@ -8378,3 +8378,45 @@ async fn a_confirmed_link_whose_hand_over_cant_go_up_is_kept_and_finished_later(
         .unwrap();
     assert!(reading.is_reading_only());
 }
+
+/// The voucher refuses, before showing any number, a new device whose
+/// safety code starts like a member's, and tells it the link stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_voucher_refuses_a_new_device_whose_safety_code_starts_like_a_members() {
+    let (grace_key, phone_key) = (seeded_key(2479), seeded_key(9890));
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let grace_dir = root.path().join("grace");
+    data_dir(&grace_dir)
+        .use_identity_for_test(&grace_key)
+        .await
+        .unwrap();
+    let _grace = join(&admin, &grace_dir, &bucket, "Grace", false).await;
+    sync_all(&[&admin, &bob]).await;
+    let phone_dir = root.path().join("phone");
+    data_dir(&phone_dir)
+        .use_identity_for_test(&phone_key)
+        .await
+        .unwrap();
+    let code = bob.create_test_link_code().unwrap();
+    let mailbox = BucketLinkMailbox {
+        bucket: bucket.clone(),
+        token: code.token,
+    };
+    let linking = crate::workspace::DeviceLinking::begin_with(
+        data_dir(&phone_dir),
+        code,
+        crate::membership::link::Platform::Linux,
+        mailbox,
+    )
+    .await
+    .unwrap();
+
+    let refused = bob.pending_link().await.unwrap_err();
+
+    assert!(format!("{refused:#}").contains("safety code"), "{refused:#}");
+    let told = linking.check_now().await.unwrap_err();
+    assert!(
+        told.downcast_ref::<crate::workspace::LinkRefused>().is_some(),
+        "{told:#}"
+    );
+}

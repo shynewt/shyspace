@@ -51,11 +51,36 @@ struct OpenedCheck {
     check_to_put: Option<Vec<u8>>,
 }
 
-/// Where an open code stands: waiting for a request, or opened, with the
-/// check still to put up if its upload failed.
+/// The codes this device shows: the current one, and the one it replaced,
+/// which still works until it runs out (unless the current one opened).
+#[derive(Default)]
+pub(crate) struct OpenLinks {
+    current: Option<OpenLink>,
+    previous: Option<OpenLink>,
+    /// The code the person last closed with a request opened, so a check
+    /// landing after its stop puts the stop back.
+    cancelled: Option<Token>,
+}
+
+/// A check to put up, with what's needed to stop the link instead.
+struct CheckToPut {
+    code: LinkCode,
+    device: iroh::PublicKey,
+    check: Vec<u8>,
+}
+
+/// Where the open codes stand: waiting for a request (on these codes), or
+/// opened, with the check still to put up if its upload failed.
 enum CheckStep {
-    Waiting(Token),
-    Opened(LinkCheckShown, Option<(Token, Vec<u8>)>),
+    Waiting(Vec<Token>),
+    Opened(LinkCheckShown, Option<Box<CheckToPut>>),
+}
+
+/// What opening a request decided, under the lock; the uploads follow it.
+enum OpenedRequest {
+    /// Its safety code starts like a member's: the link stops.
+    Refused(LinkCode, iroh::PublicKey),
+    Checked(CheckToPut, LinkCheckShown),
 }
 
 /// What the person picks from before confirming: the code the new device
@@ -95,7 +120,7 @@ impl Workspace {
             .await?;
         let code = self.link_code(&secrets, links.request_url, links.answer_url)?;
         let encoded = code.encode()?;
-        self.open_link(code, secrets);
+        self.open_link(code, secrets)?;
         Ok(encoded)
     }
 
@@ -105,27 +130,40 @@ impl Workspace {
         self.ensure_may_link()?;
         let secrets = LinkSecrets::new()?;
         let code = self.link_code(&secrets, String::new(), String::new())?;
-        self.open_link(code.clone(), secrets);
+        self.open_link(code.clone(), secrets)?;
         Ok(code)
     }
 
-    fn open_link(&self, code: LinkCode, secrets: LinkSecrets) {
-        *self.open_link_slot() = Some(OpenLink {
+    /// Shows `code` from now on; the one it replaces still works until it
+    /// runs out, unless a request already opened it.
+    fn open_link(&self, code: LinkCode, secrets: LinkSecrets) -> Result<()> {
+        let now = now_ms()?;
+        let mut links = self.open_link_slot();
+        links.previous = links
+            .current
+            .take()
+            .filter(|previous| previous.opened.is_none() && !previous.code.is_expired(now));
+        links.current = Some(OpenLink {
             code,
             secrets: Some(secrets),
             opened: None,
         });
+        Ok(())
     }
 
-    /// Makes the open code look `age_ms` older.
+    /// Makes the open codes look `age_ms` older.
     #[cfg(test)]
     pub(crate) fn age_open_link(&self, age_ms: i64) {
-        if let Some(open) = self.open_link_slot().as_mut() {
+        let mut links = self.open_link_slot();
+        let OpenLinks {
+            current, previous, ..
+        } = &mut *links;
+        for open in [current, previous].into_iter().flatten() {
             open.code.expires_ms -= age_ms;
         }
     }
 
-    fn open_link_slot(&self) -> std::sync::MutexGuard<'_, Option<OpenLink>> {
+    fn open_link_slot(&self) -> std::sync::MutexGuard<'_, OpenLinks> {
         self.inner
             .open_link
             .lock()
@@ -182,99 +220,195 @@ impl Workspace {
         })
     }
 
-    /// The check code to compare, once a new device has asked through the
+    /// The check code to compare, once a new device has asked through an
     /// open code. The first request that opens gets the check, once; junk
     /// in the slot is ignored.
     pub async fn pending_link(&self) -> Result<Option<LinkCheckShown>> {
         let step = {
-            let open = self.open_link_slot();
-            let Some(open) = open.as_ref() else {
+            let links = self.open_link_slot();
+            let Some(current) = links.current.as_ref() else {
                 return Ok(None);
             };
-            match &open.opened {
+            match &current.opened {
                 Some(opened) => CheckStep::Opened(
                     LinkCheckShown {
                         choices: opened.choices.clone(),
                         platform: opened.request.platform,
                     },
-                    opened.check_to_put.clone().map(|check| (open.code.token, check)),
+                    opened.check_to_put.clone().map(|check| {
+                        Box::new(CheckToPut {
+                            code: current.code.clone(),
+                            device: opened.request.device,
+                            check,
+                        })
+                    }),
                 ),
                 None => {
-                    ensure!(!open.code.is_expired(now_ms()?), "this code has run out");
-                    CheckStep::Waiting(open.code.token)
+                    let now = now_ms()?;
+                    let tokens: Vec<Token> = [links.current.as_ref(), links.previous.as_ref()]
+                        .into_iter()
+                        .flatten()
+                        .filter(|open| !open.code.is_expired(now))
+                        .map(|open| open.code.token)
+                        .collect();
+                    ensure!(!tokens.is_empty(), "this code has run out");
+                    CheckStep::Waiting(tokens)
                 }
             }
         };
-        let token = match step {
-            CheckStep::Waiting(token) => token,
+        let tokens = match step {
+            CheckStep::Waiting(tokens) => tokens,
             CheckStep::Opened(shown, to_put) => {
-                if let Some((token, check)) = to_put {
-                    self.put_check(&token, check).await?;
+                if let Some(to_put) = to_put {
+                    let CheckToPut { code, device, check } = *to_put;
+                    self.put_check(&code, &device, check).await?;
                 }
                 return Ok(Some(shown));
             }
         };
-        let Some(bytes) = self.bucket().link_slot(&token, "request").await? else {
+        for token in tokens {
+            if let Some(bytes) = self.bucket().link_slot(&token, "request").await? {
+                return self.open_request(&token, &bytes).await;
+            }
+        }
+        Ok(None)
+    }
+
+    /// Opens the request in `token`'s slot and puts up its check. A request
+    /// through the previous code makes that code the current one.
+    async fn open_request(&self, token: &Token, bytes: &[u8]) -> Result<Option<LinkCheckShown>> {
+        let Some(opened) = self.open_request_locked(token, bytes)? else {
             return Ok(None);
         };
-        let answer = {
-            let mut open = self.open_link_slot();
-            let Some(open) = open
-                .as_mut()
-                .filter(|open| open.code.token == token && open.opened.is_none())
-            else {
+        match opened {
+            OpenedRequest::Refused(code, device) => {
+                self.put_stop(&code, &device).await?;
+                bail!(
+                    "This new device can't be linked: its safety code starts like a member's. Start again with a new code."
+                )
+            }
+            OpenedRequest::Checked(to_put, shown) => {
+                self.put_check(&to_put.code, &to_put.device, to_put.check).await?;
+                Ok(Some(shown))
+            }
+        }
+    }
+
+    /// Under the lock: opens the request and makes its check, or refuses
+    /// a device whose safety code starts like a member's (dropping the
+    /// code). `None` for junk or a code no longer open.
+    fn open_request_locked(&self, token: &Token, bytes: &[u8]) -> Result<Option<OpenedRequest>> {
+        let mut links = self.open_link_slot();
+        let is_previous = links
+            .previous
+            .as_ref()
+            .is_some_and(|open| open.code.token == *token);
+        if is_previous {
+            links.current = links.previous.take();
+        }
+        let Some(open) = links
+            .current
+            .as_mut()
+            .filter(|open| open.code.token == *token && open.opened.is_none())
+        else {
+            return Ok(None);
+        };
+        let Some(secrets) = open.secrets.take() else {
+            return Ok(None);
+        };
+        let request = match open_link_request(&open.code, &secrets, bytes) {
+            Ok(request) => request,
+            // Junk in the slot: the code stays open for the real request.
+            Err(_) => {
+                open.secrets = Some(secrets);
                 return Ok(None);
-            };
-            let Some(secrets) = open.secrets.take() else {
-                return Ok(None);
-            };
-            let request = match open_link_request(&open.code, &secrets, &bytes) {
-                Ok(request) => request,
-                // Junk in the slot: the code stays open for the real request.
-                Err(_) => {
+            }
+        };
+        let is_distinct =
+            match crate::membership::admin::has_a_distinct_safety_code(&self.state(), &request.device) {
+                Ok(is_distinct) => is_distinct,
+                // The code stays usable: a passing error spends nothing.
+                Err(error) => {
                     open.secrets = Some(secrets);
-                    return Ok(None);
+                    return Err(error);
                 }
             };
-            let (check, check_code) = make_check(&self.inner.identity, &open.code, secrets, &request)?;
-            let choices = check_choices(&check_code);
-            let shown = LinkCheckShown {
-                choices: choices.clone(),
-                platform: request.platform,
-            };
-            let check = Answer::Check(check).encode()?;
-            open.opened = Some(OpenedCheck {
-                request,
-                check_code,
-                choices,
-                check_to_put: Some(check.clone()),
-            });
-            (check, shown)
+        links.previous = None;
+        let Some(open) = links.current.as_mut() else {
+            return Ok(None);
         };
-        self.put_check(&token, answer.0).await?;
-        Ok(Some(answer.1))
+        if !is_distinct {
+            let code = open.code.clone();
+            links.current = None;
+            return Ok(Some(OpenedRequest::Refused(code, request.device)));
+        }
+        let (check, check_code) = make_check(&self.inner.identity, &open.code, secrets, &request)?;
+        let choices = check_choices(&check_code);
+        let shown = LinkCheckShown {
+            choices: choices.clone(),
+            platform: request.platform,
+        };
+        let check = Answer::Check(check).encode()?;
+        let to_put = CheckToPut {
+            code: open.code.clone(),
+            device: request.device,
+            check: check.clone(),
+        };
+        open.opened = Some(OpenedCheck {
+            request,
+            check_code,
+            choices,
+            check_to_put: Some(check),
+        });
+        Ok(Some(OpenedRequest::Checked(to_put, shown)))
     }
 
     /// Puts the check up, and notes it is there; one that fails is put up
-    /// again the next time the check is asked for.
-    async fn put_check(&self, token: &Token, check: Vec<u8>) -> Result<()> {
-        self.bucket().put_link_slot(token, "answer", check).await?;
-        if let Some(opened) = self
-            .open_link_slot()
-            .as_mut()
-            .filter(|open| open.code.token == *token)
-            .and_then(|open| open.opened.as_mut())
-        {
-            opened.check_to_put = None;
+    /// again the next time the check is asked for. If the person closed the
+    /// code meanwhile, its stop goes back over the check.
+    pub(crate) async fn put_check(
+        &self,
+        code: &LinkCode,
+        device: &iroh::PublicKey,
+        check: Vec<u8>,
+    ) -> Result<()> {
+        self.bucket().put_link_slot(&code.token, "answer", check).await?;
+        let was_cancelled = {
+            let mut links = self.open_link_slot();
+            if let Some(opened) = links
+                .current
+                .as_mut()
+                .filter(|open| open.code.token == code.token)
+                .and_then(|open| open.opened.as_mut())
+            {
+                opened.check_to_put = None;
+            }
+            links.cancelled == Some(code.token)
+        };
+        if was_cancelled {
+            self.put_stop(code, device).await?;
         }
         Ok(())
     }
 
-    /// Drops the open code: the person chose "None of these", or closed
+    /// Drops the open codes: the person chose "None of these", or closed
     /// the dialog. A new device that already asked is told the link
     /// stopped, so it wipes what it holds.
     pub async fn cancel_link(&self) -> Result<()> {
-        let open = self.open_link_slot().take();
+        let open = {
+            let mut links = self.open_link_slot();
+            links.previous = None;
+            let open = links.current.take();
+            if let Some(OpenLink {
+                code,
+                opened: Some(_),
+                ..
+            }) = &open
+            {
+                links.cancelled = Some(code.token);
+            }
+            open
+        };
         match open {
             Some(OpenLink {
                 code,
@@ -301,11 +435,16 @@ impl Workspace {
     /// can fail and is finished by a later pass: the error then carries
     /// [`LinkKeptUnfinished`].
     pub async fn confirm_link(&self, picked: &str) -> Result<String> {
+        let taken = {
+            let mut links = self.open_link_slot();
+            links.previous = None;
+            links.current.take()
+        };
         let Some(OpenLink {
             code,
             opened: Some(opened),
             ..
-        }) = self.open_link_slot().take()
+        }) = taken
         else {
             bail!("there's no new device waiting to be confirmed");
         };
@@ -315,7 +454,35 @@ impl Workspace {
             }
             bail!("That wasn't the number. Start again with a new code.");
         }
-        let request = opened.request;
+        let device = opened.request.device;
+        // The code is spent now: if the link isn't kept, the new device is
+        // told it stopped instead of waiting an hour.
+        let pending = match self.vouch_for_confirmed(code.clone(), opened.request).await {
+            Ok(pending) => pending,
+            Err(error) => {
+                self.tell_link_stopped(&code, &device).await;
+                return Err(error);
+            }
+        };
+        let _one_at_a_time = self.inner.pending_links_lock.lock().await;
+        if let Err(error) = self.keep_pending_link(&pending) {
+            self.tell_link_stopped(&code, &device).await;
+            return Err(error);
+        }
+        match self.finish_pending_link(pending).await {
+            Ok(()) => Ok(crate::views::member_id(&device)),
+            // Kept, and finished by a later pass, while this device is in.
+            Err(error) if self.state().mls.is_active() => Err(error.context(LinkKeptUnfinished)),
+            Err(error) => {
+                self.tell_link_stopped(&code, &device).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Vouches for the confirmed device, after catching up, so the
+    /// certificate is fresh.
+    async fn vouch_for_confirmed(&self, code: LinkCode, request: LinkRequest) -> Result<PendingLink> {
         let answer_until_ms = code.expires_ms - LINK_CODE_LIFETIME_MS + ANSWER_LIFETIME_MS;
         self.sync().await;
         // The new device can't read a hand-over after this, so no device is
@@ -332,7 +499,6 @@ impl Workspace {
                 request.linked.acceptance.clone(),
             )?
         };
-        let now = now_ms()?;
         let pending = PendingLink {
             answer_until_ms,
             code,
@@ -341,20 +507,22 @@ impl Workspace {
             is_handed_over: false,
             is_refused: false,
             are_slots_deleted: false,
-            until_ms: now + PENDING_LINK_LIFETIME_MS,
+            until_ms: now_ms()? + PENDING_LINK_LIFETIME_MS,
             handover: None,
         };
-        let _one_at_a_time = self.inner.pending_links_lock.lock().await;
-        {
-            let store = &self.state().store;
-            store.put_device_platform(&pending.request.device, pending.request.platform)?;
-            store.put_pending_link(&pending)?;
+        Ok(pending)
+    }
+
+    fn keep_pending_link(&self, pending: &PendingLink) -> Result<()> {
+        let store = &self.state().store;
+        store.put_device_platform(&pending.request.device, pending.request.platform)?;
+        store.put_pending_link(pending)
+    }
+
+    async fn tell_link_stopped(&self, code: &LinkCode, device: &iroh::PublicKey) {
+        if let Err(error) = self.put_stop(code, device).await {
+            warn!("the new device isn't told yet that the link stopped: {error:#}");
         }
-        let device = crate::views::member_id(&pending.request.device);
-        self.finish_pending_link(pending)
-            .await
-            .map_err(|error| error.context(LinkKeptUnfinished))?;
-        Ok(device)
     }
 
     /// Whether the admin's app has added the device `id` this device linked.

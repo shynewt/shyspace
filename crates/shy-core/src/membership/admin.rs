@@ -122,7 +122,19 @@ impl std::error::Error for UnpublishedDevice {}
 /// Same-named people are told apart by the start of their safety code, so
 /// no new key may share it with a member's device or with a person, even
 /// one whose first device is gone; trying keys can make one that does.
-fn ensure_a_distinct_safety_code(state: &State, key: &iroh::PublicKey) -> Result<()> {
+pub(crate) fn ensure_a_distinct_safety_code(state: &State, key: &iroh::PublicKey) -> Result<()> {
+    ensure!(
+        has_a_distinct_safety_code(state, key)?,
+        "this request's safety code starts like a member's ({}), which could let them pass for that \
+         member; decline it and ask them to join again: a new request gets a new code",
+        shown_safety_code(&safety_code(key))
+    );
+    Ok(())
+}
+
+/// Whether `key`'s safety code starts unlike every member's device and
+/// every person's.
+pub(crate) fn has_a_distinct_safety_code(state: &State, key: &iroh::PublicKey) -> Result<bool> {
     let shown = shown_safety_code(&safety_code(key));
     let people = state
         .store
@@ -130,13 +142,11 @@ fn ensure_a_distinct_safety_code(state: &State, key: &iroh::PublicKey) -> Result
         .into_iter()
         .map(|record| record.certificate.person);
     for existing in state.mls.members()?.into_iter().chain(people) {
-        ensure!(
-            shown_safety_code(&safety_code(&existing)) != shown,
-            "this request's safety code starts like a member's ({shown}), which could let them pass for that \
-             member; decline it and ask them to join again: a new request gets a new code"
-        );
+        if shown_safety_code(&safety_code(&existing)) == shown {
+            return Ok(false);
+        }
     }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]
