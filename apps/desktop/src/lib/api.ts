@@ -18,7 +18,12 @@ export type Session = {
 /** What a device runs on, as the device that linked it knows. */
 export type Platform = "Linux" | "MacOs" | "Windows" | "Android" | "Ios";
 /** The numbers to pick from on the device you use: the one the new device shows, among two decoys. */
-export type LinkCheckShown = { choices: [string, string, string]; platform: Platform };
+/** Where the open link code stands (Rust `PendingLink`): its two endings are states, so no dead code stays on screen. */
+export type PendingLink =
+  | { kind: "waiting" }
+  | { kind: "check"; choices: [string, string, string]; platform: Platform }
+  | { kind: "refused"; message: string }
+  | { kind: "ran_out" };
 /** On the new device: the number to tap on the other device, or null if the person was quicker. */
 export type LinkCheck = { code: string | null };
 /** A pasted link code, read without contacting anything; the name is the code's own claim. */
@@ -545,7 +550,7 @@ export const api = {
   /** Makes the code a new device of yours links with; refuses with the reason when linking can't work now. */
   createLinkCode: () => invoke<string>("create_link_code"),
   /** The numbers to pick from, once the new device has asked; null until then. */
-  pendingLink: () => invoke<LinkCheckShown | null>("pending_link"),
+  pendingLink: () => invoke<PendingLink>("pending_link"),
   /** Links the device whose number was picked; any other pick ends the link. Returns its id. */
   confirmLink: (picked: string) => invoke<ConfirmedLink>("confirm_link", { picked }),
   /** "None of these", or closing the dialog: the new device is told the link stopped. */

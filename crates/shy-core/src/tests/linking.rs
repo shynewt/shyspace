@@ -3312,3 +3312,24 @@ async fn the_code_before_a_renewal_still_links_until_it_runs_out() {
     })
     .await;
 }
+
+/// A code that ran out without being renewed says so in a way an app can
+/// tell from a passing error, so its screen never keeps a dead code.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_code_that_ran_out_says_so_by_type() {
+    within(async {
+        let (_root, _bucket, _admin, bob) = admin_and_bob().await;
+        bob.create_test_link_code().unwrap();
+        bob.age_open_link(crate::membership::link::LINK_CODE_LIFETIME_MS + 1);
+
+        let ran_out = bob.pending_link().await.unwrap_err();
+
+        assert!(
+            ran_out
+                .downcast_ref::<crate::workspace::LinkCodeRanOut>()
+                .is_some(),
+            "{ran_out:#}"
+        );
+    })
+    .await;
+}

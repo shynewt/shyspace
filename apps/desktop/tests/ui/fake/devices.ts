@@ -6,8 +6,8 @@ import type {
   DeviceInfo,
   DeviceNotice,
   LinkCheck,
-  LinkCheckShown,
   LinkCodeSummary,
+  PendingLink,
   Session,
 } from "../../../src/lib/api";
 import { randomHex, requireString } from "./helpers";
@@ -27,6 +27,8 @@ const KEEP_ONE = "Keep at least one of your devices.";
 const ALREADY_REMOVING = "Removing already. It finishes when your workspace confirms.";
 const TOO_MANY = "you already have 5 devices; remove one to link another";
 const DAILY_LIMIT = "you've linked several devices today; try again tomorrow";
+const NEW_DEVICE_REFUSED =
+  "This new device can't be linked: its safety code starts like a member's. Start again with a new code.";
 const ALREADY_LINKING = "This device is already linking to a workspace. Pick that link up, or stop it, first.";
 
 type Context = {
@@ -80,6 +82,12 @@ export class FakeDevices {
   joinsOnStop = false;
   /** How many times the app asked for the device list. */
   deviceListings = 0;
+  /** The next device that asks has a safety code like a member's. */
+  refusesNextDevice = false;
+  /** The open code runs out before anyone asks. */
+  hasCodeRunOut = false;
+  /** How many codes the app asked for. */
+  codesMade = 0;
   /** What the system clipboard holds. */
   clipboard = "";
   /** How many times the app polled for the new device. */
@@ -148,6 +156,7 @@ export class FakeDevices {
   answer(command: string, args: InvokeArgs | undefined): unknown {
     switch (command) {
       case "create_link_code":
+        this.codesMade += 1;
         return this.createCode();
       case "pending_link":
         return this.pendingLink();
@@ -215,14 +224,24 @@ export class FakeDevices {
     return this.openCode.code;
   }
 
-  private pendingLink(): LinkCheckShown | null {
+  private pendingLink(): PendingLink {
     this.pendingLinkPolls += 1;
     if (this.pendingLinkFailures > 0) {
       this.pendingLinkFailures -= 1;
       throw "can't reach the workspace's storage";
     }
-    if (!this.openCode?.hasAsked) return null;
-    return { choices: this.choices, platform: "Linux" };
+    if (this.hasCodeRunOut) {
+      this.hasCodeRunOut = false;
+      this.openCode = null;
+      return { kind: "ran_out" };
+    }
+    if (!this.openCode?.hasAsked) return { kind: "waiting" };
+    if (this.refusesNextDevice) {
+      this.refusesNextDevice = false;
+      this.openCode = null;
+      return { kind: "refused", message: NEW_DEVICE_REFUSED };
+    }
+    return { kind: "check", choices: this.choices, platform: "Linux" };
   }
 
   private confirm(picked: string): ConfirmedLink {

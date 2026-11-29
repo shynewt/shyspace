@@ -53,9 +53,11 @@ export function LinkDeviceDialog({ onClose }: { onClose: () => void }) {
     if (step.kind !== "code") return;
     const poll = window.setInterval(async () => {
       try {
-        const shown = await api.pendingLink();
+        const pending = await api.pendingLink();
         setUnreachable(false);
-        if (shown) setStep({ kind: "pick", choices: shown.choices });
+        if (pending.kind === "check") setStep({ kind: "pick", choices: pending.choices });
+        if (pending.kind === "refused") setStep({ kind: "stopped", message: pending.message });
+        if (pending.kind === "ran_out") void makeCode();
       } catch {
         // Polled every 2 s: a failure is a quiet line until the next one works.
         setUnreachable(true);

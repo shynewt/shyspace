@@ -8414,6 +8414,12 @@ async fn the_voucher_refuses_a_new_device_whose_safety_code_starts_like_a_member
     let refused = bob.pending_link().await.unwrap_err();
 
     assert!(format!("{refused:#}").contains("safety code"), "{refused:#}");
+    assert!(
+        refused
+            .downcast_ref::<crate::workspace::NewDeviceRefused>()
+            .is_some(),
+        "an app can tell it from a passing error"
+    );
     let told = linking.check_now().await.unwrap_err();
     assert!(
         told.downcast_ref::<crate::workspace::LinkRefused>().is_some(),

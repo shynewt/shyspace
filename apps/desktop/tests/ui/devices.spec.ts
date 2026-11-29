@@ -314,3 +314,34 @@ test("after removing a device, one tap each to set your profile again and, for t
   await settings.getByRole("button", { name: "Dismiss" }).click();
   await expect(settings.getByText("If that device was lost")).toHaveCount(0);
 });
+
+test("a new device that can't be linked ends the code with the core's words and a way to start again", async ({
+  page,
+}) => {
+  const dialog = await openLinkDialog(page);
+  await page.evaluate(() => {
+    window.fake.devices.refusesNextDevice = true;
+    window.fake.devices.newDeviceAsks();
+  });
+
+  const refused = dialog.getByText("This new device can't be linked: its safety code starts like a member's.");
+  await expect(refused).toBeFocused();
+  await expect(dialog.getByRole("img", { name: "The link code, to scan on your new device" })).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Close" })).toBeVisible();
+  await dialog.getByRole("button", { name: "New code" }).click();
+  await expect(dialog.getByRole("img", { name: "The link code, to scan on your new device" })).toBeVisible();
+});
+
+test("a code that ran out is replaced at once, never left on screen", async ({ page }) => {
+  const dialog = await openLinkDialog(page);
+  await expect(dialog.getByRole("img", { name: "The link code, to scan on your new device" })).toBeVisible();
+  const made = await page.evaluate(() => window.fake.devices.codesMade);
+
+  await page.evaluate(() => {
+    window.fake.devices.hasCodeRunOut = true;
+  });
+
+  await expect.poll(() => page.evaluate(() => window.fake.devices.codesMade)).toBe(made + 1);
+  await expect(dialog.getByRole("img", { name: "The link code, to scan on your new device" })).toBeVisible();
+  expect(await page.evaluate(() => window.fake.devices.hasOpenCode)).toBe(true);
+});

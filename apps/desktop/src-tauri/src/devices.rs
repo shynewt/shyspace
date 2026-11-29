@@ -12,7 +12,10 @@ use serde::Serialize;
 use shy_core::{
     membership::link::Platform,
     views::{DeviceInfo, DeviceNotice, LinkCodeSummary},
-    workspace::{CheckAfterRestart, CheckOnNewDevice, LinkCheckShown, LinkKeptUnfinished, Workspace},
+    workspace::{
+        CheckAfterRestart, CheckOnNewDevice, LinkCheckShown, LinkCodeRanOut, LinkKeptUnfinished,
+        NewDeviceRefused, Workspace,
+    },
     workspaces::{LinkPutAside, LinkStop, ResumedLinkStep, Workspaces},
 };
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -45,9 +48,36 @@ pub(crate) async fn create_link_code(state: State<'_, AppState>) -> CommandResul
     current(&state).await?.create_link_code().await.map_err(failed)
 }
 
+/// Where the open link code stands, for the dialog that shows it. Its two
+/// endings come as states, not errors, so the dialog never keeps a dead
+/// code on screen.
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum PendingLink {
+    /// No new device has asked yet.
+    Waiting,
+    /// The number to pick, among two decoys.
+    Check {
+        choices: [String; 3],
+        platform: shy_core::membership::link::Platform,
+    },
+    /// The device that asked can't be linked; the link stopped.
+    Refused { message: String },
+    /// The code ran out before anyone asked.
+    RanOut,
+}
+
 #[tauri::command]
-pub(crate) async fn pending_link(state: State<'_, AppState>) -> CommandResult<Option<LinkCheckShown>> {
-    current(&state).await?.pending_link().await.map_err(failed)
+pub(crate) async fn pending_link(state: State<'_, AppState>) -> CommandResult<PendingLink> {
+    match current(&state).await?.pending_link().await {
+        Ok(None) => Ok(PendingLink::Waiting),
+        Ok(Some(LinkCheckShown { choices, platform })) => Ok(PendingLink::Check { choices, platform }),
+        Err(error) if error.downcast_ref::<NewDeviceRefused>().is_some() => Ok(PendingLink::Refused {
+            message: format!("{error}"),
+        }),
+        Err(error) if error.downcast_ref::<LinkCodeRanOut>().is_some() => Ok(PendingLink::RanOut),
+        Err(error) => Err(failed(error)),
+    }
 }
 
 /// A new device confirmed: its id, and whether what's left finishes later

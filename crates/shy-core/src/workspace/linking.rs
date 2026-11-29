@@ -91,6 +91,34 @@ pub struct LinkCheckShown {
     pub platform: Platform,
 }
 
+/// The open code ran out before a new device asked through it; a screen
+/// shows a new one.
+#[derive(Debug)]
+pub struct LinkCodeRanOut;
+
+impl std::fmt::Display for LinkCodeRanOut {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("this code has run out")
+    }
+}
+
+impl std::error::Error for LinkCodeRanOut {}
+
+/// The new device that asked can't be linked: its safety code starts like
+/// a member's, so it could pass for them. The link stopped.
+#[derive(Debug)]
+pub struct NewDeviceRefused;
+
+impl std::fmt::Display for NewDeviceRefused {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(
+            "This new device can't be linked: its safety code starts like a member's. Start again with a new code.",
+        )
+    }
+}
+
+impl std::error::Error for NewDeviceRefused {}
+
 /// The person confirmed and the link is kept, but sending it on failed;
 /// the next sync pass finishes it, so it isn't a stop.
 #[derive(Debug)]
@@ -251,7 +279,9 @@ impl Workspace {
                         .filter(|open| !open.code.is_expired(now))
                         .map(|open| open.code.token)
                         .collect();
-                    ensure!(!tokens.is_empty(), "this code has run out");
+                    if tokens.is_empty() {
+                        return Err(LinkCodeRanOut.into());
+                    }
                     CheckStep::Waiting(tokens)
                 }
             }
@@ -283,9 +313,7 @@ impl Workspace {
         match opened {
             OpenedRequest::Refused(code, device) => {
                 self.put_stop(&code, &device).await?;
-                bail!(
-                    "This new device can't be linked: its safety code starts like a member's. Start again with a new code."
-                )
+                Err(NewDeviceRefused.into())
             }
             OpenedRequest::Checked(to_put, shown) => {
                 self.put_check(&to_put.code, &to_put.device, to_put.check).await?;
