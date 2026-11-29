@@ -32,12 +32,27 @@ pub(crate) struct OwnerTry {
     pub parent: Option<OpRef>,
     pub epoch: u64,
     pub body: PrivateBody,
+    /// Its branch had put this device's person out by then.
+    pub excludes_me: bool,
 }
 
-/// A kept owner op's row: the op it builds on, its epoch and its body.
-type TryRow = (Option<Vec<u8>>, Option<u64>, u64, Vec<u8>);
-/// A tree node's row: its op, the op it builds on, and its lamport clock.
-type NodeRow = (Vec<u8>, u64, Option<Vec<u8>>, Option<u64>, u64);
+/// A kept owner op's row: the op it builds on, its epoch, its body and
+/// whether it excludes this device's person.
+type TryRow = (Option<Vec<u8>>, Option<u64>, u64, Vec<u8>, bool);
+/// A tree node's row: its op, the op it builds on, its lamport clock, its
+/// body, whether its branch had put this device's person out, its epoch and
+/// the epoch its device was linked in.
+type NodeRow = (
+    Vec<u8>,
+    u64,
+    Option<Vec<u8>>,
+    Option<u64>,
+    u64,
+    Vec<u8>,
+    bool,
+    u64,
+    u64,
+);
 
 fn op_ref(device: Option<Vec<u8>>, seq: Option<u64>) -> Result<Option<OpRef>> {
     let (Some(device), Some(seq)) = (device, seq) else {
@@ -59,18 +74,20 @@ impl Store {
         let row: Option<TryRow> = self
             .db
             .query_row(
-                "SELECT parent_author, parent_seq, epoch, body FROM private_owner_ops WHERE channel = ? AND author = ? AND seq = ?",
+                "SELECT parent_author, parent_seq, epoch, body, excludes_me
+                 FROM private_owner_ops WHERE channel = ? AND author = ? AND seq = ?",
                 params![channel, op.device.as_bytes(), op.seq],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
             )
             .optional()?;
-        let Some((parent_author, parent_seq, epoch, body)) = row else {
+        let Some((parent_author, parent_seq, epoch, body, excludes_me)) = row else {
             return Ok(None);
         };
         Ok(Some(OwnerTry {
             parent: op_ref(parent_author, parent_seq)?,
             epoch,
             body: postcard::from_bytes(&body).context("a kept owner op that doesn't decode")?,
+            excludes_me,
         }))
     }
 
@@ -83,6 +100,7 @@ impl Store {
         verified: &VerifiedOp,
         body: &PrivateBody,
         parent: Option<OpRef>,
+        excludes_me: bool,
     ) -> Result<TryKept> {
         let parent_author = parent.map(|parent| parent.device.as_bytes().to_vec());
         let parent_seq = parent.map(|parent| parent.seq);
@@ -105,14 +123,15 @@ impl Store {
                 // What built on it goes too, so every kept op still reaches
                 // the creation; it's placed again in the rebuild this owes.
                 self.forget_owner_tries_without_a_parent()?;
+                self.last_branch.borrow_mut().take();
                 TryKept::InPlaceOfALaterOne
             }
             None => TryKept::Kept,
         };
         self.db.execute(
             "INSERT INTO private_owner_ops
-                 (channel, author, seq, parent_author, parent_seq, epoch, lamport, names_parent, body)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 (channel, author, seq, parent_author, parent_seq, epoch, lamport, names_parent, body, excludes_me)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 channel,
                 verified.author.as_bytes(),
@@ -123,6 +142,7 @@ impl Store {
                 verified.body.lamport,
                 matches!(body.op, crate::private::ops::PrivateOp::Owner { .. }),
                 postcard::to_stdvec(body)?,
+                excludes_me,
             ],
         )?;
         Ok(kept)
@@ -130,22 +150,76 @@ impl Store {
 
     pub(crate) fn owner_tree(&self, channel: &str) -> Result<Vec<TreeNode>> {
         let mut statement = self.db.prepare(
-            "SELECT author, seq, parent_author, parent_seq, lamport FROM private_owner_ops WHERE channel = ?",
+            "SELECT o.author, o.seq, o.parent_author, o.parent_seq, o.lamport, o.body, o.excludes_me, o.epoch,
+                    COALESCE(d.added_epoch, 0)
+             FROM private_owner_ops o LEFT JOIN devices d ON d.device = o.author
+             WHERE o.channel = ?",
         )?;
         let rows: Vec<NodeRow> = statement
             .query_map(params![channel], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                ))
             })?
             .collect::<rusqlite::Result<_>>()?;
         rows.into_iter()
-            .map(|(author, seq, parent_author, parent_seq, lamport)| {
-                Ok(TreeNode {
-                    op: op_ref(Some(author), Some(seq))?.context("a kept owner op without its own op")?,
-                    parent: op_ref(parent_author, parent_seq)?,
+            .map(
+                |(
+                    author,
+                    seq,
+                    parent_author,
+                    parent_seq,
                     lamport,
-                })
-            })
+                    body,
+                    excludes_me,
+                    epoch,
+                    device_added_epoch,
+                )| {
+                    let body: PrivateBody =
+                        postcard::from_bytes(&body).context("a kept owner op that doesn't decode")?;
+                    Ok(TreeNode {
+                        op: op_ref(Some(author), Some(seq))?.context("a kept owner op without its own op")?,
+                        parent: op_ref(parent_author, parent_seq)?,
+                        lamport,
+                        announces: body.op.announced_key(),
+                        excludes_me,
+                        epoch,
+                        device_added_epoch,
+                        changes_owner: body.op.changes_owner(),
+                    })
+                },
+            )
             .collect()
+    }
+
+    /// The position `op` holds in `channel`'s chosen chain, if any.
+    pub(crate) fn position_of(&self, channel: &str, op: &OpRef) -> Result<Option<u64>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT position FROM private_positions WHERE channel = ? AND origin_author = ? AND origin_seq = ?",
+                params![channel, op.device.as_bytes(), op.seq],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// How many kept owner ops build on `parent`.
+    pub(crate) fn owner_children_count(&self, channel: &str, parent: &OpRef) -> Result<usize> {
+        let count: i64 = self.db.query_row(
+            "SELECT COUNT(*) FROM private_owner_ops WHERE channel = ? AND parent_author = ? AND parent_seq = ?",
+            params![channel, parent.device.as_bytes(), parent.seq],
+            |row| row.get(0),
+        )?;
+        Ok(usize::try_from(count)?)
     }
 
     pub(crate) fn owner_try_count(&self, channel: &str) -> Result<usize> {
@@ -187,6 +261,7 @@ impl Store {
                  (SELECT 1 FROM ops WHERE ops.author = private_owner_ops.author AND ops.seq = private_owner_ops.seq)",
             [],
         )?;
+        self.last_branch.borrow_mut().take();
         self.forget_owner_tries_without_a_parent()
     }
 

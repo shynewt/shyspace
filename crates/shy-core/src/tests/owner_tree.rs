@@ -71,8 +71,8 @@ fn kept_owner_ops(member: &Workspace, channel: &str) -> usize {
 }
 
 /// Only a device's earliest owner op under one parent counts. One that
-/// opens late, after a later one of the same device took its place,
-/// replaces it, and the views catch up with one rebuild in the next pass.
+/// opens late, after a later one of the same device was kept, replaces it,
+/// and the views catch up with one rebuild in the next pass.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_devices_earliest_owner_op_under_a_parent_wins_even_when_it_opens_last() {
     let (root, bucket, admin, bob, carol, dave) = four_members().await;
@@ -120,10 +120,9 @@ async fn a_devices_earliest_owner_op_under_a_parent_wins_even_when_it_opens_last
         carol.receive(envelope.clone()).unwrap();
         dave.receive(envelope.clone()).unwrap();
     }
-    assert!(
-        members_of(&carol, &channel).contains(&gus.my_id()),
-        "the later op, until the earlier opens"
-    );
+    // Nothing past the new key is chosen while Carol lacks it.
+    let waiting = members_of(&carol, &channel);
+    assert!(!waiting.contains(&gus.my_id()) && !waiting.contains(&erin.my_id()));
 
     carol
         .receive(Forger::new(&dave).seal(forged_grant(&dave, &carol, &channel, 2, second.key)))
@@ -446,7 +445,7 @@ async fn replacing_an_op_takes_what_built_on_it_and_the_rebuild_goes_through() {
     let second = next_key(&channel, 2);
 
     let mut forger = Forger::new(&bob);
-    let ops = [
+    let mut ops = vec![
         forger.seal(forged_grant(&bob, &dave, &channel, 2, second.key)),
         forger.seal_private(
             &first,
@@ -472,15 +471,20 @@ async fn replacing_an_op_takes_what_built_on_it_and_the_rebuild_goes_through() {
                 position: 3,
             },
         ),
-        forger.seal_private(
-            &first,
-            PrivateOp::Rotate {
+    ];
+    // Built on the later add by naming it, so it's kept whatever the chain
+    // has chosen so far.
+    let later_add = op_of(&ops[3], &bob);
+    ops.push(forger.seal_private(
+        &first,
+        PrivateOp::Owner {
+            after: later_add,
+            change: OwnerChange::Rotate {
                 generation: 3,
                 commitment: commitment(&new_channel_key()),
-                position: 4,
             },
-        ),
-    ];
+        },
+    ));
     for envelope in &ops {
         carol.receive(envelope.clone()).unwrap();
     }
@@ -660,23 +664,23 @@ async fn a_creation_naming_a_member_twice_is_void_and_holds_nothing_up() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_better_branch_owes_a_rebuild_that_ends_the_tables_on_it() {
     let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
-    let channel = bob
-        .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
-        .unwrap();
+    let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
     sync_all(&[&admin, &bob, &carol, &dave]).await;
     carol.send_message(&channel, "an op of Carol's", None).unwrap();
     let key = newest_key(&carol, &channel);
     let creation = chosen_op(&carol, &channel, 1);
-    let rotate = |generation| OwnerChange::Rotate {
-        generation,
-        commitment: commitment(&new_channel_key()),
+    // Changes that announce no key, so no branch hides one (rule 6).
+    let add_dave = || OwnerChange::Add {
+        invitee: invitee(&dave, &bob),
+        from_generation: 1,
     };
+    let hand_to_carol = || OwnerChange::HandOver { to: carol.me() };
     let mut owner = Forger::new(&bob);
     let first_branch = owner.seal_private(
         &key,
         PrivateOp::Owner {
             after: creation,
-            change: rotate(2),
+            change: add_dave(),
         },
     );
     let first_branch_op = op_of(&first_branch, &bob);
@@ -697,19 +701,19 @@ async fn a_better_branch_owes_a_rebuild_that_ends_the_tables_on_it() {
             generation: 1,
             op: PrivateOp::Owner {
                 after: creation,
-                change: rotate(2),
+                change: add_dave(),
             },
         };
         state
             .store
-            .record_owner_try(&channel, &rival, &body, Some(creation))
+            .record_owner_try(&channel, &rival, &body, Some(creation), false)
             .unwrap();
     }
     let better = owner.seal_private(
         &key,
         PrivateOp::Owner {
             after: carols_op,
-            change: rotate(3),
+            change: hand_to_carol(),
         },
     );
     let better_op = op_of(&better, &bob);
@@ -721,7 +725,7 @@ async fn a_better_branch_owes_a_rebuild_that_ends_the_tables_on_it() {
             &key,
             PrivateOp::Owner {
                 after: first_branch_op,
-                change: rotate(3),
+                change: hand_to_carol(),
             },
         ))
         .unwrap();
@@ -730,5 +734,384 @@ async fn a_better_branch_owes_a_rebuild_that_ends_the_tables_on_it() {
     carol.finish_view_work().unwrap();
     assert_eq!(chosen_op(&carol, &channel, 2), carols_op);
     assert_eq!(chosen_op(&carol, &channel, 3), better_op);
+    assert_every_kept_op_reaches_the_creation(&carol, &channel);
+}
+
+/// An owner op sealed in an epoch before its parent's doesn't count, so a
+/// backdated op can't slip in under one written after someone joined.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_op_sealed_before_its_parents_epoch_doesnt_count() {
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob
+        .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
+        .unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let old_epoch = current_key(&carol).0;
+    let erin = join(&admin, &root.path().join("erin"), &bucket, "Erin", false).await;
+    sync_all(&[&admin, &bob, &carol, &dave, &erin]).await;
+    assert!(current_key(&bob).0 > old_epoch);
+    let key = newest_key(&dave, &channel);
+    let creation = chosen_op(&dave, &channel, 1);
+
+    let hand_over = Forger::new(&bob).seal_private(
+        &key,
+        PrivateOp::Owner {
+            after: creation,
+            change: OwnerChange::HandOver { to: carol.me() },
+        },
+    );
+    let rotate_under = |forger: &mut Forger<'_>| {
+        forger.seal_private(
+            &key,
+            PrivateOp::Owner {
+                after: op_of(&hand_over, &bob),
+                change: OwnerChange::Rotate {
+                    generation: 2,
+                    commitment: commitment(&new_channel_key()),
+                },
+            },
+        )
+    };
+    let backdated = rotate_under(&mut Forger::new(&carol).in_epoch(old_epoch));
+    let mut current = Forger::new(&carol);
+    current.next_seq += 1;
+    let in_its_epoch = rotate_under(&mut current);
+
+    dave.receive(hand_over).unwrap();
+    dave.receive(backdated).unwrap();
+    assert_eq!(dave.state().store.latest_generation(&channel).unwrap(), 1);
+    dave.receive(in_its_epoch.clone()).unwrap();
+    assert_eq!(chosen_op(&dave, &channel, 3), op_of(&in_its_epoch, &carol));
+}
+
+/// The honest case never stalls for good: the owner starts a new key, a
+/// member gets it a bit later, and meanwhile what was sealed with it waits,
+/// then settles.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_who_gets_a_new_key_late_waits_then_settles() {
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let erin = join(&admin, &root.path().join("erin"), &bucket, "Erin", false).await;
+    sync_all(&[&admin, &bob, &carol, &dave, &erin]).await;
+    let channel = bob
+        .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
+        .unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let first = newest_key(&bob, &channel);
+    let second = next_key(&channel, 2);
+
+    let mut forger = Forger::new(&bob);
+    let ops = [
+        forger.seal(forged_grant(&bob, &dave, &channel, 2, second.key)),
+        forger.seal_private(
+            &first,
+            PrivateOp::Rotate {
+                generation: 2,
+                commitment: commitment(&second.key),
+                position: 2,
+            },
+        ),
+        forger.seal_private(
+            &second,
+            PrivateOp::Add {
+                invitee: invitee(&erin, &bob),
+                from_generation: 2,
+                position: 3,
+            },
+        ),
+    ];
+    for envelope in &ops {
+        carol.receive(envelope.clone()).unwrap();
+    }
+    assert_eq!(carol.state().store.latest_generation(&channel).unwrap(), 2);
+    assert!(
+        !members_of(&carol, &channel).contains(&erin.my_id()),
+        "waiting for the key"
+    );
+
+    carol
+        .receive(Forger::new(&dave).seal(forged_grant(&dave, &carol, &channel, 2, second.key)))
+        .unwrap();
+
+    assert!(members_of(&carol, &channel).contains(&erin.my_id()));
+    assert!(!carol.state().store.has_view_rebuild_pending().unwrap());
+}
+
+/// A person with a linked device writes owner ops naming their parent, as
+/// their numbered ones no longer count; those count as usual.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_with_a_linked_device_writes_owner_ops_that_name_their_parent() {
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let _phone = link_device(&admin, &bob, &root.path().join("bobs-phone"), &bucket).await;
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+
+    bob.add_to_private_channel(&channel, &dave.my_id()).unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+
+    assert!(members_of(&carol, &channel).contains(&dave.my_id()));
+    assert!(
+        carol
+            .state()
+            .store
+            .chain_names_parents_before(&channel, 3)
+            .unwrap()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_numbered_owner_op_from_a_person_with_a_linked_device_doesnt_count() {
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let _phone = link_device(&admin, &bob, &root.path().join("bobs-phone"), &bucket).await;
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let key = newest_key(&carol, &channel);
+
+    carol
+        .receive(Forger::new(&bob).seal_private(
+            &key,
+            PrivateOp::Add {
+                invitee: invitee(&dave, &bob),
+                from_generation: 1,
+                position: 2,
+            },
+        ))
+        .unwrap();
+
+    assert!(!members_of(&carol, &channel).contains(&dave.my_id()));
+}
+
+/// Until owner deletes can name their parent, an owner with a linked device
+/// is told plainly that deleting others' messages isn't available yet; an
+/// owner with one device deletes as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_others_messages_is_refused_only_for_an_owner_with_a_linked_device() {
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let bobs = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    let carols = carol.create_private_channel("notes", &[dave.my_id()]).unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    carol.send_message(&bobs, "in Bob's channel", None).unwrap();
+    dave.send_message(&carols, "in Carol's channel", None).unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let _phone = link_device(&admin, &bob, &root.path().join("bobs-phone"), &bucket).await;
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let first_message =
+        |member: &Workspace, channel: &str| member.messages(channel, None, 1).unwrap()[0].id.clone();
+
+    let refused = bob.delete_message(&first_message(&bob, &bobs)).unwrap_err();
+    carol.delete_message(&first_message(&carol, &carols)).unwrap();
+
+    assert!(
+        format!("{refused:#}").contains("isn't available yet while you have a linked device"),
+        "{refused:#}"
+    );
+    sync_all(&[&carol, &dave]).await;
+    assert!(dave.messages(&carols, None, 10).unwrap().is_empty());
+}
+
+/// A key arriving lets the chain go on at once, even past an op that was
+/// kept already: one sealed with an older key its branch announced.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_arriving_lets_the_chain_go_on_past_ops_kept_already() {
+    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let first = newest_key(&carol, &channel);
+    let second = next_key(&channel, 2);
+    let creation = chosen_op(&carol, &channel, 1);
+
+    let mut owner = Forger::new(&bob);
+    let rotate = owner.seal_private(
+        &first,
+        PrivateOp::Owner {
+            after: creation,
+            change: OwnerChange::Rotate {
+                generation: 2,
+                commitment: commitment(&second.key),
+            },
+        },
+    );
+    let add = owner.seal_private(
+        &first,
+        PrivateOp::Owner {
+            after: op_of(&rotate, &bob),
+            change: OwnerChange::Add {
+                invitee: invitee(&dave, &bob),
+                from_generation: 2,
+            },
+        },
+    );
+    carol.receive(rotate).unwrap();
+    carol.receive(add).unwrap();
+    assert_eq!(kept_owner_ops(&carol, &channel), 3);
+    assert!(
+        !members_of(&carol, &channel).contains(&dave.my_id()),
+        "stopped at the new key"
+    );
+
+    carol
+        .receive(owner.seal(forged_grant(&bob, &carol, &channel, 2, second.key)))
+        .unwrap();
+
+    assert!(members_of(&carol, &channel).contains(&dave.my_id()));
+    assert!(!carol.state().store.has_view_rebuild_pending().unwrap());
+}
+
+/// At a fork where one branch announced a key this device lacks, nothing
+/// is chosen; once the key arrives, the longer branch is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fork_hiding_a_key_chooses_once_the_key_arrives() {
+    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    carol.send_message(&channel, "an op of Carol's", None).unwrap();
+    let first = newest_key(&carol, &channel);
+    let second = next_key(&channel, 2);
+    let creation = chosen_op(&carol, &channel, 1);
+
+    // One device per person can't fork for real yet, so a rival try under
+    // the creation is kept by hand, on one of Carol's ops in the log.
+    let carols_op = OpRef {
+        device: carol.me(),
+        seq: carol.state().store.last_seq(&carol.me()).unwrap(),
+    };
+    {
+        let state = carol.state();
+        let rival = state.store.stored_op(&carols_op.device, carols_op.seq).unwrap();
+        let body = crate::private::ops::PrivateBody {
+            channel: channel.clone(),
+            generation: 1,
+            op: PrivateOp::Owner {
+                after: creation,
+                change: OwnerChange::HandOver { to: carol.me() },
+            },
+        };
+        state
+            .store
+            .record_owner_try(&channel, &rival, &body, Some(creation), false)
+            .unwrap();
+    }
+    let mut owner = Forger::new(&bob);
+    let rotate = owner.seal_private(
+        &first,
+        PrivateOp::Owner {
+            after: creation,
+            change: OwnerChange::Rotate {
+                generation: 2,
+                commitment: commitment(&second.key),
+            },
+        },
+    );
+    let add = owner.seal_private(
+        &first,
+        PrivateOp::Owner {
+            after: op_of(&rotate, &bob),
+            change: OwnerChange::Add {
+                invitee: invitee(&dave, &bob),
+                from_generation: 2,
+            },
+        },
+    );
+    carol.receive(rotate.clone()).unwrap();
+    carol.receive(add.clone()).unwrap();
+    carol.finish_view_work().unwrap();
+    assert_eq!(
+        carol.state().store.next_position(&channel).unwrap(),
+        2,
+        "nothing chosen at the fork"
+    );
+
+    carol
+        .receive(owner.seal(forged_grant(&bob, &carol, &channel, 2, second.key)))
+        .unwrap();
+    carol.finish_view_work().unwrap();
+
+    assert_eq!(chosen_op(&carol, &channel, 2), op_of(&rotate, &bob));
+    assert_eq!(chosen_op(&carol, &channel, 3), op_of(&add, &bob));
+    assert_every_kept_op_reaches_the_creation(&carol, &channel);
+}
+
+/// With a fork above the chain's end, an op at the end announcing a key
+/// this device lacks makes that fork choose nothing; the tables follow, as
+/// a rebuild would.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_op_hiding_a_key_below_a_fork_stops_the_chain_at_the_fork() {
+    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    carol.send_message(&channel, "an op of Carol's", None).unwrap();
+    let key = newest_key(&carol, &channel);
+    let creation = chosen_op(&carol, &channel, 1);
+    let carols_op = OpRef {
+        device: carol.me(),
+        seq: carol.state().store.last_seq(&carol.me()).unwrap(),
+    };
+    {
+        let state = carol.state();
+        let rival = state.store.stored_op(&carols_op.device, carols_op.seq).unwrap();
+        let body = crate::private::ops::PrivateBody {
+            channel: channel.clone(),
+            generation: 1,
+            op: PrivateOp::Owner {
+                after: creation,
+                change: OwnerChange::HandOver { to: carol.me() },
+            },
+        };
+        state
+            .store
+            .record_owner_try(&channel, &rival, &body, Some(creation), false)
+            .unwrap();
+    }
+    let mut owner = Forger::new(&bob);
+    let add = owner.seal_private(
+        &key,
+        PrivateOp::Owner {
+            after: creation,
+            change: OwnerChange::Add {
+                invitee: invitee(&dave, &bob),
+                from_generation: 1,
+            },
+        },
+    );
+    let add_op = op_of(&add, &bob);
+    let hand_back = owner.seal_private(
+        &key,
+        PrivateOp::Owner {
+            after: add_op,
+            change: OwnerChange::HandOver { to: carol.me() },
+        },
+    );
+    carol.receive(add).unwrap();
+    carol.receive(hand_back.clone()).unwrap();
+    carol.finish_view_work().unwrap();
+    assert_eq!(
+        chosen_op(&carol, &channel, 3),
+        op_of(&hand_back, &bob),
+        "the longer branch"
+    );
+
+    // Carol, now its owner there, starts a key she then loses: her device
+    // never got it, as if it were someone else's.
+    let lost = next_key(&channel, 2);
+    carol
+        .receive(Forger::new(&carol).seal_private(
+            &key,
+            PrivateOp::Owner {
+                after: op_of(&hand_back, &bob),
+                change: OwnerChange::Rotate {
+                    generation: 2,
+                    commitment: commitment(&lost.key),
+                },
+            },
+        ))
+        .unwrap();
+    carol.finish_view_work().unwrap();
+
+    assert_eq!(
+        carol.state().store.next_position(&channel).unwrap(),
+        2,
+        "nothing chosen at the fork"
+    );
     assert_every_kept_op_reaches_the_creation(&carol, &channel);
 }

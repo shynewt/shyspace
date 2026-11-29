@@ -400,6 +400,12 @@ impl<'a> Forger<'a> {
         }
     }
 
+    /// Seals from now on in `epoch`, as a backdated op would be.
+    pub fn in_epoch(self, epoch: u64) -> Self {
+        let key = self.author.state().store.epoch_key(epoch).unwrap().unwrap();
+        self.in_epoch_with(epoch, key)
+    }
+
     /// Seals from now on in `epoch` with `key`, as any member holding that
     /// epoch's key could, even before their own device has caught up.
     pub fn in_epoch_with(mut self, epoch: u64, key: crypto::EpochKey) -> Self {

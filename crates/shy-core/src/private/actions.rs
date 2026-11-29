@@ -7,7 +7,7 @@ use iroh::PublicKey;
 use super::{
     crypto::{ChannelKey, Granting, Slot, commitment, new_channel_key, seal, wrap_key},
     ids::{MAX_DM_MEMBERS, PrivateKind, dm_id, private_channel_id, private_kind},
-    ops::{GrantBody, Invitee, MAX_WRAPS_PER_GRANT, PrivateBody, PrivateOp},
+    ops::{GrantBody, Invitee, MAX_WRAPS_PER_GRANT, OpRef, PrivateBody, PrivateOp},
     owner_log::Verdict,
 };
 use crate::{
@@ -102,14 +102,15 @@ impl Workspace {
         let history: Vec<(u64, ChannelKey)> = keys.iter().map(|key| (key.generation, key.key)).collect();
         // Written together: a refused add takes its grant back with it.
         let mut makers = self.grant_makers(channel, &history, &[member], &[])?;
-        makers.push(self.sealed_maker(
-            writing_key,
+        let add = self.owner_op_in_form(
+            channel,
             PrivateOp::Add {
                 invitee: Invitee { member, after_seq },
                 from_generation: latest,
                 position,
             },
-        ));
+        )?;
+        makers.push(self.sealed_maker(writing_key, add));
         self.write_together(makers)
     }
 
@@ -343,7 +344,40 @@ impl Workspace {
     /// Writes the channel's next owner op.
     fn write_owner_op(&self, channel: &str, make_op: impl FnOnce(u64) -> PrivateOp) -> Result<()> {
         let position = self.state().store.next_position(channel)?;
-        self.write_private(channel, make_op(position))
+        let op = self.owner_op_in_form(channel, make_op(position))?;
+        self.write_private(channel, op)
+    }
+
+    /// `numbered`, the channel's next owner op, in the form to write it in:
+    /// naming the op it builds on once the chain holds one that does, or
+    /// once this person has a linked device (numbered ones from them don't
+    /// count).
+    fn owner_op_in_form(&self, channel: &str, numbered: PrivateOp) -> Result<PrivateOp> {
+        let (must_name_parent, chain_end) = {
+            let state = self.state();
+            let store = &state.store;
+            let next = store.next_position(channel)?;
+            let epoch = state.mls.epoch()?;
+            let must_name_parent = store.has_linked_device_at(&self.my_person(), epoch)?
+                || store.chain_names_parents_before(channel, next)?;
+            (must_name_parent, store.position_origin(channel, next - 1)?)
+        };
+        if !must_name_parent {
+            return Ok(numbered);
+        }
+        let (device, seq) = chain_end.context("a private channel without its creation")?;
+        match numbered.owner_change() {
+            Some(change) => Ok(PrivateOp::Owner {
+                after: OpRef { device, seq },
+                change,
+            }),
+            None if matches!(numbered, PrivateOp::OwnerDelete { .. }) => {
+                bail!(
+                    "Deleting others' messages in a private channel isn't available yet while you have a linked device."
+                )
+            }
+            None => Ok(numbered),
+        }
     }
 
     /// Seals `op` into `channel` with the key we write there with.

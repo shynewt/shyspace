@@ -89,28 +89,29 @@ async fn a_member_rebuilds_a_long_private_channel() {
 
 /// Owner ops alone: how a member's receiving and rebuilding grow with a
 /// channel's chain of owner ops, which any owner can make long. The owner
-/// starts each new key under the first one, so the keys held don't grow.
+/// deletes the same message over and over, so no key is announced and the
+/// keys held don't grow.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "capacity probe; run with --ignored"]
 async fn a_member_follows_a_long_chain_of_owner_ops() {
-    let rotations = scaled(2_000);
+    let deletes = scaled(2_000);
     let (_root, _bucket, admin, bob, carol, _dave) = four_members().await;
     let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    bob.send_message(&channel, "deleted again and again", None)
+        .unwrap();
     sync_all(&[&admin, &bob, &carol]).await;
     let first = newest_key(&carol, &channel);
+    let message = carol.messages(&channel, None, 1).unwrap()[0].id.clone();
     let mut forger = Forger::new(&bob);
-    let ops: Vec<_> = (0..rotations as u64)
+    let ops: Vec<_> = (0..deletes as u64)
         .map(|index| {
             forger.seal_private(
-                    &first,
-                    crate::private::ops::PrivateOp::Rotate {
-                        generation: index + 2,
-                        commitment: crate::private::crypto::commitment(
-                            &crate::private::crypto::new_channel_key(),
-                        ),
-                        position: index + 2,
-                    },
-                )
+                &first,
+                crate::private::ops::PrivateOp::OwnerDelete {
+                    id: message.clone(),
+                    position: index + 2,
+                },
+            )
         })
         .collect();
 
@@ -121,17 +122,72 @@ async fn a_member_follows_a_long_chain_of_owner_ops() {
     });
     let state = carol.state();
     let store = &state.store;
-    assert_eq!(store.latest_generation(&channel).unwrap(), rotations as u64 + 1);
+    assert_eq!(store.next_position(&channel).unwrap(), deletes as u64 + 2);
 
     let ((), rebuild) = timed(|| {
         store
             .atomically(|store| store.rebuild_views(carol.apply_context()))
             .unwrap()
     });
-    assert_eq!(store.latest_generation(&channel).unwrap(), rotations as u64 + 1);
+    assert_eq!(store.next_position(&channel).unwrap(), deletes as u64 + 2);
     println!(
-        "owner chain: {rotations} rotations under one key: received in {}, rebuild {}",
+        "owner chain: {deletes} owner ops under one key: received in {}, rebuild {}",
         ms(receive),
         ms(rebuild)
+    );
+}
+
+/// Owner ops kept behind a key the member lacks: the chain stops at the new
+/// key, and each op kept below it mustn't make the member choose again.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "capacity probe; run with --ignored"]
+async fn a_member_keeps_owner_ops_behind_a_key_it_lacks() {
+    let rotations = scaled(2_000);
+    let (_root, _bucket, admin, bob, carol, _dave) = four_members().await;
+    let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    sync_all(&[&admin, &bob, &carol]).await;
+    let first = newest_key(&carol, &channel);
+    let mut after = {
+        let (device, seq) = carol.state().store.position_origin(&channel, 1).unwrap().unwrap();
+        crate::private::ops::OpRef { device, seq }
+    };
+    let mut forger = Forger::new(&bob);
+    let ops: Vec<_> = (0..rotations as u64)
+        .map(|index| {
+            let envelope = forger.seal_private(
+                &first,
+                crate::private::ops::PrivateOp::Owner {
+                    after,
+                    change: crate::private::ops::OwnerChange::Rotate {
+                        generation: index + 2,
+                        commitment: crate::private::crypto::commitment(
+                            &crate::private::crypto::new_channel_key(),
+                        ),
+                    },
+                },
+            );
+            after = crate::private::ops::OpRef {
+                device: bob.me(),
+                seq: envelope.seq,
+            };
+            envelope
+        })
+        .collect();
+
+    let ((), receive) = timed(|| {
+        for envelope in ops {
+            carol.receive(envelope).unwrap();
+        }
+    });
+    let state = carol.state();
+    assert_eq!(state.store.owner_try_count(&channel).unwrap(), rotations + 1);
+    assert_eq!(
+        state.store.next_position(&channel).unwrap(),
+        3,
+        "stopped at the first new key"
+    );
+    println!(
+        "behind a lacked key: {rotations} owner ops kept in {}",
+        ms(receive)
     );
 }

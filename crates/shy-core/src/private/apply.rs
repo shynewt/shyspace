@@ -69,6 +69,17 @@ impl Store {
         if !new_keys.is_empty() {
             let channels = self.match_new_keys(&new_keys, context)?;
             applied.extend(self.retry_sealed(&channels, context)?);
+            // A key rule 6 waited for lets the chain go on, even past ops
+            // that were kept already.
+            if self.settling.get() != Settling::Nothing {
+                for channel in &channels {
+                    if private_kind(channel) == Some(PrivateKind::Channel)
+                        && self.owner_try_count(channel)? > 0
+                    {
+                        applied.extend(self.follow_chosen_chain(channel, verified)?);
+                    }
+                }
+            }
         }
         Ok(applied)
     }

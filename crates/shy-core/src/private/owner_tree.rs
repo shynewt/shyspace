@@ -10,17 +10,20 @@
 //! chosen chain; when a better branch arrives, the views owe a rebuild,
 //! done once per sync pass.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result, bail};
 use tracing::warn;
 
 use super::{
     apply::Settled,
-    crypto::commitment,
+    crypto::{Commitment, commitment},
     ids::PrivateKind,
     ops::{OpRef, PrivateBody, PrivateOp},
-    owner_log::{OwnerFacts, OwnerLog, Verdict, Writing, judge_creation, judge_owner_change, owner_effects},
+    owner_log::{
+        OwnerEffect, OwnerFacts, OwnerLog, Verdict, Writing, judge_creation, judge_owner_change,
+        owner_effects,
+    },
 };
 use crate::{
     ops::{Op, VerifiedOp},
@@ -28,63 +31,159 @@ use crate::{
     views::Change,
 };
 
-/// An owner op in the tree: what it builds on, and its clock for ties.
+/// An owner op in the tree: what it builds on, its clock for ties, the key
+/// it announced, and whether its branch had put this device's person out
+/// by then (so that key isn't one to wait for).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TreeNode {
     pub op: OpRef,
     pub parent: Option<OpRef>,
     pub lamport: u64,
+    pub announces: Option<(u64, Commitment)>,
+    pub excludes_me: bool,
+    pub epoch: u64,
+    /// The epoch its device was linked in; 0 for a person's first device.
+    pub device_added_epoch: u64,
+    /// A hand-over or a claim: a change of owner a later device can't skip.
+    pub changes_owner: bool,
+}
+
+impl TreeNode {
+    fn lacks_key(&self, holds: &impl Fn(u64, &Commitment) -> bool) -> bool {
+        self.announces
+            .is_some_and(|(generation, commitment)| !self.excludes_me && !holds(generation, &commitment))
+    }
 }
 
 /// The chosen chain, from the creation on: at each op, the child with the
 /// longest branch below it, then the higher lamport clock, then the higher
 /// device key. Ops that don't hang from the creation are left out.
-pub(crate) fn choose_chain(nodes: &[TreeNode]) -> Result<Vec<OpRef>> {
+///
+/// A device can't start a branch at or before a hand-over or claim sealed
+/// in an epoch before the device was linked (rule 4): such a node, and
+/// everything under it, is left out.
+///
+/// Nothing is chosen that can't be read (`holds` says which keys this
+/// device has): the chain stops after an op announcing a key it lacks, and
+/// at a fork where any branch holds such an op, since that branch may be
+/// longer than it can see. A key from a branch that had put this device's
+/// person out isn't waited for.
+pub(crate) fn choose_chain(
+    nodes: &[TreeNode],
+    holds: impl Fn(u64, &Commitment) -> bool,
+) -> Result<Vec<OpRef>> {
     let mut children: HashMap<Option<OpRef>, Vec<usize>> = HashMap::new();
     for (index, node) in nodes.iter().enumerate() {
         children.entry(node.parent).or_default().push(index);
     }
-    // Heights by an explicit stack, so a long chain can't overflow the
-    // thread's stack. Each node is pushed at most twice unless the tree
-    // loops, which recording can't make.
+    let kids_of = |index: usize| {
+        children
+            .get(&Some(nodes[index].op))
+            .map_or(&[][..], Vec::as_slice)
+    };
+    let roots = children.get(&None).map_or(&[][..], Vec::as_slice);
+    let post_order = post_order(roots, &kids_of, nodes.len())?;
+
+    // Rule 4: a device can't start a branch at or before a change of owner
+    // sealed in an epoch before the device was added. `earliest_change` is
+    // the earliest such epoch anywhere in a node's subtree.
+    let mut earliest_change = vec![u64::MAX; nodes.len()];
+    for &index in &post_order {
+        let own = if nodes[index].changes_owner {
+            nodes[index].epoch
+        } else {
+            u64::MAX
+        };
+        earliest_change[index] = kids_of(index)
+            .iter()
+            .map(|kid| earliest_change[*kid])
+            .fold(own, u64::min);
+    }
+    // What sits under a node that's out is never reached from the creation.
+    let mut is_out = vec![false; nodes.len()];
+    for &index in &post_order {
+        let kids = kids_of(index);
+        for &kid in kids {
+            let beside = kids
+                .iter()
+                .filter(|other| **other != kid)
+                .map(|other| earliest_change[*other])
+                .min()
+                .unwrap_or(u64::MAX);
+            is_out[kid] = beside < nodes[kid].device_added_epoch;
+        }
+    }
+
     let mut height = vec![0_u64; nodes.len()];
-    let mut stack: Vec<(usize, bool)> = children
-        .get(&None)
-        .map(|roots| roots.iter().map(|root| (*root, false)).collect())
-        .unwrap_or_default();
-    let mut steps_left = 2 * nodes.len();
+    let mut hides_a_key = vec![false; nodes.len()];
+    for &index in &post_order {
+        if is_out[index] {
+            continue;
+        }
+        let kids: Vec<usize> = kids_of(index)
+            .iter()
+            .copied()
+            .filter(|kid| !is_out[*kid])
+            .collect();
+        height[index] = kids.iter().map(|kid| height[*kid]).max().unwrap_or(0) + 1;
+        hides_a_key[index] = nodes[index].lacks_key(&holds) || kids.iter().any(|kid| hides_a_key[*kid]);
+    }
+    let counted = |candidates: &[usize]| -> Vec<usize> {
+        candidates
+            .iter()
+            .copied()
+            .filter(|index| !is_out[*index])
+            .collect()
+    };
+    let best = |candidates: &[usize]| {
+        candidates.iter().copied().max_by_key(|index| {
+            (
+                height[*index],
+                nodes[*index].lamport,
+                *nodes[*index].op.device.as_bytes(),
+            )
+        })
+    };
+    let mut chain = Vec::new();
+    let mut next = best(&counted(roots));
+    while let Some(index) = next {
+        chain.push(nodes[index].op);
+        if nodes[index].lacks_key(&holds) {
+            break;
+        }
+        let kids = counted(kids_of(index));
+        if kids.len() > 1 && kids.iter().any(|kid| hides_a_key[*kid]) {
+            break;
+        }
+        next = best(&kids);
+    }
+    Ok(chain)
+}
+
+/// Every node under `roots`, each after all of its children, by an explicit
+/// stack so a long chain can't overflow the thread's stack. Each node is
+/// pushed at most twice unless the tree loops, which keeping ops can't make.
+fn post_order<'a>(
+    roots: &[usize],
+    kids_of: &impl Fn(usize) -> &'a [usize],
+    count: usize,
+) -> Result<Vec<usize>> {
+    let mut order = Vec::new();
+    let mut stack: Vec<(usize, bool)> = roots.iter().map(|root| (*root, false)).collect();
+    let mut steps_left = 2 * count;
     while let Some((index, is_expanded)) = stack.pop() {
         let Some(left) = steps_left.checked_sub(1) else {
             bail!("a private channel's owner tree loops");
         };
         steps_left = left;
-        let below = children.get(&Some(nodes[index].op));
         if is_expanded {
-            let tallest = below.map_or(0, |kids| kids.iter().map(|kid| height[*kid]).max().unwrap_or(0));
-            height[index] = tallest + 1;
+            order.push(index);
         } else {
             stack.push((index, true));
-            stack.extend(below.into_iter().flatten().map(|kid| (*kid, false)));
+            stack.extend(kids_of(index).iter().map(|kid| (*kid, false)));
         }
     }
-    let best = |candidates: Option<&Vec<usize>>| {
-        candidates.and_then(|candidates| {
-            candidates.iter().copied().max_by_key(|index| {
-                (
-                    height[*index],
-                    nodes[*index].lamport,
-                    *nodes[*index].op.device.as_bytes(),
-                )
-            })
-        })
-    };
-    let mut chain = Vec::new();
-    let mut next = best(children.get(&None));
-    while let Some(index) = next {
-        chain.push(nodes[index].op);
-        next = best(children.get(&Some(nodes[index].op)));
-    }
-    Ok(chain)
+    Ok(order)
 }
 
 /// `op` as the numbered owner op it is at `position`.
@@ -93,6 +192,15 @@ fn numbered(op: &PrivateOp, position: u64) -> PrivateOp {
         PrivateOp::Owner { change, .. } => change.at(position),
         other => other.clone(),
     }
+}
+
+/// A branch's facts after one kept op. It stays right while that op is
+/// kept: what an op's branch holds depends only on its path, which never
+/// changes.
+pub(crate) struct LastBranch {
+    channel: String,
+    end: OpRef,
+    log: OwnerLog,
 }
 
 /// Where an owner op goes in the tree, once that can be told.
@@ -133,27 +241,43 @@ impl Store {
             }
             return Ok(Settled::Applied(self.follow_chosen_chain(channel, verified)?));
         }
+        let mut excludes_me = false;
+        let mut replayed: Option<OwnerLog> = None;
         let verdict = match self.place_owner_op(verified, body, context)? {
             Placement::Wait => return Ok(Settled::Waiting),
             Placement::Void(reason) => Verdict::Void(reason),
-            Placement::Under(None) => {
-                let writing = Writing {
-                    author: &verified.author,
-                    generation: key.generation,
-                };
-                judge_creation(
-                    &OwnerLog::default(),
-                    channel,
-                    writing,
-                    &body.op,
-                    &commitment(&key.key),
-                )?
+            Placement::Under(Some(parent)) if self.is_older_than(channel, verified, &parent)? => {
+                Verdict::Void("sealed in an epoch before the op it builds on")
             }
-            Placement::Under(Some(parent)) => match self.branch_facts(channel, &parent)? {
-                Some(Branch::Tables(facts)) => self.judge_on_branch(&facts, verified, body, key)?,
-                Some(Branch::Replayed(log)) => self.judge_on_branch(&log, verified, body, key)?,
-                None => Verdict::Void("builds on an op that doesn't reach the creation"),
-            },
+            Placement::Under(parent) => {
+                let judged = match parent {
+                    None => Some(self.judged_with_exclusion(
+                        &OwnerLog::default(),
+                        verified,
+                        body,
+                        key,
+                        context,
+                    )?),
+                    Some(parent) => match self.branch_facts(channel, &parent)? {
+                        Some(Branch::Tables(facts)) => {
+                            Some(self.judged_with_exclusion(&facts, verified, body, key, context)?)
+                        }
+                        Some(Branch::Replayed(log)) => {
+                            let judged = self.judged_with_exclusion(&log, verified, body, key, context)?;
+                            replayed = Some(log);
+                            Some(judged)
+                        }
+                        None => None,
+                    },
+                };
+                match judged {
+                    Some((verdict, excludes)) => {
+                        excludes_me = excludes;
+                        verdict
+                    }
+                    None => Verdict::Void("builds on an op that doesn't reach the creation"),
+                }
+            }
         };
         let parent = match (verdict, &body.op) {
             (Verdict::Apply, PrivateOp::Create { .. }) => None,
@@ -162,7 +286,7 @@ impl Store {
             (Verdict::Void(reason), _) => return self.void_owner_op(verified, reason),
             (Verdict::InOwnerTree, _) => bail!("an owner op judged as needing the tree again"),
         };
-        match self.record_owner_try(channel, verified, body, parent)? {
+        match self.record_owner_try(channel, verified, body, parent, excludes_me)? {
             TryKept::NotEarliest => {
                 return self.void_owner_op(verified, "a later op of a device under the same parent");
             }
@@ -170,14 +294,47 @@ impl Store {
             TryKept::InPlaceOfALaterOne => self.owe_view_rebuild()?,
             TryKept::Kept => {}
         }
+        if let Some(mut log) = replayed {
+            let numbered = numbered(&body.op, log.next_position()?);
+            let effects = owner_effects(&log, verified.author, verified.seq, &numbered, |member| {
+                self.is_linked_device_at(member, verified.epoch)
+            })?;
+            log.apply(&verified.author, verified.seq, &effects);
+            *self.last_branch.borrow_mut() = Some(LastBranch {
+                channel: channel.to_owned(),
+                end: op,
+                log,
+            });
+        }
         self.delete_waiting_sealed(&verified.author, verified.seq)?;
-        if self.extends_the_chain(channel, parent)? {
+        if self.extends_the_chain(channel, parent, &op)? {
             let next = self.next_position(channel)?;
-            return Ok(Settled::Applied(
-                self.apply_chain_op(channel, &op, next, verified)?,
-            ));
+            let applied = self.apply_chain_op(channel, &op, next, verified)?;
+            #[cfg(all(test, debug_assertions))]
+            self.assert_tables_follow_the_tree(channel)?;
+            return Ok(Settled::Applied(applied));
+        }
+        // Behind a key this device lacks, choosing again would change
+        // nothing unless the op forks the chain above its end: every op
+        // there has one kept child, or rule 6 would have stopped higher.
+        // The key arriving follows the chain.
+        if self.is_chain_stopped(channel)? && !self.forks_above_the_end(channel, parent)? {
+            #[cfg(all(test, debug_assertions))]
+            self.assert_tables_follow_the_tree(channel)?;
+            return Ok(Settled::Applied(Applied::default()));
         }
         Ok(Settled::Applied(self.follow_chosen_chain(channel, verified)?))
+    }
+
+    /// Whether an owner op was sealed in an epoch before the kept op it
+    /// builds on. Honest devices never do that; it stops a backdated op
+    /// landing under one written after someone joined.
+    fn is_older_than(&self, channel: &str, verified: &VerifiedOp, parent: &OpRef) -> Result<bool> {
+        // One whose parent isn't kept is voided by its branch not reaching
+        // the creation.
+        Ok(self
+            .owner_try(channel, parent)?
+            .is_some_and(|parent| verified.epoch < parent.epoch))
     }
 
     fn void_owner_op(&self, verified: &VerifiedOp, reason: &str) -> Result<Settled> {
@@ -214,6 +371,12 @@ impl Store {
             .context("a numbered owner op without a position")?;
         if position <= 1 {
             return Ok(Placement::Void("a position already taken"));
+        }
+        let person = self.person_at(&verified.author, verified.epoch)?;
+        if self.has_linked_device_at(&person, verified.epoch)? {
+            return Ok(Placement::Void(
+                "a numbered owner op from a person with several devices",
+            ));
         }
         // Numbered ops are placed by the tables, which are behind the tree
         // while a rebuild is owed.
@@ -279,6 +442,13 @@ impl Store {
         if is_chain_end && !self.has_view_rebuild_pending()? {
             return Ok(Some(Branch::Tables(self.owner_facts(channel))));
         }
+        let cached = self
+            .last_branch
+            .borrow_mut()
+            .take_if(|cached| cached.channel == channel && cached.end == *parent);
+        if let Some(cached) = cached {
+            return Ok(Some(Branch::Replayed(cached.log)));
+        }
         let limit = self.owner_try_count(channel)?;
         let mut path = Vec::new();
         let mut at = Some(*parent);
@@ -305,6 +475,37 @@ impl Store {
         Ok(Some(Branch::Replayed(log)))
     }
 
+    /// The verdict on an owner op at the end of its branch, and, if it
+    /// counts, whether its branch has put this device's person out once it
+    /// applies.
+    fn judged_with_exclusion(
+        &self,
+        facts: &impl OwnerFacts,
+        verified: &VerifiedOp,
+        body: &PrivateBody,
+        key: &StoredKey,
+        context: ApplyContext<'_>,
+    ) -> Result<(Verdict, bool)> {
+        let verdict = self.judge_on_branch(facts, verified, body, key)?;
+        if !matches!(verdict, Verdict::Apply) {
+            return Ok((verdict, false));
+        }
+        let me = self.person_of(&context.me)?;
+        let op = numbered(&body.op, facts.next_position()?);
+        let effects = owner_effects(facts, verified.author, verified.seq, &op, |member| {
+            self.is_linked_device_at(member, verified.epoch)
+        })?;
+        let mut is_member = facts.owner_membership(&me)?.is_some();
+        for effect in &effects {
+            match effect {
+                OwnerEffect::Add { member, .. } if *member == me => is_member = true,
+                OwnerEffect::Removal { member, .. } if *member == me => is_member = false,
+                _ => {}
+            }
+        }
+        Ok((verdict, !is_member))
+    }
+
     /// The verdict on an owner op at the end of its branch, given that
     /// branch's facts. A claim was judged when placed.
     fn judge_on_branch(
@@ -315,6 +516,13 @@ impl Store {
         key: &StoredKey,
     ) -> Result<Verdict> {
         let op = numbered(&body.op, facts.next_position()?);
+        if facts.next_position()? == 1 {
+            let writing = Writing {
+                author: &verified.author,
+                generation: key.generation,
+            };
+            return judge_creation(facts, &body.channel, writing, &body.op, &commitment(&key.key));
+        }
         if let PrivateOp::Create { .. } = op {
             return Ok(Verdict::Void("the channel was already started"));
         }
@@ -334,17 +542,95 @@ impl Store {
     }
 
     /// Whether an op just kept under `parent` is the chosen chain's next op
-    /// without choosing again: it builds on the chain's end, which had no
-    /// other kept op under it (or the chain would be longer).
-    fn extends_the_chain(&self, channel: &str, parent: Option<OpRef>) -> Result<bool> {
+    /// without choosing again: it builds on the chain's end, is the only
+    /// kept op there, and nothing at that end makes rule 6 stop.
+    fn extends_the_chain(&self, channel: &str, parent: Option<OpRef>, kept: &OpRef) -> Result<bool> {
         if self.has_view_rebuild_pending()? {
             return Ok(false);
         }
         let next = self.next_position(channel)?;
-        Ok(match parent {
-            None => next == 1,
-            Some(parent) => next > 1 && self.chosen_at(channel, next - 1)? == parent,
+        let Some(parent) = parent else {
+            return Ok(next == 1);
+        };
+        if next == 1 || self.chosen_at(channel, next - 1)? != parent {
+            return Ok(false);
+        }
+        // Rule 6 may stop the chain at its end (a fork there, or a key this
+        // device lacks), or above it: an op announcing a key it lacks makes
+        // a fork higher up choose nothing. Then choosing decides.
+        if self.owner_children_count(channel, &parent)? != 1 {
+            return Ok(false);
+        }
+        Ok(!self.lacks_the_key_of(channel, &parent)? && !self.lacks_the_key_of(channel, kept)?)
+    }
+
+    /// Whether the kept op `op` announced a key this device lacks, on a
+    /// branch that hadn't put this device's person out.
+    fn lacks_the_key_of(&self, channel: &str, op: &OpRef) -> Result<bool> {
+        let Some(kept) = self.owner_try(channel, op)? else {
+            return Ok(false);
+        };
+        Ok(match kept.body.op.announced_key() {
+            Some((generation, announced)) if !kept.excludes_me => {
+                !self.holds_key(channel, generation, &announced)?
+            }
+            _ => false,
         })
+    }
+
+    /// The chain this device chooses from `channel`'s kept owner ops.
+    fn choose_the_chain(&self, channel: &str) -> Result<Vec<OpRef>> {
+        let held: HashSet<(u64, Commitment)> = self
+            .channel_keys(Some(channel))?
+            .iter()
+            .map(|key| (key.generation, commitment(&key.key)))
+            .collect();
+        choose_chain(&self.owner_tree(channel)?, |generation, announced| {
+            held.contains(&(generation, *announced))
+        })
+    }
+
+    /// Checks, in tests, that the shortcuts that skip choosing leave the
+    /// tables where choosing would.
+    #[cfg(all(test, debug_assertions))]
+    fn assert_tables_follow_the_tree(&self, channel: &str) -> Result<()> {
+        if self.has_view_rebuild_pending()? {
+            return Ok(());
+        }
+        let next = self.next_position(channel)?;
+        let held: Vec<OpRef> = (1..next)
+            .map(|position| self.chosen_at(channel, position))
+            .collect::<Result<_>>()?;
+        assert_eq!(
+            self.choose_the_chain(channel)?,
+            held,
+            "a shortcut left the tables off the chosen chain"
+        );
+        Ok(())
+    }
+
+    /// Whether an op kept under `parent` forks the chosen chain above the
+    /// tables' end.
+    fn forks_above_the_end(&self, channel: &str, parent: Option<OpRef>) -> Result<bool> {
+        let Some(parent) = parent else {
+            return Ok(false);
+        };
+        let end = self.next_position(channel)? - 1;
+        Ok(self
+            .position_of(channel, &parent)?
+            .is_some_and(|position| position < end))
+    }
+
+    /// Whether rule 6 stopped the chosen chain at the tables' end because
+    /// it announced a key this device lacks. Anything else under the end
+    /// makes this device choose.
+    fn is_chain_stopped(&self, channel: &str) -> Result<bool> {
+        let next = self.next_position(channel)?;
+        if next == 1 {
+            return Ok(false);
+        }
+        let end = self.chosen_at(channel, next - 1)?;
+        self.lacks_the_key_of(channel, &end)
     }
 
     /// Brings the tables to the chosen chain: the new ops at its end apply;
@@ -352,7 +638,7 @@ impl Store {
     /// views a rebuild. `settling` is the op being settled, which may not
     /// be in the log yet.
     pub(super) fn follow_chosen_chain(&self, channel: &str, settling: &VerifiedOp) -> Result<Applied> {
-        let chosen = choose_chain(&self.owner_tree(channel)?)?;
+        let chosen = self.choose_the_chain(channel)?;
         let held = self.next_position(channel)? - 1;
         let held_len = usize::try_from(held)?;
         // The tables hold one path from the creation, so they hold a prefix
@@ -416,7 +702,7 @@ impl Store {
             }
             PrivateOp::Remove { member, .. } => {
                 for effect in &effects {
-                    if let super::owner_log::OwnerEffect::Removal { at_seq, .. } = effect {
+                    if let OwnerEffect::Removal { at_seq, .. } = effect {
                         applied.needs_rebuild = self.has_applied_after(channel, member, *at_seq)?;
                     }
                 }
@@ -471,13 +757,44 @@ mod tests {
                 op: self.op(name),
                 parent: parent.map(|parent| self.op(parent)),
                 lamport,
+                announces: None,
+                excludes_me: false,
+                epoch: 1,
+                device_added_epoch: 0,
+                changes_owner: false,
             };
             self.nodes.push(node);
             self
         }
 
+        /// The last node added announces a key, `held` or not, from a
+        /// branch that `excludes_me` or not.
+        fn announcing(mut self, held: bool, excludes_me: bool) -> Self {
+            let node = self.nodes.last_mut().expect("a node to announce with");
+            let generation = if held { 1 } else { 99 };
+            node.announces = Some((generation, [7; 32]));
+            node.excludes_me = excludes_me;
+            self
+        }
+
+        /// The last node added hands the channel over, sealed in `epoch`.
+        fn changing_owner_in(mut self, epoch: u64) -> Self {
+            let node = self.nodes.last_mut().expect("a node to change the owner with");
+            node.changes_owner = true;
+            node.epoch = epoch;
+            self
+        }
+
+        /// The last node added comes from a device linked in `epoch`.
+        fn by_a_device_linked_in(mut self, epoch: u64) -> Self {
+            let node = self.nodes.last_mut().expect("a node to date");
+            node.device_added_epoch = epoch;
+            node.epoch = node.epoch.max(epoch);
+            self
+        }
+
         fn chosen(&self) -> Vec<OpRef> {
-            choose_chain(&self.nodes).unwrap()
+            choose_chain(&self.nodes, |generation, _| generation == 1).unwrap()
         }
 
         fn ops(&self, names: &[&str]) -> Vec<OpRef> {
@@ -540,9 +857,108 @@ mod tests {
                 op: OpRef { device, seq },
                 parent: (seq > 1).then(|| OpRef { device, seq: seq - 1 }),
                 lamport: seq,
+                announces: None,
+                excludes_me: false,
+                epoch: 1,
+                device_added_epoch: 0,
+                changes_owner: false,
             });
         }
 
-        assert_eq!(choose_chain(&nodes).unwrap().len(), 50_000);
+        assert_eq!(choose_chain(&nodes, |_, _| true).unwrap().len(), 50_000);
+    }
+
+    #[test]
+    fn the_chain_stops_after_an_op_announcing_a_key_this_device_lacks() {
+        let tree = Tree::new(&["root", "rotate", "under_new_key"])
+            .with("root", None, 1)
+            .with("rotate", Some("root"), 2)
+            .announcing(false, false)
+            .with("under_new_key", Some("rotate"), 3);
+
+        assert_eq!(tree.chosen(), tree.ops(&["root", "rotate"]));
+    }
+
+    /// A branch holding an op that announced a key this device lacks may be
+    /// longer than it can see, so nothing is chosen at that fork.
+    #[test]
+    fn a_fork_where_a_branch_hides_a_key_chooses_nothing() {
+        let tree = Tree::new(&["root", "seen", "seen_child", "hiding"])
+            .with("root", None, 1)
+            .with("seen", Some("root"), 2)
+            .with("seen_child", Some("seen"), 3)
+            .with("hiding", Some("root"), 4)
+            .announcing(false, false);
+
+        assert_eq!(tree.chosen(), tree.ops(&["root"]));
+    }
+
+    #[test]
+    fn a_key_from_a_branch_that_put_this_device_out_isnt_waited_for() {
+        let tree = Tree::new(&["root", "seen", "seen_child", "removing_me"])
+            .with("root", None, 1)
+            .with("seen", Some("root"), 2)
+            .with("seen_child", Some("seen"), 3)
+            .with("removing_me", Some("root"), 4)
+            .announcing(false, true);
+
+        assert_eq!(tree.chosen(), tree.ops(&["root", "seen", "seen_child"]));
+    }
+
+    #[test]
+    fn a_fork_where_every_key_is_held_chooses_as_usual() {
+        let tree = Tree::new(&["root", "seen", "seen_child", "rotating"])
+            .with("root", None, 1)
+            .with("seen", Some("root"), 2)
+            .with("seen_child", Some("seen"), 3)
+            .with("rotating", Some("root"), 4)
+            .announcing(true, false);
+
+        assert_eq!(tree.chosen(), tree.ops(&["root", "seen", "seen_child"]));
+    }
+
+    /// A device linked after a hand-over can't undo it by starting a longer
+    /// branch beside it, or before it.
+    #[test]
+    fn a_device_linked_after_a_hand_over_cant_branch_at_or_before_it() {
+        let tree = Tree::new(&["root", "hand_over", "rival1", "rival2", "rival3"])
+            .with("root", None, 1)
+            .with("hand_over", Some("root"), 2)
+            .changing_owner_in(3)
+            .with("rival1", Some("root"), 3)
+            .by_a_device_linked_in(5)
+            .with("rival2", Some("rival1"), 4)
+            .with("rival3", Some("rival2"), 5);
+
+        assert_eq!(tree.chosen(), tree.ops(&["root", "hand_over"]));
+    }
+
+    /// The same branch from a device linked before the hand-over is just a
+    /// longer branch, and wins.
+    #[test]
+    fn a_device_linked_before_a_hand_over_may_branch_beside_it() {
+        let tree = Tree::new(&["root", "hand_over", "rival1", "rival2"])
+            .with("root", None, 1)
+            .with("hand_over", Some("root"), 2)
+            .changing_owner_in(6)
+            .with("rival1", Some("root"), 3)
+            .by_a_device_linked_in(5)
+            .with("rival2", Some("rival1"), 4);
+
+        assert_eq!(tree.chosen(), tree.ops(&["root", "rival1", "rival2"]));
+    }
+
+    /// Building after the hand-over, on its own line, is what the later
+    /// device may do.
+    #[test]
+    fn a_device_linked_after_a_hand_over_may_build_after_it() {
+        let tree = Tree::new(&["root", "hand_over", "after"])
+            .with("root", None, 1)
+            .with("hand_over", Some("root"), 2)
+            .changing_owner_in(3)
+            .with("after", Some("hand_over"), 3)
+            .by_a_device_linked_in(5);
+
+        assert_eq!(tree.chosen(), tree.ops(&["root", "hand_over", "after"]));
     }
 }

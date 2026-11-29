@@ -164,6 +164,14 @@ impl Store {
         Ok(self.person_at(key, epoch)? != *key)
     }
 
+    /// Whether `person` had a device linked to them in `epoch`.
+    pub fn has_linked_device_at(&self, person: &PublicKey, epoch: u64) -> Result<bool> {
+        self.exists(
+            "SELECT 1 FROM devices WHERE person = ? AND added_epoch <= ?",
+            params![person.as_bytes(), epoch],
+        )
+    }
+
     pub fn has_devices(&self) -> Result<bool> {
         self.exists("SELECT 1 FROM devices LIMIT 1", [])
     }

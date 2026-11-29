@@ -152,6 +152,9 @@ pub struct Store {
     /// rather than the replay's order.
     pub(crate) settling: std::cell::Cell<Settling>,
     pending_pages: std::cell::RefCell<page_cache::PendingPages>,
+    /// The owner-tree branch state after the op kept last off the chosen
+    /// chain's end, so the next op building on it needn't replay its path.
+    pub(crate) last_branch: std::cell::RefCell<Option<crate::private::owner_tree::LastBranch>>,
 }
 
 impl Store {
@@ -165,6 +168,7 @@ impl Store {
             db,
             settling: std::cell::Cell::new(Settling::Everything),
             pending_pages: std::cell::RefCell::default(),
+            last_branch: std::cell::RefCell::default(),
         })
     }
 

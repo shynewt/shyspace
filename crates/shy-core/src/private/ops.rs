@@ -217,6 +217,75 @@ impl PrivateOp {
         }
     }
 
+    /// The change a numbered add, removal, new key or hand-over makes, for
+    /// the same op naming its parent.
+    pub fn owner_change(&self) -> Option<OwnerChange> {
+        Some(match self.clone() {
+            Self::Add {
+                invitee,
+                from_generation,
+                ..
+            } => OwnerChange::Add {
+                invitee,
+                from_generation,
+            },
+            Self::Remove {
+                member,
+                last_seq,
+                generation,
+                commitment,
+                ..
+            } => OwnerChange::Remove {
+                member,
+                last_seq,
+                generation,
+                commitment,
+            },
+            Self::Rotate {
+                generation,
+                commitment,
+                ..
+            } => OwnerChange::Rotate {
+                generation,
+                commitment,
+            },
+            Self::HandOver { to, .. } => OwnerChange::HandOver { to },
+            _ => return None,
+        })
+    }
+
+    /// Whether it hands the channel over or claims it.
+    pub fn changes_owner(&self) -> bool {
+        matches!(
+            self,
+            Self::HandOver { .. }
+                | Self::Succeed { .. }
+                | Self::Owner {
+                    change: OwnerChange::HandOver { .. },
+                    ..
+                }
+        )
+    }
+
+    /// The key generation and commitment it announces, if any.
+    pub fn announced_key(&self) -> Option<(u64, Commitment)> {
+        match self {
+            Self::Create { commitment, .. } => Some((1, *commitment)),
+            Self::Remove {
+                generation,
+                commitment,
+                ..
+            }
+            | Self::Rotate {
+                generation,
+                commitment,
+                ..
+            } => Some((*generation, *commitment)),
+            Self::Owner { change, .. } => change.at(0).announced_key(),
+            _ => None,
+        }
+    }
+
     /// Whether it changes the channel's owner log: a creation, a claim, or
     /// an owner op, numbered or in the tree.
     pub fn is_owner_op(&self) -> bool {
