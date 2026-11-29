@@ -8,10 +8,11 @@ use anyhow::{Result, bail};
 use tracing::warn;
 
 use super::{
-    crypto::{Granting, SealedPayload, Slot, Wrap, key_hint, open, unwrap_key},
+    crypto::{Granting, SealedPayload, Slot, Wrap, commitment, key_hint, open, unwrap_key},
     ids::{MAX_DM_MEMBERS, PrivateKind, dm_id, private_kind},
     ops::{GrantBody, MAX_WRAPS_PER_GRANT, PrivateBody, PrivateOp},
     owner_log::Verdict,
+    rules::LOST_KEY_MEMBERSHIP,
 };
 use crate::{
     ops::{MAX_STORED_NUMBER, Op, OpBody, RuleViolation, VerifiedOp, rule_violation},
@@ -72,13 +73,17 @@ impl Store {
             // A key rule 6 waited for lets the chain go on, even past ops
             // that were kept already.
             if self.settling.get() != Settling::Nothing {
+                let mut gone_on = BTreeSet::new();
                 for channel in &channels {
                     if private_kind(channel) == Some(PrivateKind::Channel)
                         && self.may_go_on_with_a_key(channel)?
                     {
                         applied.extend(self.follow_chosen_chain(channel, verified)?);
+                        gone_on.insert(channel.clone());
                     }
                 }
+                // What waited on the fork may settle now.
+                applied.extend(self.retry_sealed(&gone_on, context)?);
             }
         }
         Ok(applied)
@@ -273,20 +278,40 @@ impl Store {
             Verdict::InOwnerTree => self.settle_owner_op(verified, &body, key, context)?,
             Verdict::Void(reason) => {
                 warn!("skipping a private op: {reason}");
+                if reason == LOST_KEY_MEMBERSHIP
+                    && verified.author == context.me
+                    && matches!(body.op, PrivateOp::Leave)
+                {
+                    self.owe_leave(&body.channel)?;
+                }
                 self.delete_waiting_sealed(&verified.author, verified.seq)?;
                 Settled::Void
             }
             Verdict::Apply => {
                 self.delete_waiting_sealed(&verified.author, verified.seq)?;
-                self.apply_judged(verified, &body)?
+                self.apply_judged(verified, &body, key)?
             }
         }))
     }
 
-    fn apply_judged(&self, verified: &VerifiedOp, body: &PrivateBody) -> Result<Settled> {
+    fn apply_judged(&self, verified: &VerifiedOp, body: &PrivateBody, key: &StoredKey) -> Result<Settled> {
         match self.with_savepoint(|store| store.apply_private(verified, body)) {
             Ok(applied) => {
-                self.record_private_applied(&body.channel, &verified.author, verified.seq, body.generation)?;
+                let sealed_with = commitment(&key.key);
+                let lost_position = match private_kind(&body.channel) {
+                    Some(PrivateKind::Channel) => {
+                        self.lost_key_position(&body.channel, &sealed_with, key.generation)?
+                    }
+                    _ => None,
+                };
+                self.record_private_applied(
+                    &body.channel,
+                    &verified.author,
+                    verified.seq,
+                    body.generation,
+                    &sealed_with,
+                    lost_position,
+                )?;
                 Ok(Settled::Applied(applied))
             }
             Err(error) if error.downcast_ref::<RuleViolation>().is_some() => {

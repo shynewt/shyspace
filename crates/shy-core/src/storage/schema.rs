@@ -27,7 +27,15 @@ const MIGRATIONS: &[&str] = &[
     PRIVATE_OWNER_OPS,
     PRIVATE_OWNER_OPS_EXCLUDING,
     PRIVATE_OWNER_OPS_ANNOUNCING,
+    PRIVATE_APPLIED_KEYS,
 ];
+
+/// Which key each private op that counted was sealed with, and for a key
+/// from a branch that lost, the position of the op that announced it.
+const PRIVATE_APPLIED_KEYS: &str = r#"
+ALTER TABLE private_applied ADD COLUMN key_commitment BLOB;
+ALTER TABLE private_applied ADD COLUMN lost_position INTEGER;
+"#;
 
 /// How many migrations a store made now has had.
 #[cfg(test)]
@@ -260,7 +268,7 @@ INSERT INTO sidebar_sections (id, name, position) VALUES ('channels', 'Channels'
 /// 2 add the workspace icon and look; rules 3 let any device of a person
 /// edit their content, with equal clocks settled by device key; rules 4 add
 /// device changes.
-pub(crate) const VIEW_RULES: u8 = 6;
+pub(crate) const VIEW_RULES: u8 = 7;
 pub(crate) const VIEW_RULES_META: &str = "view_rules";
 /// The newest op format any version that opened the store reads, as a
 /// little-endian `u32`: a store whose log may hold ops in a format we can't

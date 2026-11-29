@@ -229,6 +229,44 @@ impl Store {
         Ok(usize::try_from(count)?)
     }
 
+    /// The kept owner ops of `channel` that announced `commitment`.
+    pub(crate) fn kept_ops_announcing(
+        &self,
+        channel: &str,
+        commitment: &[u8; 32],
+    ) -> Result<Vec<(OpRef, PrivateBody)>> {
+        self.kept_ops(
+            "SELECT author, seq, body FROM private_owner_ops WHERE channel = ? AND announces = ?",
+            params![channel, commitment.as_slice()],
+        )
+    }
+
+    /// The kept owner ops of `channel` off its chosen chain.
+    pub(crate) fn kept_ops_off_the_chain(&self, channel: &str) -> Result<Vec<(OpRef, PrivateBody)>> {
+        self.kept_ops(
+            "SELECT o.author, o.seq, o.body FROM private_owner_ops o
+             WHERE o.channel = ?1 AND NOT EXISTS (
+                 SELECT 1 FROM private_positions p
+                 WHERE p.channel = ?1 AND p.origin_author = o.author AND p.origin_seq = o.seq)",
+            params![channel],
+        )
+    }
+
+    fn kept_ops(&self, query: &str, parameters: impl rusqlite::Params) -> Result<Vec<(OpRef, PrivateBody)>> {
+        let mut statement = self.db.prepare(query)?;
+        let rows: Vec<(Vec<u8>, u64, Vec<u8>)> = statement
+            .query_map(parameters, |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        rows.into_iter()
+            .map(|(author, seq, body)| {
+                Ok((
+                    op_ref(Some(author), Some(seq))?.context("a kept owner op without its own op")?,
+                    postcard::from_bytes(&body).context("a kept owner op that doesn't decode")?,
+                ))
+            })
+            .collect()
+    }
+
     /// Whether a kept owner op of `channel` announced `commitment`.
     pub(crate) fn is_announced_by_a_kept_op(&self, channel: &str, commitment: &[u8; 32]) -> Result<bool> {
         self.exists(

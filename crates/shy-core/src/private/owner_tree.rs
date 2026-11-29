@@ -28,7 +28,7 @@ use super::{
 };
 use crate::{
     ops::{Op, VerifiedOp},
-    storage::{Applied, ApplyContext, Origin, Store, StoredKey, TryKept},
+    storage::{Applied, ApplyContext, Ending, Origin, Store, StoredKey, TryKept},
     views::Change,
 };
 
@@ -220,6 +220,24 @@ fn post_order<'a>(
         }
     }
     Ok(order)
+}
+
+/// The longest path down from node `index`, counting each node's weight.
+fn longest_path_down(
+    nodes: &[TreeNode],
+    index: usize,
+    children: &HashMap<OpRef, Vec<usize>>,
+    weight: &impl Fn(&TreeNode) -> u64,
+) -> u64 {
+    let mut longest = 0;
+    let mut stack = vec![(index, weight(&nodes[index]))];
+    while let Some((at, so_far)) = stack.pop() {
+        longest = longest.max(so_far);
+        for child in children.get(&nodes[at].op).into_iter().flatten() {
+            stack.push((*child, so_far + weight(&nodes[*child])));
+        }
+    }
+    longest
 }
 
 /// `op` as the numbered owner op it is at `position`.
@@ -699,6 +717,137 @@ impl Store {
             .is_some_and(|position| position < end))
     }
 
+    /// Whether `person` may have been removed from `channel` on a branch
+    /// this device can't read past: a kept op off the chosen chain removes
+    /// one of their devices, announcing a key they don't hold, and the chosen
+    /// chain isn't strictly longer than that branch from where they part,
+    /// counting only ops by others (theirs could make it look longer).
+    pub(crate) fn may_have_been_removed(&self, channel: &str, person: &PublicKey) -> Result<bool> {
+        let devices = self.devices_of(person)?;
+        let mut unreadable_removals = Vec::new();
+        for (op, body) in self.kept_ops_off_the_chain(channel)? {
+            let PrivateOp::Remove {
+                member,
+                generation,
+                commitment,
+                ..
+            } = numbered(&body.op, 0)
+            else {
+                continue;
+            };
+            if devices.contains(&member) && !self.holds_key(channel, generation, &commitment)? {
+                unreadable_removals.push(op);
+            }
+        }
+        if unreadable_removals.is_empty() {
+            return Ok(false);
+        }
+        let nodes = self.owner_tree(channel)?;
+        let mut children: HashMap<OpRef, Vec<usize>> = HashMap::new();
+        let mut index_of: HashMap<OpRef, usize> = HashMap::new();
+        for (index, node) in nodes.iter().enumerate() {
+            index_of.insert(node.op, index);
+            if let Some(parent) = node.parent {
+                children.entry(parent).or_default().push(index);
+            }
+        }
+        let is_by_others = |op: &OpRef| u64::from(!devices.contains(&op.device));
+        let mut chain = Vec::new();
+        for position in 1..self.next_position(channel)? {
+            chain.push(self.chosen_at(channel, position)?);
+        }
+        for removal in unreadable_removals {
+            let Some(&index) = index_of.get(&removal) else {
+                continue;
+            };
+            let mut fork = nodes[index].parent;
+            while let Some(op) = fork {
+                if let Some(at) = chain.iter().position(|chained| *chained == op) {
+                    let chain_after: u64 = chain[at + 1..].iter().map(is_by_others).sum();
+                    let branch = longest_path_down(&nodes, index, &children, &|node| is_by_others(&node.op));
+                    if chain_after <= branch {
+                        return Ok(true);
+                    }
+                    break;
+                }
+                fork = index_of.get(&op).and_then(|parent| nodes[*parent].parent);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether `channel`'s chosen chain owes a rotation for a dropped add: a
+    /// kept op on a branch that lost added someone who isn't a member at the
+    /// chain's end, and so may hold its key, and the chain hasn't announced a
+    /// new key since that branch left it.
+    pub(crate) fn owes_a_rotation_for_a_dropped_add(&self, channel: &str) -> Result<bool> {
+        let members = self.private_members(channel, Ending::Left)?;
+        let end = self.next_position(channel)? - 1;
+        let last_rotated_at = self
+            .generation_position(channel, self.latest_generation(channel)?)?
+            .context("the newest key of a channel's chain has no position")?;
+        for (op, body) in self.kept_ops_off_the_chain(channel)? {
+            let PrivateOp::Add { invitee, .. } = numbered(&body.op, 0) else {
+                continue;
+            };
+            if members.contains(&invitee.member) {
+                continue;
+            }
+            let is_dropped_since_the_last_key = self
+                .where_it_leaves_the_chain(channel, &op)?
+                .is_some_and(|(fork, _)| fork >= last_rotated_at && fork < end);
+            if is_dropped_since_the_last_key {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// For kept op `op` off the chosen chain, the chain position its branch
+    /// leaves the chain at, and how many ops down the branch it sits.
+    fn where_it_leaves_the_chain(&self, channel: &str, op: &OpRef) -> Result<Option<(u64, u64)>> {
+        let mut steps = 1;
+        let mut parent = self.owner_try(channel, op)?.and_then(|kept| kept.parent);
+        while let Some(at) = parent {
+            if let Some(position) = self.position_of(channel, &at)? {
+                return Ok(Some((position, steps)));
+            }
+            steps += 1;
+            parent = self.owner_try(channel, &at)?.and_then(|kept| kept.parent);
+        }
+        Ok(None)
+    }
+
+    /// For a key from a branch that lost (one announced as `generation` by
+    /// a kept owner op whose branch leaves the chosen chain at a point the
+    /// chain goes past), the depth of that op on its branch; `None` for any
+    /// other key. A branch under a fork the chain hasn't passed (it waits
+    /// for a key there, or ends there) hasn't lost yet.
+    pub(super) fn lost_key_position(
+        &self,
+        channel: &str,
+        sealed_with: &Commitment,
+        generation: u64,
+    ) -> Result<Option<u64>> {
+        let end = self.next_position(channel)? - 1;
+        for (op, body) in self.kept_ops_announcing(channel, sealed_with)? {
+            let announces_it = body
+                .op
+                .announced_key()
+                .is_some_and(|(announced, _)| announced == generation);
+            if !announces_it || self.position_of(channel, &op)?.is_some() {
+                continue;
+            }
+            let Some((fork, steps)) = self.where_it_leaves_the_chain(channel, &op)? else {
+                continue;
+            };
+            if fork < end {
+                return Ok(Some(fork + steps));
+            }
+        }
+        Ok(None)
+    }
+
     /// Whether a key arriving could let the chosen chain go on: the tables'
     /// end announced a key this device lacked, or ops kept under it weren't
     /// chosen (a fork that hid a key).
@@ -714,7 +863,7 @@ impl Store {
     /// Whether rule 6 stopped the chosen chain at the tables' end because
     /// it announced a key this device lacks. Anything else under the end
     /// makes this device choose.
-    fn is_chain_stopped(&self, channel: &str) -> Result<bool> {
+    pub(super) fn is_chain_stopped(&self, channel: &str) -> Result<bool> {
         let next = self.next_position(channel)?;
         if next == 1 {
             return Ok(false);
@@ -806,7 +955,17 @@ impl Store {
                 bail!("not a numbered owner op")
             }
         }
-        self.record_private_applied(channel, &op.device, op.seq, stored.body.generation)?;
+        let sealed_with = self
+            .commitment_of(channel, stored.body.generation)?
+            .context("a chosen owner op sealed with a key the chain didn't announce")?;
+        self.record_private_applied(
+            channel,
+            &op.device,
+            op.seq,
+            stored.body.generation,
+            &sealed_with,
+            None,
+        )?;
         Ok(applied)
     }
 }

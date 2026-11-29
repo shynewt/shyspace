@@ -242,10 +242,16 @@ impl Workspace {
         let workspace_members = self.current_members()?;
         let channel_ids = self.state().store.private_channel_ids()?;
         for channel in channel_ids {
-            if private_kind(&channel) != Some(PrivateKind::Channel) {
+            if private_kind(&channel) != Some(PrivateKind::Channel)
+                || self
+                    .state()
+                    .store
+                    .may_have_been_removed(&channel, &self.my_person())?
+            {
                 continue;
             }
             self.confirm_joined(&channel)?;
+            self.leave_again_if_owed(&channel)?;
             self.claim_if_successor(&channel)?;
             if self.ensure_owner(&channel).is_err() || self.pass_on_if_left(&channel, &workspace_members)? {
                 continue;
@@ -264,8 +270,27 @@ impl Workspace {
             for member in to_remove {
                 self.rotate(&channel, Some(member))?;
             }
+            if self.state().store.owes_a_rotation_for_a_dropped_add(&channel)? {
+                self.rotate(&channel, None)?;
+            }
         }
         Ok(())
+    }
+
+    /// Writes a leave again under a chain key if one we wrote turned out
+    /// sealed with a lost key and we're still in `channel`.
+    fn leave_again_if_owed(&self, channel: &str) -> Result<()> {
+        let still_in = {
+            let store = &self.state().store;
+            if !store.owed_leaves()?.iter().any(|owed| owed == channel) {
+                return Ok(());
+            }
+            store.private_members(channel, Ending::Left)?.contains(&self.me())
+        };
+        if still_in {
+            self.write_private(channel, PrivateOp::Leave)?;
+        }
+        self.state().store.forget_owed_leave(channel)
     }
 
     /// Writes that we joined `channel` once we hold the key for our time in
@@ -440,7 +465,14 @@ impl Workspace {
     fn writing_key(&self, channel: &str) -> Result<StoredKey> {
         match private_kind(channel) {
             Some(PrivateKind::Dm) => self.own_dm_key(channel),
-            _ => sending_key(&self.state().store, channel),
+            _ => {
+                let store = &self.state().store;
+                ensure!(
+                    !store.may_have_been_removed(channel, &self.my_person())?,
+                    "You may have been removed from this channel."
+                );
+                sending_key(store, channel)
+            }
         }
     }
 
