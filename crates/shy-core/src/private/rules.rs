@@ -63,12 +63,12 @@ impl Store {
         if let PrivateOp::Create { .. } = &body.op {
             return judge_creation(&facts, channel, writing, &body.op, &commitment(&key.key));
         }
-        match self.commitment_of(channel, key.generation)? {
-            None => return Ok(Verdict::Wait),
-            Some(announced) if announced != commitment(&key.key) => {
-                return Ok(Verdict::Void("a key the channel's owner didn't announce"));
-            }
-            Some(_) => {}
+        // The key is told by its commitment, not its generation number.
+        if self.announced_generation(channel, &commitment(&key.key))? != Some(key.generation) {
+            return Ok(match self.commitment_of(channel, key.generation)? {
+                None => Verdict::Wait,
+                Some(_) => Verdict::Void("a key the channel's owner didn't announce"),
+            });
         }
         match &body.op {
             PrivateOp::Create { .. }

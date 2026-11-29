@@ -641,19 +641,26 @@ async fn two_owner_ops_for_one_position_end_the_same_everywhere() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn keys_that_contradict_the_owners_announcement_are_not_kept() {
+async fn keys_no_owner_announced_are_never_trusted() {
     let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
     let channel = bob
         .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
         .unwrap();
     sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let announced = newest_key(&dave, &channel);
 
+    // Carol grants many keys as generation 1, contradicting the owner's.
     let mut forger = Forger::new(&carol);
-    for _ in 0..3 {
+    for _ in 0..40 {
         dave.receive(forger.seal(forged_grant(&carol, &dave, &channel, 1, new_channel_key())))
             .unwrap();
     }
-    assert_eq!(dave.state().store.channel_keys(Some(&channel)).unwrap().len(), 1);
+
+    let store = &dave.state().store;
+    assert_eq!(store.channel_keys(Some(&channel)).unwrap().len(), 1 + 40);
+    let vouched = store.vouched_keys(&channel).unwrap();
+    assert_eq!(vouched.len(), 1);
+    assert_eq!(vouched[0].key, announced.key, "only the announced key is trusted");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1708,4 +1715,183 @@ async fn the_owner_log_machine_reaches_the_tables_facts() {
     members.sort_by_key(|member| *member.as_bytes());
     in_tables.sort_by_key(|member| *member.as_bytes());
     assert_eq!(members, in_tables);
+}
+
+/// A key that only shares a generation number with the announced one is
+/// never taken for it: a device holding it, and not the announced key,
+/// knows it lacks the newest key.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_sharing_a_generation_with_the_announced_one_is_not_taken_for_it() {
+    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob
+        .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
+        .unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let current = newest_key(&dave, &channel);
+    dave.receive(Forger::new(&carol).seal(forged_grant(&carol, &dave, &channel, 2, new_channel_key())))
+        .unwrap();
+
+    // Bob starts generation 2 with another key, which Dave isn't given.
+    let real = new_channel_key();
+    dave.receive(Forger::new(&bob).seal_private(
+        &current,
+        PrivateOp::Rotate {
+            generation: 2,
+            commitment: commitment(&real),
+            position: 2,
+        },
+    ))
+    .unwrap();
+
+    let store = &dave.state().store;
+    assert_eq!(store.latest_generation(&channel).unwrap(), 2);
+    assert!(!store.holds_newest_key(&channel).unwrap());
+    assert!(!store.holds_keys_announced_before(&channel, 3).unwrap());
+    assert!(store.holds_key(&channel, 1, &commitment(&current.key)).unwrap());
+}
+
+/// A rebuild gets back every key of a channel with many: grants come back
+/// before any owner op has announced their keys.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rebuild_gets_back_every_key_of_a_channel_with_many() {
+    let (_root, _bucket, admin, bob, carol, _dave) = four_members().await;
+    let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    for _ in 0..34 {
+        bob.rotate_private_channel_key(&channel).unwrap();
+    }
+    bob.send_message(&channel, "under the newest key", None).unwrap();
+    sync_all(&[&admin, &bob, &carol]).await;
+    assert_eq!(texts(&carol, &channel), ["under the newest key"]);
+
+    {
+        let state = carol.state();
+        state
+            .store
+            .atomically(|store| store.rebuild_views(carol.apply_context()))
+            .unwrap();
+    }
+
+    assert!(carol.state().store.holds_newest_key(&channel).unwrap());
+    assert_eq!(texts(&carol, &channel), ["under the newest key"]);
+}
+
+/// A key is gone after a rebuild once the grant that brought it is out of
+/// the log, like the ops of a removed member past their cut.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_from_a_grant_taken_out_of_the_log_goes() {
+    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob
+        .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
+        .unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let cut = carol.state().store.last_seq(&dave.me()).unwrap();
+    carol
+        .receive(Forger::new(&dave).seal(forged_grant(&dave, &carol, &channel, 2, new_channel_key())))
+        .unwrap();
+    assert_eq!(carol.state().store.channel_keys(Some(&channel)).unwrap().len(), 2);
+
+    carol
+        .state()
+        .store
+        .freeze_author(&dave.me(), cut, carol.apply_context())
+        .unwrap();
+
+    let kept = carol.state().store.channel_keys(Some(&channel)).unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].key, newest_key(&bob, &channel).key);
+}
+
+/// A newcomer gets every older key in the grant that adds them, before
+/// they can read the owner ops that announced those keys.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newcomer_reads_the_history_of_a_channel_with_many_keys() {
+    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    bob.send_message(&channel, "under the first key", None).unwrap();
+    for _ in 0..34 {
+        bob.rotate_private_channel_key(&channel).unwrap();
+    }
+    bob.send_message(&channel, "under the newest key", None).unwrap();
+    bob.add_to_private_channel(&channel, &dave.my_id()).unwrap();
+
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+
+    assert!(dave.state().store.holds_newest_key(&channel).unwrap());
+    assert_eq!(
+        texts(&dave, &channel),
+        ["under the first key", "under the newest key"]
+    );
+}
+
+/// The announced key's bytes held under another generation number open
+/// nothing (the number is part of the label), so they aren't taken for the
+/// announced key either.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_announced_keys_bytes_under_another_generation_are_not_taken_for_it() {
+    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob
+        .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
+        .unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let current = newest_key(&dave, &channel);
+
+    // Bob starts generation 2, which Dave isn't given; Carol hands Dave its
+    // bytes as generation 9.
+    let real = new_channel_key();
+    dave.receive(Forger::new(&bob).seal_private(
+        &current,
+        PrivateOp::Rotate {
+            generation: 2,
+            commitment: commitment(&real),
+            position: 2,
+        },
+    ))
+    .unwrap();
+    dave.receive(Forger::new(&carol).seal(forged_grant(&carol, &dave, &channel, 9, real)))
+        .unwrap();
+
+    let store = &dave.state().store;
+    assert_eq!(store.latest_generation(&channel).unwrap(), 2);
+    assert!(!store.holds_key(&channel, 2, &commitment(&real)).unwrap());
+    assert!(!store.holds_newest_key(&channel).unwrap());
+    assert!(!store.holds_keys_announced_before(&channel, 3).unwrap());
+}
+
+/// Content counts only under a key held as the generation it was announced
+/// as: neither a junk key granted as an announced number nor the real
+/// bytes under another number make anything count, and the member's own
+/// sends still use the real key.
+#[tokio::test(flavor = "multi_thread")]
+async fn content_counts_only_under_a_key_held_as_its_announced_generation() {
+    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob
+        .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
+        .unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let real = newest_key(&dave, &channel);
+    let junk = StoredKey {
+        channel: channel.clone(),
+        generation: 1,
+        key: new_channel_key(),
+    };
+    let renumbered = StoredKey {
+        channel: channel.clone(),
+        generation: 9,
+        key: real.key,
+    };
+
+    let mut forger = Forger::new(&carol);
+    for (key, text) in [(&junk, "UNDER-JUNK"), (&renumbered, "UNDER-NINE")] {
+        dave.receive(forger.seal(forged_grant(&carol, &dave, &channel, key.generation, key.key)))
+            .unwrap();
+        dave.receive(forger.seal_private(key, PrivateOp::Content(message(&carol, &channel, text))))
+            .unwrap();
+    }
+    assert!(texts(&dave, &channel).is_empty());
+
+    dave.send_message(&channel, "sealed with the real key", None)
+        .unwrap();
+    sync_all(&[&carol, &dave]).await;
+    assert_eq!(texts(&dave, &channel), ["sealed with the real key"]);
+    assert_eq!(texts(&carol, &channel), ["sealed with the real key"]);
 }

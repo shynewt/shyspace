@@ -207,23 +207,40 @@ impl Store {
         Ok(inserted > 0)
     }
 
-    /// Drops keys held for `generation` that aren't the one its owner
-    /// announced; nothing could ever use them.
-    pub(crate) fn drop_unannounced_keys(
-        &self,
-        channel: &str,
-        generation: u64,
-        announced: &Commitment,
-    ) -> Result<()> {
+    /// The generation whose key `commitment` names, if the channel's
+    /// owners announced it. Keys are told apart by their commitment: two
+    /// keys can share a generation number.
+    pub fn announced_generation(&self, channel: &str, commitment: &Commitment) -> Result<Option<u64>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT generation FROM private_generations WHERE channel = ? AND commitment = ?",
+                params![channel, commitment.as_slice()],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Whether we hold the key announced as `generation` with commitment
+    /// `announced`. The generation is part of the label a key opens with,
+    /// so the same bytes held under another number don't count.
+    pub fn holds_key(&self, channel: &str, generation: u64, announced: &Commitment) -> Result<bool> {
+        Ok(self
+            .channel_keys(Some(channel))?
+            .iter()
+            .any(|key| key.generation == generation && commitment(&key.key) == *announced))
+    }
+
+    /// Keys of `channel` its owners vouched for (announced under the
+    /// generation they were granted as), oldest first.
+    pub fn vouched_keys(&self, channel: &str) -> Result<Vec<StoredKey>> {
+        let mut vouched = Vec::new();
         for key in self.channel_keys(Some(channel))? {
-            if key.generation == generation && commitment(&key.key) != *announced {
-                self.db.execute(
-                    "DELETE FROM private_keys WHERE channel = ? AND generation = ? AND key = ?",
-                    params![channel, generation, key.key.as_slice()],
-                )?;
+            if self.announced_generation(channel, &commitment(&key.key))? == Some(key.generation) {
+                vouched.push(key);
             }
         }
-        Ok(())
+        Ok(vouched)
     }
 
     /// The position of the owner op that announced key `generation`.
@@ -240,17 +257,31 @@ impl Store {
             .optional()?)
     }
 
-    /// Whether we hold the key of every generation announced before
-    /// `position`. Owner ops only count under announced keys, so then we can
-    /// open anything that could take `position`.
+    /// Whether we hold every key announced before `position`, each by its
+    /// commitment and the generation it was announced as. Owner ops only
+    /// count under announced keys, so then we can open anything that could
+    /// take `position`.
     pub fn holds_keys_announced_before(&self, channel: &str, position: u64) -> Result<bool> {
-        Ok(!self.exists(
-            "SELECT 1 FROM private_generations g JOIN private_positions p
+        let mut statement = self.db.prepare(
+            "SELECT g.generation, g.commitment FROM private_generations g JOIN private_positions p
                  ON p.channel = g.channel AND p.origin_author = g.origin_author AND p.origin_seq = g.origin_seq
-             WHERE g.channel = ?1 AND p.position < ?2
-               AND NOT EXISTS (SELECT 1 FROM private_keys k WHERE k.channel = g.channel AND k.generation = g.generation)",
-            params![channel, position],
-        )?)
+             WHERE g.channel = ?1 AND p.position < ?2",
+        )?;
+        let announced: Vec<(u64, Vec<u8>)> = statement
+            .query_map(params![channel, position], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let held: Vec<(u64, Commitment)> = self
+            .channel_keys(Some(channel))?
+            .iter()
+            .map(|key| (key.generation, commitment(&key.key)))
+            .collect();
+        for (generation, bytes) in announced {
+            let announced: Commitment = bytes.try_into().ok().context("malformed stored commitment")?;
+            if !held.contains(&(generation, announced)) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// The op that took `position` in the channel's owner log.
@@ -319,10 +350,7 @@ impl Store {
         let Some(announced) = self.commitment_of(channel, newest)? else {
             return Ok(false);
         };
-        Ok(self
-            .channel_keys(Some(channel))?
-            .iter()
-            .any(|key| key.generation == newest && commitment(&key.key) == announced))
+        self.holds_key(channel, newest, &announced)
     }
 
     pub(crate) fn put_dm_members(&self, channel: &str, members: &[PublicKey]) -> Result<()> {
@@ -352,8 +380,7 @@ impl Store {
     }
 
     /// Records what an owner op changed in `channel`'s chosen chain, as rows
-    /// made by `origin`. A new key generation drops keys held for that
-    /// number that aren't the one announced.
+    /// made by `origin`.
     pub(crate) fn apply_owner_effects(
         &self,
         channel: &str,
@@ -371,7 +398,6 @@ impl Store {
                     commitment,
                 } => {
                     self.record_generation(channel, *generation, commitment, origin)?;
-                    self.drop_unannounced_keys(channel, *generation, commitment)?;
                 }
                 OwnerEffect::Add { member, membership } => {
                     self.record_add(channel, member, *membership, origin)?
@@ -422,6 +448,13 @@ impl OwnerFacts for ChannelFacts<'_> {
 
     fn generation_position(&self, generation: u64) -> Result<Option<u64>> {
         self.store.generation_position(self.channel, generation)
+    }
+
+    fn is_announced(&self, commitment: &Commitment) -> Result<bool> {
+        Ok(self
+            .store
+            .announced_generation(self.channel, commitment)?
+            .is_some())
     }
 
     fn position_origin(&self, position: u64) -> Result<Option<(PublicKey, u64)>> {

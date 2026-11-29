@@ -92,7 +92,7 @@ impl Workspace {
         let (keys, after_seq, latest, position) = {
             let store = &self.state().store;
             (
-                vouched_keys(store, channel)?,
+                store.vouched_keys(channel)?,
                 store.last_seq(&member)?,
                 store.latest_generation(channel)?,
                 store.next_position(channel)?,
@@ -506,19 +506,9 @@ impl Workspace {
     }
 }
 
-/// Keys of private channel `channel` its owners vouched for, oldest first.
-fn vouched_keys(store: &Store, channel: &str) -> Result<Vec<StoredKey>> {
-    let mut vouched = Vec::new();
-    for key in store.channel_keys(Some(channel))? {
-        if store.commitment_of(channel, key.generation)? == Some(commitment(&key.key)) {
-            vouched.push(key);
-        }
-    }
-    Ok(vouched)
-}
-
 fn sending_key(store: &Store, channel: &str) -> Result<StoredKey> {
-    vouched_keys(store, channel)?
+    store
+        .vouched_keys(channel)?
         .pop()
         .context("you aren't a member of this channel")
 }

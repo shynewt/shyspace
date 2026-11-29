@@ -35,6 +35,8 @@ pub(crate) trait OwnerFacts {
     fn latest_generation(&self) -> Result<u64>;
     /// The position of the owner op that announced `generation`.
     fn generation_position(&self, generation: u64) -> Result<Option<u64>>;
+    /// Whether some generation was announced with `commitment`.
+    fn is_announced(&self, commitment: &Commitment) -> Result<bool>;
     /// The op that took `position`.
     fn position_origin(&self, position: u64) -> Result<Option<(PublicKey, u64)>>;
     /// The member's most recent add, unless an owner removed them since.
@@ -140,21 +142,32 @@ pub(crate) fn judge_owner_change(
             }
         }
         PrivateOp::Remove {
-            member, generation, ..
+            member,
+            generation,
+            commitment,
+            ..
         } => {
             if *generation != facts.latest_generation()? + 1 {
                 Verdict::Void("not the next key generation")
+            } else if facts.is_announced(commitment)? {
+                Verdict::Void("a key announced before")
             } else if facts.owner_membership(member)?.is_none() {
                 Verdict::Void("they aren't in the channel")
             } else {
                 Verdict::Apply
             }
         }
-        PrivateOp::Rotate { generation, .. } => {
-            if *generation == facts.latest_generation()? + 1 {
-                Verdict::Apply
-            } else {
+        PrivateOp::Rotate {
+            generation,
+            commitment,
+            ..
+        } => {
+            if *generation != facts.latest_generation()? + 1 {
                 Verdict::Void("not the next key generation")
+            } else if facts.is_announced(commitment)? {
+                Verdict::Void("a key announced before")
+            } else {
+                Verdict::Apply
             }
         }
         PrivateOp::HandOver { to, .. } => {
@@ -423,6 +436,13 @@ impl OwnerFacts for OwnerLog {
             .iter()
             .find(|(announced, ..)| *announced == generation)
             .map(|(.., position)| *position))
+    }
+
+    fn is_announced(&self, commitment: &Commitment) -> Result<bool> {
+        Ok(self
+            .generations
+            .iter()
+            .any(|(_, announced, _)| announced == commitment))
     }
 
     fn position_origin(&self, position: u64) -> Result<Option<(PublicKey, u64)>> {
@@ -791,5 +811,40 @@ mod tests {
             Verdict::Void("a delete outside the channel")
         ));
         assert!(matches!(chain.judge(ada, &delete_channel), Verdict::Apply));
+    }
+
+    /// A key's commitment is announced once: one announced again, under
+    /// another number, would make which number it goes by depend on the
+    /// lookup.
+    #[test]
+    fn a_key_can_t_be_announced_twice() {
+        let [ada, bob] = keys();
+        let mut chain = Chain::created(ada, &[bob]);
+        let second = commitment(&new_channel_key());
+        let rotate = |generation, commitment, position| PrivateOp::Rotate {
+            generation,
+            commitment,
+            position,
+        };
+        assert!(matches!(
+            chain.write(rotate(2, second, chain.next())),
+            Verdict::Apply
+        ));
+
+        let again = rotate(3, second, chain.next());
+        let first_again = PrivateOp::Remove {
+            member: bob,
+            last_seq: 0,
+            generation: 3,
+            commitment: chain.log.generations[0].1,
+            position: chain.next(),
+        };
+
+        for repeat in [again, first_again] {
+            assert!(matches!(
+                chain.judge(ada, &repeat),
+                Verdict::Void("a key announced before")
+            ));
+        }
     }
 }

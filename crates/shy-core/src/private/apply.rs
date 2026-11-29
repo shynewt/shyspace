@@ -8,7 +8,7 @@ use anyhow::{Result, bail};
 use tracing::warn;
 
 use super::{
-    crypto::{Granting, SealedPayload, Slot, Wrap, commitment, key_hint, open, unwrap_key},
+    crypto::{Granting, SealedPayload, Slot, Wrap, key_hint, open, unwrap_key},
     ids::{MAX_DM_MEMBERS, PrivateKind, dm_id, private_kind},
     ops::{GrantBody, MAX_WRAPS_PER_GRANT, PrivateBody, PrivateOp},
     owner_log::{OwnerEffect, Verdict, owner_effects},
@@ -92,13 +92,10 @@ impl Store {
             ));
         }
         match private_kind(&grant.channel) {
-            Some(PrivateKind::Channel) if grant.dm_members.is_empty() && grant.generation >= 1 => {
-                let announced = self.commitment_of(&grant.channel, grant.generation)?;
-                if announced.is_some_and(|announced| announced != commitment(&grant.key)) {
-                    warn!("ignoring a key its channel's owner didn't announce");
-                    return Ok(None);
-                }
-            }
+            // Kept even if no owner announced it (yet): a newcomer gets
+            // older keys before the ops that announced them. Keys are told
+            // apart by commitment, and an unannounced one is never trusted.
+            Some(PrivateKind::Channel) if grant.dm_members.is_empty() && grant.generation >= 1 => {}
             Some(PrivateKind::Dm) if is_valid_dm_grant(&grant, verified, context) => {
                 self.record_private_channel(&grant.channel, PrivateKind::Dm, origin)?;
                 self.put_dm_members(&grant.channel, &grant.dm_members)?;

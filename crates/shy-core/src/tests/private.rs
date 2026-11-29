@@ -62,6 +62,34 @@ async fn a_restored_admin_keeps_its_sealing_key() {
     assert_eq!(newest_sealing_key(&restored), sealing_key);
 }
 
+/// A restored admin gets back every key of a channel with many, and what
+/// was written under the newest.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_admin_gets_back_every_key_of_a_channel_with_many() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let channel = bob.create_private_channel("plans", &[admin.my_id()]).unwrap();
+    for _ in 0..34 {
+        bob.rotate_private_channel_key(&channel).unwrap();
+    }
+    bob.send_message(&channel, "under the newest key", None).unwrap();
+    sync_all(&[&admin, &bob]).await;
+    let kit = admin.recovery_kit().await.unwrap();
+    drop(admin);
+
+    let restored = Workspace::restore_with(
+        &data_dir(&root.path().join("ada-new-laptop")),
+        &kit,
+        connector(&bucket),
+        Networking::Offline,
+    )
+    .await
+    .unwrap();
+    sync_all(&[&restored, &bob]).await;
+
+    assert!(restored.state().store.holds_newest_key(&channel).unwrap());
+    assert_eq!(texts(&restored, &channel), ["under the newest key"]);
+}
+
 fn texts(member: &Workspace, channel: &str) -> Vec<String> {
     member
         .messages(channel, None, 50)
