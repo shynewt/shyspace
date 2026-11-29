@@ -38,6 +38,8 @@ pub(crate) struct OpenLink {
     /// Taken by the check: once the nonce is revealed, the code is spent.
     secrets: Option<LinkSecrets>,
     opened: Option<OpenedCheck>,
+    /// A device that asked and can't be linked, until its stop is up.
+    refused_device: Option<iroh::PublicKey>,
 }
 
 /// The request a code opened, with what the person picks from.
@@ -74,6 +76,8 @@ struct CheckToPut {
 enum CheckStep {
     Waiting(Vec<Token>),
     Opened(LinkCheckShown, Option<Box<CheckToPut>>),
+    /// The device that asked was refused; its stop may still be owed.
+    Refused(Box<LinkCode>, iroh::PublicKey),
 }
 
 /// What opening a request decided, under the lock; the uploads follow it.
@@ -137,6 +141,7 @@ impl Workspace {
     /// one. Refuses, with the reason, when linking can't work right now.
     pub async fn create_link_code(&self) -> Result<String> {
         self.ensure_may_link()?;
+        self.stop_refused_link().await;
         let secrets = LinkSecrets::new()?;
         let links = self
             .bucket()
@@ -167,14 +172,14 @@ impl Workspace {
     fn open_link(&self, code: LinkCode, secrets: LinkSecrets) -> Result<()> {
         let now = now_ms()?;
         let mut links = self.open_link_slot();
-        links.previous = links
-            .current
-            .take()
-            .filter(|previous| previous.opened.is_none() && !previous.code.is_expired(now));
+        links.previous = links.current.take().filter(|previous| {
+            previous.opened.is_none() && previous.refused_device.is_none() && !previous.code.is_expired(now)
+        });
         links.current = Some(OpenLink {
             code,
             secrets: Some(secrets),
             opened: None,
+            refused_device: None,
         });
         Ok(())
     }
@@ -188,6 +193,23 @@ impl Workspace {
         } = &mut *links;
         for open in [current, previous].into_iter().flatten() {
             open.code.expires_ms -= age_ms;
+        }
+    }
+
+    /// Before a new code replaces a refused one, its device is told the
+    /// link stopped, if it can be now.
+    async fn stop_refused_link(&self) {
+        let refused = {
+            let links = self.open_link_slot();
+            links
+                .current
+                .as_ref()
+                .and_then(|open| Some((open.code.clone(), open.refused_device?)))
+        };
+        if let Some((code, device)) = refused
+            && let Err(error) = self.put_stop(&code, &device).await
+        {
+            warn!("a refused new device isn't told that the link stopped: {error:#}");
         }
     }
 
@@ -257,8 +279,9 @@ impl Workspace {
             let Some(current) = links.current.as_ref() else {
                 return Ok(None);
             };
-            match &current.opened {
-                Some(opened) => CheckStep::Opened(
+            match (&current.opened, current.refused_device) {
+                (_, Some(device)) => CheckStep::Refused(Box::new(current.code.clone()), device),
+                (Some(opened), None) => CheckStep::Opened(
                     LinkCheckShown {
                         choices: opened.choices.clone(),
                         platform: opened.request.platform,
@@ -271,7 +294,7 @@ impl Workspace {
                         })
                     }),
                 ),
-                None => {
+                (None, None) => {
                     let now = now_ms()?;
                     let tokens: Vec<Token> = [links.current.as_ref(), links.previous.as_ref()]
                         .into_iter()
@@ -288,6 +311,7 @@ impl Workspace {
         };
         let tokens = match step {
             CheckStep::Waiting(tokens) => tokens,
+            CheckStep::Refused(code, device) => return self.finish_refusal(*code, device).await,
             CheckStep::Opened(shown, to_put) => {
                 if let Some(to_put) = to_put {
                     let CheckToPut { code, device, check } = *to_put;
@@ -296,9 +320,12 @@ impl Workspace {
                 return Ok(Some(shown));
             }
         };
+        // Every open code's slot: junk in one leaves the other working.
         for token in tokens {
-            if let Some(bytes) = self.bucket().link_slot(&token, "request").await? {
-                return self.open_request(&token, &bytes).await;
+            if let Some(bytes) = self.bucket().link_slot(&token, "request").await?
+                && let Some(shown) = self.open_request(&token, &bytes).await?
+            {
+                return Ok(Some(shown));
             }
         }
         Ok(None)
@@ -311,10 +338,7 @@ impl Workspace {
             return Ok(None);
         };
         match opened {
-            OpenedRequest::Refused(code, device) => {
-                self.put_stop(&code, &device).await?;
-                Err(NewDeviceRefused.into())
-            }
+            OpenedRequest::Refused(code, device) => self.finish_refusal(code, device).await,
             OpenedRequest::Checked(to_put, shown) => {
                 self.put_check(&to_put.code, &to_put.device, to_put.check).await?;
                 Ok(Some(shown))
@@ -331,11 +355,11 @@ impl Workspace {
             .previous
             .as_ref()
             .is_some_and(|open| open.code.token == *token);
-        if is_previous {
-            links.current = links.previous.take();
-        }
-        let Some(open) = links
-            .current
+        let slot = match is_previous {
+            true => &mut links.previous,
+            false => &mut links.current,
+        };
+        let Some(open) = slot
             .as_mut()
             .filter(|open| open.code.token == *token && open.opened.is_none())
         else {
@@ -361,14 +385,17 @@ impl Workspace {
                     return Err(error);
                 }
             };
+        // The request opened: its code is the one shown from now on.
+        if is_previous {
+            links.current = links.previous.take();
+        }
         links.previous = None;
         let Some(open) = links.current.as_mut() else {
             return Ok(None);
         };
         if !is_distinct {
-            let code = open.code.clone();
-            links.current = None;
-            return Ok(Some(OpenedRequest::Refused(code, request.device)));
+            open.refused_device = Some(request.device);
+            return Ok(Some(OpenedRequest::Refused(open.code.clone(), request.device)));
         }
         let (check, check_code) = make_check(&self.inner.identity, &open.code, secrets, &request)?;
         let choices = check_choices(&check_code);
@@ -389,6 +416,26 @@ impl Workspace {
             check_to_put: Some(check),
         });
         Ok(Some(OpenedRequest::Checked(to_put, shown)))
+    }
+
+    /// Tells a refused new device the link stopped, then drops its code. A
+    /// stop that can't go up yet keeps the code, refused, for the next try;
+    /// either way the refusal is the answer.
+    async fn finish_refusal<T>(&self, code: LinkCode, device: iroh::PublicKey) -> Result<T> {
+        match self.put_stop(&code, &device).await {
+            Ok(()) => {
+                let mut links = self.open_link_slot();
+                if links
+                    .current
+                    .as_ref()
+                    .is_some_and(|open| open.code.token == code.token)
+                {
+                    links.current = None;
+                }
+            }
+            Err(error) => warn!("a refused new device isn't told yet that the link stopped: {error:#}"),
+        }
+        Err(NewDeviceRefused.into())
     }
 
     /// Puts the check up, and notes it is there; one that fails is put up
@@ -443,6 +490,11 @@ impl Workspace {
                 opened: Some(opened),
                 ..
             }) => self.put_stop(&code, &opened.request.device).await,
+            Some(OpenLink {
+                code,
+                refused_device: Some(device),
+                ..
+            }) => self.put_stop(&code, &device).await,
             _ => Ok(()),
         }
     }

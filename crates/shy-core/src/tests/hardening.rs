@@ -8480,3 +8480,57 @@ async fn a_refusals_outcome_waits_for_the_snapshot_that_holds_it() {
             .is_some()
     );
 }
+
+/// A refused new device whose stop can't go up yet keeps its code refused:
+/// every poll still says so (the dialog never falls back to waiting), and
+/// the stop goes up once the bucket takes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_whose_stop_cant_go_up_stays_refused_until_it_does() {
+    let (grace_key, phone_key) = (seeded_key(2479), seeded_key(9890));
+    let root = tempfile::tempdir().unwrap();
+    let (store, bucket, admin, bob, _carol) = on_a_flaky_store(root.path()).await;
+    let grace_dir = root.path().join("grace");
+    data_dir(&grace_dir)
+        .use_identity_for_test(&grace_key)
+        .await
+        .unwrap();
+    let _grace = join(&admin, &grace_dir, &bucket, "Grace", false).await;
+    sync_all(&[&admin, &bob]).await;
+    let phone_dir = root.path().join("phone");
+    data_dir(&phone_dir)
+        .use_identity_for_test(&phone_key)
+        .await
+        .unwrap();
+    let code = bob.create_test_link_code().unwrap();
+    let mailbox = BucketLinkMailbox {
+        bucket: bucket.clone(),
+        token: code.token,
+    };
+    let linking = crate::workspace::DeviceLinking::begin_with(
+        data_dir(&phone_dir),
+        code.clone(),
+        crate::membership::link::Platform::Linux,
+        mailbox,
+    )
+    .await
+    .unwrap();
+    *store.refuse_puts_under.lock().unwrap() = Some("links/".to_owned());
+
+    for _ in 0..2 {
+        let refused = bob.pending_link().await.unwrap_err();
+        assert!(
+            refused
+                .downcast_ref::<crate::workspace::NewDeviceRefused>()
+                .is_some(),
+            "{refused:#}"
+        );
+    }
+    *store.refuse_puts_under.lock().unwrap() = None;
+    assert!(bob.pending_link().await.is_err());
+
+    let told = linking.check_now().await.unwrap_err();
+    assert!(
+        told.downcast_ref::<crate::workspace::LinkRefused>().is_some(),
+        "{told:#}"
+    );
+}

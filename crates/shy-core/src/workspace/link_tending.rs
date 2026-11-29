@@ -12,7 +12,6 @@ use crate::{
     membership::{
         device::DeviceCertificate,
         device_change::DeviceChange,
-        handover::Answer,
         link_answers::{Reason, SignedOutcome},
     },
     ops::{Op, now_ms},
@@ -200,9 +199,13 @@ impl Workspace {
         Ok(live)
     }
 
+    /// Whether the answer slot holds the very hand-over this device put up:
+    /// one someone removed or overwrote goes up again.
     async fn is_handover_up(&self, link: &PendingLink) -> Result<bool> {
         let answer = self.bucket().link_slot(&link.code.token, "answer").await?;
-        Ok(answer.is_some_and(|bytes| matches!(Answer::decode(&bytes), Ok(Answer::Handover(_)))))
+        Ok(answer
+            .zip(link.handover.as_ref())
+            .is_some_and(|(answer, handover)| answer.as_ref() == handover.as_slice()))
     }
 
     async fn delete_link_slots(&self, link: &PendingLink) -> Result<()> {

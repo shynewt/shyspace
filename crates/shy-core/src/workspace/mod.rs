@@ -420,6 +420,9 @@ pub(crate) struct Inner {
     /// When each owed link welcome last went up, by its code and device.
     pub welcomes_sent:
         Mutex<std::collections::HashMap<(crate::membership::link::Token, PublicKey), tokio::time::Instant>>,
+    /// When each owed link outcome was last checked in the bucket.
+    pub outcomes_checked:
+        Mutex<std::collections::HashMap<(crate::membership::link::Token, PublicKey), tokio::time::Instant>>,
     /// The link code this device shows, with its secrets, in memory only.
     pub(crate) open_link: Mutex<linking::OpenLinks>,
     /// Pauses the next audience refresh after it read who may hear the

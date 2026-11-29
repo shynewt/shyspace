@@ -3333,3 +3333,82 @@ async fn a_code_that_ran_out_says_so_by_type() {
     })
     .await;
 }
+
+/// Junk in the old code's request slot doesn't cost the code on screen:
+/// a new device asking through it still opens.
+#[tokio::test(flavor = "multi_thread")]
+async fn junk_in_the_old_codes_slot_leaves_the_shown_code_working() {
+    within(async {
+        let (root, bucket, _admin, bob) = admin_and_bob().await;
+        let old = bob.create_test_link_code().unwrap();
+        let shown = bob.create_test_link_code().unwrap();
+        bucket
+            .put_link_slot(&old.token, "request", b"junk".to_vec())
+            .await
+            .unwrap();
+        assert!(bob.pending_link().await.unwrap().is_none());
+        let linking = begin_linking(&shown, &root.path().join("phone"), &bucket).await;
+
+        bob.pending_link()
+            .await
+            .unwrap()
+            .expect("the shown code's request opens");
+
+        assert!(matches!(
+            linking.check_now().await.unwrap(),
+            Some(CheckOnNewDevice::Code(_))
+        ));
+    })
+    .await;
+}
+
+/// ... and junk in the shown code's slot doesn't hide a real request
+/// through the old code, which still works until it runs out.
+#[tokio::test(flavor = "multi_thread")]
+async fn junk_in_the_shown_codes_slot_leaves_the_old_code_working() {
+    within(async {
+        let (root, bucket, _admin, bob) = admin_and_bob().await;
+        let old = bob.create_test_link_code().unwrap();
+        let shown = bob.create_test_link_code().unwrap();
+        bucket
+            .put_link_slot(&shown.token, "request", b"junk".to_vec())
+            .await
+            .unwrap();
+        let linking = begin_linking(&old, &root.path().join("phone"), &bucket).await;
+
+        bob.pending_link()
+            .await
+            .unwrap()
+            .expect("the old code's request opens");
+
+        assert!(matches!(
+            linking.check_now().await.unwrap(),
+            Some(CheckOnNewDevice::Code(_))
+        ));
+    })
+    .await;
+}
+
+/// A hand-over someone overwrote with another one that decodes is put back
+/// as the one first sealed, as a deleted one is.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_overwritten_hand_over_is_put_back() {
+    within(async {
+        let (root, bucket, _admin, bob) = admin_and_bob().await;
+        let (code, linking) = handed_over(&bob, &root.path().join("phone"), &bucket).await;
+        let first = bucket.link_slot(&code.token, "answer").await.unwrap().unwrap();
+        let forged = crate::membership::handover::forged_handover_for_test(&code, &linking.request_device());
+        bucket
+            .put_link_slot(&code.token, "answer", Answer::Handover(forged).encode().unwrap())
+            .await
+            .unwrap();
+
+        bob.sync().await;
+
+        assert_eq!(
+            bucket.link_slot(&code.token, "answer").await.unwrap().unwrap(),
+            first
+        );
+    })
+    .await;
+}

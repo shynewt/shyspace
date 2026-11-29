@@ -403,6 +403,15 @@ impl Workspace {
         }
     }
 
+    fn outcomes_checked(
+        &self,
+    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<(Token, PublicKey), tokio::time::Instant>> {
+        self.inner
+            .outcomes_checked
+            .lock()
+            .expect("outcomes checked lock poisoned by an earlier panic")
+    }
+
     fn welcomes_sent(
         &self,
     ) -> std::sync::MutexGuard<'_, std::collections::HashMap<(Token, PublicKey), tokio::time::Instant>> {
@@ -422,14 +431,22 @@ impl Workspace {
                 // The slot first, so a failure leaves the row to try again.
                 self.bucket().delete_link_reply(token, device, "outcome").await?;
                 self.state().store.delete_owed_outcome(token, device)?;
+                self.outcomes_checked().remove(&(*token, *device));
                 continue;
             }
-            if self
-                .bucket()
-                .link_reply(token, device, "outcome")
-                .await?
-                .is_some()
-            {
+            // Checked every few minutes, as welcomes are put back.
+            let is_recent = self
+                .outcomes_checked()
+                .get(&(*token, *device))
+                .is_some_and(|checked| checked.elapsed() < ANSWER_REFRESH);
+            if is_recent {
+                continue;
+            }
+            self.outcomes_checked()
+                .insert((*token, *device), tokio::time::Instant::now());
+            // Only the very outcome signed: one removed or overwrote goes up again.
+            let up = self.bucket().link_reply(token, device, "outcome").await?;
+            if up.is_some_and(|bytes| bytes.as_ref() == outcome.outcome.as_slice()) {
                 continue;
             }
             self.bucket()

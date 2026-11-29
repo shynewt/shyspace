@@ -717,6 +717,7 @@ impl Workspace {
                 device_actions_lock: tokio::sync::Mutex::new(()),
                 pending_links_lock: tokio::sync::Mutex::new(()),
                 welcomes_sent: Mutex::default(),
+                outcomes_checked: Mutex::default(),
                 open_link: Mutex::default(),
                 #[cfg(test)]
                 audience_pause: Mutex::default(),

@@ -971,6 +971,63 @@ async fn a_deleted_outcome_goes_back_up() {
         .await
         .unwrap();
     admin.sync().await;
+    assert!(
+        reply(&bucket, &asked, "outcome").await.is_none(),
+        "checked every few minutes, not each pass"
+    );
+    admin.inner.outcomes_checked.lock().unwrap().clear();
+    admin.sync().await;
 
     assert!(reply(&bucket, &asked, "outcome").await.is_some());
+}
+
+/// ... and so does one someone overwrote with other bytes.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_overwritten_outcome_goes_back_up() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let mut bobs = Forger::new(&bob);
+    let stale_epoch = epoch_of(&bob).saturating_sub(5);
+    for _ in 0..5 {
+        admin.commit_keys_only().await.unwrap();
+    }
+    let asked = ask_to_link_at(&bob, &mut bobs, &root.path().join("phone"), &admin, stale_epoch).await;
+    admin.sync().await;
+    admin.sync().await;
+    let first = reply(&bucket, &asked, "outcome").await.expect("refused as stale");
+
+    bucket
+        .put_link_reply(&asked.token, &asked.device, "outcome", b"junk".to_vec())
+        .await
+        .unwrap();
+    admin.inner.outcomes_checked.lock().unwrap().clear();
+    admin.sync().await;
+
+    assert_eq!(reply(&bucket, &asked, "outcome").await, Some(first));
+}
+
+/// A link the person's devices asked to remove (as the voucher does when
+/// the admin's app refuses it) stops counting as a device before a code,
+/// by the same rule that hides it from the list.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_asked_to_be_removed_stops_counting_before_a_code() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let laptop = link_device(&admin, &bob, &root.path().join("laptop"), &bucket).await;
+    let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
+    let tablet = link_device(&admin, &bob, &root.path().join("tablet"), &bucket).await;
+    sync_all(&[&admin, &bob, &laptop, &phone, &tablet]).await;
+    let mut laptops = Forger::new(&laptop);
+    let refused = ask_to_link(&laptop, &mut laptops, &root.path().join("watch"), &bob).await;
+    assert!(bob.create_test_link_code().is_err(), "counted while it waits");
+
+    bob.remove_my_device(&crate::views::member_id(&refused.device))
+        .await
+        .unwrap();
+
+    assert!(
+        !bob.my_devices()
+            .unwrap()
+            .iter()
+            .any(|device| device.id == crate::views::member_id(&refused.device))
+    );
+    assert!(bob.create_test_link_code().is_ok());
 }

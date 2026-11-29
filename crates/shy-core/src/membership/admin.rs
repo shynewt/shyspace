@@ -136,27 +136,41 @@ impl std::error::Error for LinkBreaksARule {}
 
 /// The rules a device must meet to be added, checked before anything is
 /// written: its key package, its certificate, its safety code, and the
-/// person's daily limit. Returns its key package and the epoch it adds at.
+/// person's daily limit. The inner result is the rules' verdict, with its
+/// key package and the epoch it adds at; the outer one is a passing error
+/// (reading the store or the clock), which refuses nothing.
 fn check_device_to_add(
     state: &State,
     workspace_id: &str,
     key_package: &[u8],
     binding: &[u8],
     certificate: &DeviceCertificate,
-) -> Result<(openmls::prelude::KeyPackage, u64)> {
-    let (device, key_package) = state.mls.verify_key_package(key_package, binding)?;
-    ensure!(
-        device == certificate.device,
-        "the device's request doesn't match its certificate"
-    );
-    ensure!(!state.mls.is_member(&device)?, "this device is already a member");
-    ensure_a_distinct_safety_code(state, &device)?;
+) -> Result<std::result::Result<(openmls::prelude::KeyPackage, u64), LinkBreaksARule>> {
+    let broken = |reason: String| Ok(Err(LinkBreaksARule(reason)));
+    let (device, key_package) = match state.mls.verify_key_package(key_package, binding) {
+        Ok(verified) => verified,
+        Err(error) => return broken(format!("{error:#}")),
+    };
+    if device != certificate.device {
+        return broken("the device's request doesn't match its certificate".to_owned());
+    }
+    if state.mls.is_member(&device)? {
+        return broken("this device is already a member".to_owned());
+    }
+    if !has_a_distinct_safety_code(state, &device)? {
+        return broken(format!(
+            "this request's safety code starts like a member's ({}), which could let them pass for that \
+             member; decline it and ask them to join again: a new request gets a new code",
+            shown_safety_code(&safety_code(&device))
+        ));
+    }
     // Each link costs every member an epoch and a longer history.
     let day_ago = now_ms()? - LINK_WINDOW_MS;
-    ensure!(
-        state.store.links_since(&certificate.person, day_ago)? < MAX_LINKS_PER_DAY,
-        "this person has linked {MAX_LINKS_PER_DAY} devices in the last day; try again tomorrow"
-    );
+    if state.store.links_since(&certificate.person, day_ago)? >= MAX_LINKS_PER_DAY {
+        return broken(format!(
+            "this person has linked {MAX_LINKS_PER_DAY} devices in the last day; try again tomorrow"
+        ));
+    }
     let from_epoch = state.mls.epoch()?;
     let mut members_after = state.mls.members()?;
     members_after.push(device);
@@ -166,11 +180,13 @@ fn check_device_to_add(
         &members_after,
         std::slice::from_ref(certificate),
     )?;
-    ensure!(
-        counted.len() == 1,
-        "this device can't be linked: its certificate doesn't meet the rules every member checks"
-    );
-    Ok((key_package, from_epoch))
+    if counted.len() != 1 {
+        return broken(
+            "this device can't be linked: its certificate doesn't meet the rules every member checks"
+                .to_owned(),
+        );
+    }
+    Ok(Ok((key_package, from_epoch)))
 }
 
 /// Same-named people are told apart by the start of their safety code, so
@@ -447,16 +463,18 @@ impl Workspace {
         let (from_epoch, signed, welcome) = {
             let mut state = self.state();
             let (key_package, from_epoch) =
-                check_device_to_add(&state, workspace_id, key_package, binding, certificate)
-                    .map_err(|error| anyhow::Error::new(LinkBreaksARule(format!("{error:#}"))))?;
+                check_device_to_add(&state, workspace_id, key_package, binding, certificate)?
+                    .map_err(anyhow::Error::new)?;
 
             let binding = self.bind_next_commit(&state, from_epoch, &[], certificates)?;
             let map_digest = binding
                 .map_key
                 .context("a commit that adds a device binds the map")?;
+            // The group rejecting the key package is the device's fault.
             let (commit, welcome) = state
                 .mls
-                .add_member(key_package, &binding.lists, Some(&map_digest))?;
+                .add_member(key_package, &binding.lists, Some(&map_digest))
+                .map_err(|error| anyhow::Error::new(LinkBreaksARule(format!("{error:#}"))))?;
             // The digest covers the map before the commit.
             let added = AddedDevice {
                 welcome: welcome.clone(),
