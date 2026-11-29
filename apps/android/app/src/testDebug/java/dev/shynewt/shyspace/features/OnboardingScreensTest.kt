@@ -81,6 +81,7 @@ class OnboardingScreensTest {
             ShyTheme(isDark = false) {
                 LinkScreen(
                     step = step,
+                    isLinkCode = { false },
                     onCodeChange = { changes += it },
                     onCodeSubmitted = { asked += "code $it" },
                     onStartAgain = { asked += "again" },
@@ -129,7 +130,7 @@ class OnboardingScreensTest {
         val restoration = StateRestorationTester(compose)
         restoration.setContent {
             ShyTheme(isDark = false) {
-                LinkScreen(step = step, onCodeChange = {}, onCodeSubmitted = {}, onStartAgain = {}, onBack = {})
+                LinkScreen(step = step, isLinkCode = { false }, onCodeChange = {}, onCodeSubmitted = {}, onStartAgain = {}, onBack = {})
             }
         }
         compose.onNodeWithText("Link code").performTextInput("shy-li")

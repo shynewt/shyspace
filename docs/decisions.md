@@ -186,3 +186,6 @@ A numbered owner delete takes a position, so with two owner devices racing, a br
 
 ## Owner ops name their parent once anyone links a device (2026-11)
 Only ops that name their parent can list devices, and a person's numbered ops stop counting once they link a device. Rather than decide per op whether a list is needed, apps write ops that name their parent as soon as any device is linked in the workspace. A workspace where nobody linked a device still writes the old bytes.
+
+## Scanning codes with zxing-cpp and CameraX's Compose viewfinder (2026-11)
+Phones read a link code's QR with zxing-cpp, a maintained C++ port of ZXing that runs on the device, and CameraX for the camera. Google's ML Kit scanner was the other choice; it needs Google Play services, which GrapheneOS phones may not have. CameraX's `camera-compose` shows the preview instead of `camera-view`, which would also bring appcompat, fragments and video recording that a scanner doesn't use. CameraX 1.6 still pulls in more than its name suggests: `camera-camera2-pipe`, and with it Dagger, `jakarta.inject` and `auto-value-annotations`.
