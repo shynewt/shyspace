@@ -18,7 +18,7 @@ use iroh::PublicKey;
 use super::{
     crypto::{Slot, key_hint, open},
     ops::{PrivateBody, PrivateOp},
-    rules::Verdict,
+    owner_log::Verdict,
 };
 use crate::{
     ops::Op,

@@ -10,7 +10,9 @@ use super::Store;
 use crate::private::{
     crypto::{ChannelKey, Commitment, LabeledKey, commitment},
     ids::PrivateKind,
+    owner_log::{OwnerEffect, OwnerFacts},
 };
+use crate::storage::{Ending, Membership};
 
 /// Private channel state, all re-derived from the log by a rebuild.
 pub(super) const PRIVATE_STATE_TABLES: &[&str] = &[
@@ -343,10 +345,90 @@ impl Store {
         Ok(members)
     }
 
+    /// The facts the owner log's rules read about `channel`'s chosen
+    /// chain, from the tables.
+    pub(crate) fn owner_facts<'a>(&'a self, channel: &'a str) -> ChannelFacts<'a> {
+        ChannelFacts { store: self, channel }
+    }
+
+    /// Records what an owner op changed in `channel`'s chosen chain, as rows
+    /// made by `origin`. A new key generation drops keys held for that
+    /// number that aren't the one announced.
+    pub(crate) fn apply_owner_effects(
+        &self,
+        channel: &str,
+        effects: &[OwnerEffect],
+        origin: Origin<'_>,
+    ) -> Result<()> {
+        for effect in effects {
+            match effect {
+                OwnerEffect::Position(position) => self.record_position(channel, *position, origin)?,
+                OwnerEffect::OwnerFrom { from_position, owner } => {
+                    self.set_owner_from(channel, *from_position, owner, origin)?;
+                }
+                OwnerEffect::Generation {
+                    generation,
+                    commitment,
+                } => {
+                    self.record_generation(channel, *generation, commitment, origin)?;
+                    self.drop_unannounced_keys(channel, *generation, commitment)?;
+                }
+                OwnerEffect::Add { member, membership } => {
+                    self.record_add(channel, member, *membership, origin)?
+                }
+                OwnerEffect::Removal {
+                    member,
+                    at_seq,
+                    before_generation,
+                } => self.record_closure(
+                    channel,
+                    member,
+                    *at_seq,
+                    *before_generation,
+                    Ending::RemovedByOwner,
+                    origin,
+                )?,
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn clear_private_state(&self) -> Result<()> {
         for table in PRIVATE_STATE_TABLES {
             self.db.execute(&format!("DELETE FROM {table}"), [])?;
         }
         Ok(())
+    }
+}
+
+/// One channel's chosen chain, as its tables hold it.
+pub(crate) struct ChannelFacts<'a> {
+    store: &'a Store,
+    channel: &'a str,
+}
+
+impl OwnerFacts for ChannelFacts<'_> {
+    fn next_position(&self) -> Result<u64> {
+        self.store.next_position(self.channel)
+    }
+
+    fn owner_at(&self, position: u64) -> Result<Option<PublicKey>> {
+        self.store.owner_at(self.channel, position)
+    }
+
+    fn latest_generation(&self) -> Result<u64> {
+        self.store.latest_generation(self.channel)
+    }
+
+    fn generation_position(&self, generation: u64) -> Result<Option<u64>> {
+        self.store.generation_position(self.channel, generation)
+    }
+
+    fn position_origin(&self, position: u64) -> Result<Option<(PublicKey, u64)>> {
+        self.store.position_origin(self.channel, position)
+    }
+
+    fn owner_membership(&self, member: &PublicKey) -> Result<Option<Membership>> {
+        self.store.owner_membership(self.channel, member)
     }
 }

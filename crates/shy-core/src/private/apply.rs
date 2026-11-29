@@ -11,11 +11,11 @@ use super::{
     crypto::{Granting, SealedPayload, Slot, Wrap, commitment, key_hint, open, unwrap_key},
     ids::{MAX_DM_MEMBERS, PrivateKind, dm_id, private_kind},
     ops::{GrantBody, MAX_WRAPS_PER_GRANT, PrivateBody, PrivateOp},
-    rules::Verdict,
+    owner_log::{OwnerEffect, Verdict, owner_effects},
 };
 use crate::{
     ops::{MAX_STORED_NUMBER, Op, OpBody, RuleViolation, VerifiedOp, is_valid_channel_name, rule_violation},
-    storage::{Applied, ApplyContext, Ending, Membership, Origin, Settling, Store, StoredKey, WaitingSealed},
+    storage::{Applied, ApplyContext, Ending, Origin, Settling, Store, StoredKey, WaitingSealed},
     views::Change,
 };
 
@@ -267,7 +267,8 @@ impl Store {
         }
     }
 
-    /// Applies an op the rules allowed.
+    /// Applies an op the rules allowed. An owner op changes the chosen
+    /// chain by the owner log's effects.
     fn apply_private(&self, verified: &VerifiedOp, body: &PrivateBody) -> Result<Applied> {
         let channel = body.channel.as_str();
         let author = &verified.author;
@@ -276,100 +277,38 @@ impl Store {
             seq: verified.seq,
         };
         let mut applied = Applied::default();
+        if let PrivateOp::Create { name, .. } = &body.op {
+            if !is_valid_channel_name(name) {
+                return Err(rule_violation("invalid channel name"));
+            }
+            self.record_private_channel(channel, PrivateKind::Channel, origin)?;
+        }
+        let effects = owner_effects(
+            &self.owner_facts(channel),
+            *author,
+            verified.seq,
+            &body.op,
+            |member| self.is_linked_device_at(member, verified.epoch),
+        )?;
+        self.apply_owner_effects(channel, &effects, origin)?;
         match &body.op {
-            PrivateOp::Create {
-                name,
-                commitment,
-                members,
-            } => {
-                if !is_valid_channel_name(name) {
-                    return Err(rule_violation("invalid channel name"));
-                }
-                self.record_private_channel(channel, PrivateKind::Channel, origin)?;
-                self.record_position(channel, 1, origin)?;
-                self.set_owner_from(channel, 1, author, origin)?;
-                self.record_generation(channel, 1, commitment, origin)?;
-                self.drop_unannounced_keys(channel, 1, commitment)?;
-                let creator = Membership {
-                    after_seq: verified.seq - 1,
-                    from_generation: 1,
-                };
-                self.record_add(channel, author, creator, origin)?;
-                for invitee in members {
-                    // Linked devices have no part in private channels yet.
-                    if self.is_linked_device_at(&invitee.member, verified.epoch)? {
-                        continue;
-                    }
-                    let membership = Membership {
-                        after_seq: invitee.after_seq,
-                        from_generation: 1,
-                    };
-                    self.record_add(channel, &invitee.member, membership, origin)?;
-                }
+            PrivateOp::Create { name, .. } => {
                 self.show_channel(channel, name, verified)?;
                 applied.changes.push(Change::Channels);
             }
-            PrivateOp::Add {
-                invitee,
-                from_generation,
-                position,
-            } => {
-                self.record_position(channel, *position, origin)?;
-                let membership = Membership {
-                    after_seq: invitee.after_seq,
-                    from_generation: *from_generation,
-                };
-                self.record_add(channel, &invitee.member, membership, origin)?;
+            PrivateOp::Add { .. } | PrivateOp::HandOver { .. } | PrivateOp::Succeed { .. } => {
                 applied.changes.push(Change::Channels);
             }
-            PrivateOp::Remove {
-                member,
-                last_seq,
-                generation,
-                commitment,
-                position,
-            } => {
-                // Ends their latest time even if the owner hadn't seen that
-                // far into their log.
-                let started_after = self
-                    .owner_membership(channel, member)?
-                    .map_or(0, |membership| membership.after_seq);
-                let at_seq = (*last_seq).max(started_after);
-                self.record_position(channel, *position, origin)?;
-                self.record_closure(
-                    channel,
-                    member,
-                    at_seq,
-                    *generation,
-                    Ending::RemovedByOwner,
-                    origin,
-                )?;
-                self.record_generation(channel, *generation, commitment, origin)?;
-                self.drop_unannounced_keys(channel, *generation, commitment)?;
-                applied.needs_rebuild = self.has_applied_after(channel, member, at_seq)?;
+            PrivateOp::Remove { .. } => {
+                for effect in &effects {
+                    if let OwnerEffect::Removal { member, at_seq, .. } = effect {
+                        applied.needs_rebuild = self.has_applied_after(channel, member, *at_seq)?;
+                    }
+                }
                 applied.changes.push(Change::Channels);
             }
-            PrivateOp::Rotate {
-                generation,
-                commitment,
-                position,
-            } => {
-                self.record_position(channel, *position, origin)?;
-                self.record_generation(channel, *generation, commitment, origin)?;
-                self.drop_unannounced_keys(channel, *generation, commitment)?;
-            }
-            PrivateOp::HandOver { to, position } => {
-                self.record_position(channel, *position, origin)?;
-                self.set_owner_from(channel, position + 1, to, origin)?;
-                applied.changes.push(Change::Channels);
-            }
-            PrivateOp::Succeed { position } => {
-                self.record_position(channel, *position, origin)?;
-                self.set_owner_from(channel, position + 1, author, origin)?;
-                applied.changes.push(Change::Channels);
-            }
-            PrivateOp::OwnerDelete { id, position } => {
-                self.record_position(channel, *position, origin)?;
+            PrivateOp::Rotate { .. } => {}
+            PrivateOp::OwnerDelete { id, .. } => {
                 applied.extend(self.apply_content(verified, Op::Delete { id: id.clone() })?);
             }
             PrivateOp::Leave => {
@@ -410,6 +349,38 @@ impl Store {
             },
             None => Applied::default(),
         })
+    }
+}
+
+#[cfg(test)]
+impl Store {
+    /// The chosen chain's owner ops of `channel`, opened, in position order.
+    pub(crate) fn chosen_owner_ops(
+        &self,
+        channel: &str,
+        context: ApplyContext<'_>,
+    ) -> Result<Vec<(VerifiedOp, PrivateBody)>> {
+        let mut chosen = Vec::new();
+        for position in 1..self.next_position(channel)? {
+            let Some((author, seq)) = self.position_origin(channel, position)? else {
+                bail!("position {position} of a chosen chain is missing");
+            };
+            let verified = self.stored_op(&author, seq)?;
+            let Op::Sealed { payload } = &verified.body.op else {
+                bail!("an owner op isn't sealed");
+            };
+            let slot = slot(&author, seq, context);
+            let body = self
+                .channel_keys(Some(channel))?
+                .iter()
+                .find_map(|key| open(key.labeled(), slot, payload).ok())
+                .and_then(|plaintext| postcard::from_bytes::<PrivateBody>(&plaintext).ok());
+            let Some(body) = body else {
+                bail!("no key we hold opens the owner op at position {position}");
+            };
+            chosen.push((verified, body));
+        }
+        Ok(chosen)
     }
 }
 

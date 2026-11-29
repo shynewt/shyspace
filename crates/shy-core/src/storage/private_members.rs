@@ -11,6 +11,7 @@ use super::{Origin, Store, private::read_key};
 
 /// A member's time in a channel: their ops after `after_seq`, sealed with key
 /// `from_generation` or newer.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Membership {
     pub after_seq: u64,
     pub from_generation: u64,

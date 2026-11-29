@@ -3,7 +3,8 @@
 //!
 //! Owner ops form one numbered log per channel, applied strictly in order,
 //! so each is judged against the same state on every device (if an owner
-//! writes two ops for one position, the earlier in their log wins).
+//! writes two ops for one position, the earlier in their log wins). Their
+//! rules live in `owner_log.rs`, over the facts of the chain so far.
 //! Everything else is judged by who belonged when, which only ever shrinks as removals and
 //! leaves arrive; content that turns out not to count is undone by a rebuild.
 
@@ -12,22 +13,14 @@ use iroh::PublicKey;
 
 use super::{
     crypto::commitment,
-    ids::{PrivateKind, is_creator_of, is_message_in, private_channel_id, private_kind},
-    ops::{MAX_INITIAL_MEMBERS, PrivateBody, PrivateOp},
+    ids::{PrivateKind, is_message_in, private_kind},
+    ops::{PrivateBody, PrivateOp},
+    owner_log::{Verdict, Writing, judge_creation, judge_owner_change, judge_position},
 };
 use crate::{
     ops::{Op, VerifiedOp, is_owned_by},
     storage::{ApplyContext, Store, StoredKey},
 };
-
-pub(crate) enum Verdict {
-    Apply,
-    Wait,
-    Void(&'static str),
-    /// An owner op earlier in its author's log than the one that took its
-    /// position: it should have won.
-    Supersede,
-}
 
 impl Store {
     /// Whether `body`, opened from `verified` with `key`, may apply now.
@@ -61,25 +54,14 @@ impl Store {
         context: ApplyContext<'_>,
     ) -> Result<Verdict> {
         let channel = body.channel.as_str();
-        if let PrivateOp::Create {
-            name,
-            commitment: announced,
-            members,
-        } = &body.op
-        {
-            return Ok(if self.next_position(channel)? != 1 {
-                Verdict::Void("the channel was already started")
-            } else if key.generation != 1 || commitment(&key.key) != *announced {
-                Verdict::Void("a channel must start with the key it announces")
-            } else if members.len() > MAX_INITIAL_MEMBERS {
-                Verdict::Void("too many first members")
-            } else if !is_creator_of(channel, &verified.author)
-                || private_channel_id(&verified.author, announced, name, members)? != channel
-            {
-                Verdict::Void("a creation that doesn't match the channel's id")
-            } else {
-                Verdict::Apply
-            });
+        let facts = self.owner_facts(channel);
+        let writing = Writing {
+            author: &verified.author,
+            seq: verified.seq,
+            generation: key.generation,
+        };
+        if let PrivateOp::Create { .. } = &body.op {
+            return judge_creation(&facts, channel, writing, &body.op, &commitment(&key.key));
         }
         match self.commitment_of(channel, key.generation)? {
             None => return Ok(Verdict::Wait),
@@ -89,73 +71,20 @@ impl Store {
             Some(_) => {}
         }
         match &body.op {
-            PrivateOp::Create { .. } => Ok(Verdict::Void("the channel was already started")),
-            PrivateOp::Add {
-                invitee,
-                from_generation,
-                position,
-            } => self.judge_owner_op(verified, channel, key.generation, *position, || {
-                Ok(if *from_generation != self.latest_generation(channel)? {
-                    Verdict::Void("an add from another key generation")
-                } else if self.is_linked_device_at(&invitee.member, verified.epoch)? {
-                    Verdict::Void("an add naming a linked device")
-                } else if self.owner_membership(channel, &invitee.member)?.is_some() {
-                    Verdict::Void("they are already in the channel")
-                } else {
-                    Verdict::Apply
-                })
-            }),
-            PrivateOp::Remove {
-                member,
-                generation,
-                position,
-                ..
-            } => self.judge_owner_op(verified, channel, key.generation, *position, || {
-                Ok(if *generation != self.latest_generation(channel)? + 1 {
-                    Verdict::Void("not the next key generation")
-                } else if self.owner_membership(channel, member)?.is_none() {
-                    Verdict::Void("they aren't in the channel")
-                } else {
-                    Verdict::Apply
-                })
-            }),
-            PrivateOp::Rotate {
-                generation, position, ..
-            } => self.judge_owner_op(verified, channel, key.generation, *position, || {
-                Ok(if *generation == self.latest_generation(channel)? + 1 {
-                    Verdict::Apply
-                } else {
-                    Verdict::Void("not the next key generation")
-                })
-            }),
-            PrivateOp::HandOver { to, position } => {
-                self.judge_owner_op(verified, channel, key.generation, *position, || {
-                    Ok(
-                        if *to == verified.author || self.owner_membership(channel, to)?.is_none() {
-                            Verdict::Void("handed over to someone who isn't in the channel")
-                        } else {
-                            Verdict::Apply
-                        },
-                    )
+            PrivateOp::Create { .. }
+            | PrivateOp::Add { .. }
+            | PrivateOp::Remove { .. }
+            | PrivateOp::Rotate { .. }
+            | PrivateOp::HandOver { .. }
+            | PrivateOp::OwnerDelete { .. } => {
+                judge_owner_change(&facts, channel, writing, &body.op, |member| {
+                    self.is_linked_device_at(member, verified.epoch)
                 })
             }
-            PrivateOp::OwnerDelete { id, position } => {
-                self.judge_owner_op(verified, channel, key.generation, *position, || {
-                    Ok(if id == channel || is_message_in(id, channel) {
-                        Verdict::Apply
-                    } else {
-                        Verdict::Void("a delete outside the channel")
-                    })
-                })
-            }
-            PrivateOp::Succeed { position } => {
-                match self.judge_position(verified, channel, key.generation, *position)? {
-                    Some(verdict) => Ok(verdict),
-                    None => {
-                        self.judge_succession(channel, *position, &verified.author, verified.epoch, context)
-                    }
-                }
-            }
+            PrivateOp::Succeed { position } => match judge_position(&facts, writing, *position)? {
+                Some(verdict) => Ok(verdict),
+                None => self.judge_succession(channel, *position, &verified.author, verified.epoch, context),
+            },
             PrivateOp::Leave | PrivateOp::Joined => self.judge_membership(verified, channel, key.generation),
             PrivateOp::Content(op) => match self.judge_membership(verified, channel, key.generation)? {
                 Verdict::Apply => Ok(judge_content(channel, &verified.author, op, PrivateKind::Channel)),
@@ -175,54 +104,6 @@ impl Store {
             PrivateOp::Content(op) => judge_content(&body.channel, &verified.author, op, PrivateKind::Dm),
             _ => Verdict::Void("DMs have no owners or membership changes"),
         })
-    }
-
-    /// An owner op counts only as the channel's next position, written by
-    /// whoever owns that position.
-    fn judge_owner_op(
-        &self,
-        verified: &VerifiedOp,
-        channel: &str,
-        generation: u64,
-        position: u64,
-        then: impl FnOnce() -> Result<Verdict>,
-    ) -> Result<Verdict> {
-        if let Some(verdict) = self.judge_position(verified, channel, generation, position)? {
-            return Ok(verdict);
-        }
-        if self.owner_at(channel, position)? != Some(verified.author) {
-            return Ok(Verdict::Void("only the channel's owner can do that"));
-        }
-        then()
-    }
-
-    /// The verdict on an owner op for any position but the next one, or
-    /// `None` for the next. One that finds its position taken by a later op
-    /// of the same author should have won, if its key already existed there.
-    fn judge_position(
-        &self,
-        verified: &VerifiedOp,
-        channel: &str,
-        generation: u64,
-        position: u64,
-    ) -> Result<Option<Verdict>> {
-        let next = self.next_position(channel)?;
-        if position > next {
-            return Ok(Some(Verdict::Wait));
-        }
-        if position == next {
-            return Ok(None);
-        }
-        let taken_by = self.position_origin(channel, position)?;
-        let could_have_counted = self
-            .generation_position(channel, generation)?
-            .is_some_and(|announced_at| announced_at < position);
-        Ok(Some(match taken_by {
-            Some((author, seq)) if author == verified.author && seq > verified.seq && could_have_counted => {
-                Verdict::Supersede
-            }
-            _ => Verdict::Void("a position already taken"),
-        }))
     }
 
     /// An op counts only while its author belongs. One sealed with a key

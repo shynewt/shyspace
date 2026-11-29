@@ -8,7 +8,7 @@ use super::{
     crypto::{ChannelKey, Granting, Slot, commitment, new_channel_key, seal, wrap_key},
     ids::{MAX_DM_MEMBERS, PrivateKind, dm_id, private_channel_id, private_kind},
     ops::{GrantBody, Invitee, MAX_WRAPS_PER_GRANT, PrivateBody, PrivateOp},
-    rules::Verdict,
+    owner_log::Verdict,
 };
 use crate::{
     ops::{EntityId, Op, is_owned_by, normalize_channel_name},

@@ -1462,3 +1462,250 @@ async fn a_channel_naming_a_key_later_linked_still_rotates_without_it() {
             .is_empty()
     );
 }
+
+/// The ops three authors wrote for one channel, each log in its own order,
+/// and what its owner log should hold after them.
+struct ChannelLogs {
+    channel: String,
+    logs: Vec<Vec<Envelope>>,
+    /// Each owner op, by position: its author and seq.
+    owner_ops: Vec<(iroh::PublicKey, u64)>,
+    /// Each member's time, as the owner who added them last saw them.
+    times: Vec<(iroh::PublicKey, crate::storage::Membership)>,
+}
+
+/// Bob makes a channel with Carol, Dave and `observers`, adds Erin, writes,
+/// removes Erin, starts a new key and hands the channel to Carol. Carol,
+/// now the owner, adds Erin back and starts another key; Dave writes once
+/// before and once after.
+async fn three_authors_logs(
+    root: &std::path::Path,
+    bucket: &Bucket,
+    admin: &Workspace,
+    bob: &Workspace,
+    carol: &Workspace,
+    dave: &Workspace,
+    observers: &[&Workspace],
+) -> ChannelLogs {
+    let erin = join(admin, &root.join("erin"), bucket, "Erin", false).await;
+    let mut everyone: Vec<&Workspace> = vec![admin, bob, carol, dave, &erin];
+    everyone.extend(
+        observers
+            .iter()
+            .copied()
+            .filter(|member| member.me() != admin.me()),
+    );
+    sync_all(&everyone).await;
+    let starts = [bob, carol, dave].map(|author| author.state().store.last_seq(&author.me()).unwrap());
+    let seen_by =
+        |viewer: &Workspace, member: &Workspace| viewer.state().store.last_seq(&member.me()).unwrap();
+    let time = |after_seq, from_generation| crate::storage::Membership {
+        after_seq,
+        from_generation,
+    };
+    let mut first_members: Vec<&Workspace> = vec![carol, dave];
+    first_members.extend(observers.iter().copied());
+    let mut times: Vec<(iroh::PublicKey, crate::storage::Membership)> = first_members
+        .iter()
+        .map(|member| (member.me(), time(seen_by(bob, member), 1)))
+        .collect();
+    let mut owner_ops = Vec::new();
+    // Each owner action writes its grants first and its owner op last.
+    let mut wrote = |author: &Workspace| owner_ops.push((author.me(), seen_by(author, author)));
+    let ids: Vec<String> = first_members.iter().map(|member| member.my_id()).collect();
+    let channel = bob.create_private_channel("plans", &ids).unwrap();
+    wrote(bob);
+    times.push((bob.me(), time(seen_by(bob, bob) - 1, 1)));
+    bob.add_to_private_channel(&channel, &erin.my_id()).unwrap();
+    wrote(bob);
+    bob.send_message(&channel, "bob before", None).unwrap();
+    deliver(bob, starts[0], dave);
+    dave.send_message(&channel, "dave before", None).unwrap();
+    bob.remove_from_private_channel(&channel, &erin.my_id()).unwrap();
+    wrote(bob);
+    bob.rotate_private_channel_key(&channel).unwrap();
+    wrote(bob);
+    bob.hand_over_private_channel(&channel, &carol.my_id()).unwrap();
+    wrote(bob);
+    deliver(bob, starts[0], carol);
+    deliver(dave, starts[2], carol);
+    times.push((erin.me(), time(seen_by(carol, &erin), 3)));
+    carol.add_to_private_channel(&channel, &erin.my_id()).unwrap();
+    wrote(carol);
+    carol.rotate_private_channel_key(&channel).unwrap();
+    wrote(carol);
+    carol.send_message(&channel, "carol after", None).unwrap();
+    deliver(carol, starts[1], dave);
+    dave.send_message(&channel, "dave after", None).unwrap();
+    let logs = [bob, carol, dave]
+        .iter()
+        .zip(starts)
+        .map(|(author, start)| author.state().store.envelopes_after(&author.me(), start).unwrap())
+        .collect();
+    ChannelLogs {
+        channel,
+        logs,
+        owner_ops,
+        times,
+    }
+}
+
+/// Checks a chain's facts against what `three_authors_logs` should leave:
+/// Bob owns positions 1 to 5 and Carol from 6; generations 1 to 4 were
+/// announced at positions 1, 3, 4 and 7; and each member's time.
+fn assert_three_authors_facts(
+    facts: &impl crate::private::owner_log::OwnerFacts,
+    expected: &ChannelLogs,
+    bob: &Workspace,
+    carol: &Workspace,
+    admin: &Workspace,
+) {
+    assert_eq!(facts.next_position().unwrap(), 8);
+    for (index, origin) in expected.owner_ops.iter().enumerate() {
+        let position = u64::try_from(index).unwrap() + 1;
+        assert_eq!(
+            facts.position_origin(position).unwrap(),
+            Some(*origin),
+            "position {position}"
+        );
+    }
+    for position in 1..=8 {
+        let owner = if position <= 5 { bob.me() } else { carol.me() };
+        assert_eq!(
+            facts.owner_at(position).unwrap(),
+            Some(owner),
+            "position {position}"
+        );
+    }
+    assert_eq!(facts.latest_generation().unwrap(), 4);
+    for (generation, position) in [(1, 1), (2, 3), (3, 4), (4, 7)] {
+        assert_eq!(
+            facts.generation_position(generation).unwrap(),
+            Some(position),
+            "generation {generation}"
+        );
+    }
+    for (member, time) in &expected.times {
+        assert_eq!(facts.owner_membership(member).unwrap(), Some(*time));
+    }
+    assert_eq!(facts.owner_membership(&admin.me()).unwrap(), None);
+}
+
+/// What a member's device made of a channel.
+fn channel_seen_by(
+    member: &Workspace,
+    channel: &str,
+) -> (Option<String>, Vec<String>, u64, bool, Vec<String>) {
+    let (generation, holds_newest) = {
+        let state = member.state();
+        (
+            state.store.latest_generation(channel).unwrap(),
+            state.store.holds_newest_key(channel).unwrap(),
+        )
+    };
+    let mut seen_texts = texts(member, channel);
+    seen_texts.sort();
+    (
+        owner(member, channel),
+        members_of(member, channel),
+        generation,
+        holds_newest,
+        seen_texts,
+    )
+}
+
+/// Interleaves the logs one op at a time, in the order the logs are given.
+fn interleaved(logs: &[&Vec<Envelope>]) -> Vec<Envelope> {
+    let longest = logs.iter().map(|log| log.len()).max().unwrap_or(0);
+    (0..longest)
+        .flat_map(|index| logs.iter().filter_map(move |log| log.get(index).cloned()))
+        .collect()
+}
+
+/// The owner log gives every member the same channel whatever order the
+/// authors' ops arrive in (the new owner's before the hand-over that made
+/// her owner, messages before their keys), and when each arrives twice.
+#[tokio::test(flavor = "multi_thread")]
+async fn owner_ops_in_any_order_and_twice_give_the_same_channel() {
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let gus = join(&admin, &root.path().join("gus"), &bucket, "Gus", false).await;
+    let hal = join(&admin, &root.path().join("hal"), &bucket, "Hal", false).await;
+    let ChannelLogs { channel, logs, .. } = three_authors_logs(
+        root.path(),
+        &bucket,
+        &admin,
+        &bob,
+        &carol,
+        &dave,
+        &[&admin, &gus, &hal],
+    )
+    .await;
+    let [bobs, carols, daves] = [&logs[0], &logs[1], &logs[2]];
+    let mut twice = interleaved(&[carols, daves, bobs]);
+    twice.extend(interleaved(&[daves, bobs, carols]));
+
+    for envelope in bobs.iter().chain(carols).chain(daves).cloned() {
+        admin.receive(envelope).unwrap();
+    }
+    for envelope in daves.iter().chain(carols).chain(bobs).cloned() {
+        gus.receive(envelope).unwrap();
+    }
+    for envelope in twice {
+        hal.receive(envelope).unwrap();
+    }
+
+    let seen = channel_seen_by(&admin, &channel);
+    assert_eq!(seen.0, Some(carol.my_id()), "handed over");
+    assert_eq!(seen.4, ["bob before", "carol after", "dave after", "dave before"]);
+    assert_eq!(channel_seen_by(&gus, &channel), seen);
+    assert_eq!(channel_seen_by(&hal, &channel), seen);
+}
+
+/// The owner log's machine, run over the chosen chain's ops, reaches the
+/// same facts the tables hold.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_owner_log_machine_reaches_the_tables_facts() {
+    use crate::private::owner_log::{OwnerLog, Writing, judge_creation, judge_owner_change, owner_effects};
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let gus = join(&admin, &root.path().join("gus"), &bucket, "Gus", false).await;
+    let expected = three_authors_logs(root.path(), &bucket, &admin, &bob, &carol, &dave, &[&gus]).await;
+    let channel = expected.channel.clone();
+    for envelope in expected.logs.iter().flatten().cloned() {
+        gus.receive(envelope).unwrap();
+    }
+    let state = gus.state();
+    let store = &state.store;
+    let chosen = store.chosen_owner_ops(&channel, gus.apply_context()).unwrap();
+    let never_linked = |_: &iroh::PublicKey| Ok(false);
+
+    let mut log = OwnerLog::default();
+    for (verified, body) in &chosen {
+        let writing = Writing {
+            author: &verified.author,
+            seq: verified.seq,
+            generation: body.generation,
+        };
+        let verdict = match &body.op {
+            PrivateOp::Create {
+                commitment: announced,
+                ..
+            } => judge_creation(&log, &channel, writing, &body.op, announced).unwrap(),
+            _ => judge_owner_change(&log, &channel, writing, &body.op, never_linked).unwrap(),
+        };
+        assert!(
+            matches!(verdict, crate::private::owner_log::Verdict::Apply),
+            "the chosen op at seq {} counts on the machine too",
+            verified.seq
+        );
+        let effects = owner_effects(&log, verified.author, verified.seq, &body.op, never_linked).unwrap();
+        log.apply(&verified.author, verified.seq, &effects);
+    }
+
+    assert_three_authors_facts(&log, &expected, &bob, &carol, &admin);
+    assert_three_authors_facts(&store.owner_facts(&channel), &expected, &bob, &carol, &admin);
+    let mut members = log.members();
+    let mut in_tables = store.members_in_owner_order(&channel).unwrap();
+    members.sort_by_key(|member| *member.as_bytes());
+    in_tables.sort_by_key(|member| *member.as_bytes());
+    assert_eq!(members, in_tables);
+}
