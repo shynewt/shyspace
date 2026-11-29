@@ -163,13 +163,18 @@ impl Store {
         }
     }
 
-    /// Tries the waiting ops of `channels` until none moves.
+    /// Tries the waiting ops of `channels` until none moves. While a
+    /// rebuild only replays the log nothing may settle, so there's nothing
+    /// to try: its later phases try every waiting op.
     pub(crate) fn retry_sealed(
         &self,
         channels: &BTreeSet<String>,
         context: ApplyContext<'_>,
     ) -> Result<Applied> {
         let mut applied = Applied::default();
+        if self.settling.get() == Settling::Nothing {
+            return Ok(applied);
+        }
         loop {
             let mut has_progress = false;
             for channel in channels {
