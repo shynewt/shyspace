@@ -1668,20 +1668,15 @@ async fn a_lost_key_reads_what_was_said_before_its_author_moved_on() {
         .receive(member.seal_private(&newer, edit("edited under another key")))
         .unwrap();
 
-    let texts: Vec<String> = carol
-        .messages(&channel, None, 10)
-        .unwrap()
-        .into_iter()
-        .map(|message| message.text)
-        .collect();
-    assert_eq!(
-        texts,
-        [
-            "an op of Carol's",
-            "edited under its own key",
-            "under the newer key"
-        ]
-    );
+    let expected = [
+        "an op of Carol's",
+        "edited under its own key",
+        "under the newer key",
+    ];
+    assert_eq!(texts_in(&carol, &channel), expected);
+    carol.state().store.owe_view_rebuild().unwrap();
+    carol.finish_view_work().unwrap();
+    assert_eq!(texts_in(&carol, &channel), expected, "and after a rebuild");
     // A newcomer's history grant takes the chosen chain's keys only.
     let handed_on: Vec<[u8; 32]> = carol
         .state()
@@ -1777,6 +1772,18 @@ async fn a_leave_sealed_with_a_key_that_turned_out_lost_is_written_again() {
 
     assert!(!members_of(&dave, &channel).contains(&dave.my_id()), "left again");
     assert!(dave.state().store.owed_leaves().unwrap().is_empty());
+    // A rebuild judges the first leave again; the next pass sees Dave is out
+    // and writes nothing more.
+    dave.state().store.owe_view_rebuild().unwrap();
+    dave.finish_view_work().unwrap();
+    assert!(
+        !members_of(&dave, &channel).contains(&dave.my_id()),
+        "and after a rebuild"
+    );
+    let last_seq = dave.state().store.last_seq(&dave.me()).unwrap();
+    dave.tend_private_channels().unwrap();
+    assert!(dave.state().store.owed_leaves().unwrap().is_empty());
+    assert_eq!(dave.state().store.last_seq(&dave.me()).unwrap(), last_seq);
 }
 
 /// A device that sees its person removed on a branch it can't read past
@@ -2707,4 +2714,102 @@ async fn someone_added_after_the_fork_cannot_write_under_a_lost_key() {
     let texts = texts_in(&carol, &channel);
     assert!(texts.contains(&"Dave, there from the start".to_owned()));
     assert!(!texts.contains(&"the admin, added after".to_owned()));
+}
+
+/// A lost key announced as the same generation as the chain's key still
+/// opens its messages, before and after a rebuild: keys go by commitment.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_key_with_the_chain_keys_generation_still_opens_its_messages() {
+    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+    let DecidedFork {
+        channel, lost, chain, ..
+    } = a_decided_fork(&admin, &bob, &carol, &dave).await;
+    assert_eq!(lost.generation, chain.generation);
+
+    let mut member = Forger::new(&dave);
+    for (key, text) in [(&lost, "under the lost key"), (&chain, "under the chain key")] {
+        carol
+            .receive(member.seal_private(key, PrivateOp::Content(message(&dave, &channel, text))))
+            .unwrap();
+    }
+
+    let expected = ["an op of Carol's", "under the lost key", "under the chain key"];
+    assert_eq!(texts_in(&carol, &channel), expected);
+    carol.state().store.owe_view_rebuild().unwrap();
+    carol.finish_view_work().unwrap();
+    assert_eq!(texts_in(&carol, &channel), expected, "and after a rebuild");
+}
+
+/// A lost key granted after the chain was chosen, and announced only then
+/// by the branch that lost, is kept and opens its messages, before and
+/// after a rebuild.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_keys_grant_arriving_after_the_chain_was_chosen_is_kept() {
+    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob
+        .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
+        .unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    carol.send_message(&channel, "an op of Carol's", None).unwrap();
+    let first = newest_key(&carol, &channel);
+    let creation = chosen_op(&carol, &channel, 1);
+    let [lost, chain] = [next_key(&channel, 2), next_key(&channel, 2)];
+    let rotate = |key: &StoredKey| OwnerChange::Rotate {
+        generation: key.generation,
+        commitment: commitment(&key.key),
+    };
+    let mut owner = Forger::new(&bob);
+    carol
+        .receive(owner.seal(forged_grant(&bob, &carol, &channel, 2, chain.key)))
+        .unwrap();
+    let carols_op = OpRef {
+        device: carol.me(),
+        seq: carol.state().store.last_seq(&carol.me()).unwrap(),
+    };
+    keep_by_hand(&carol, &channel, carols_op, creation, rotate(&chain));
+    carol
+        .receive(owner.seal_private(
+            &chain,
+            PrivateOp::Owner {
+                after: carols_op,
+                change: OwnerChange::Add {
+                    invitee: invitee(&admin, &bob),
+                    from_generation: 2,
+                },
+            },
+        ))
+        .unwrap();
+    carol.finish_view_work().unwrap();
+    assert_eq!(chosen_op(&carol, &channel, 2), carols_op, "the chain is chosen");
+
+    // Then the losing branch's key, and the branch itself.
+    carol
+        .receive(owner.seal(forged_grant(&bob, &carol, &channel, 2, lost.key)))
+        .unwrap();
+    carol
+        .receive(owner.seal_private(
+            &first,
+            PrivateOp::Owner {
+                after: creation,
+                change: rotate(&lost),
+            },
+        ))
+        .unwrap();
+    carol
+        .receive(Forger::new(&dave).seal_private(
+            &lost,
+            PrivateOp::Content(message(&dave, &channel, "under the lost key")),
+        ))
+        .unwrap();
+
+    let expected = ["an op of Carol's", "under the lost key"];
+    assert_eq!(texts_in(&carol, &channel), expected);
+    carol.state().store.owe_view_rebuild().unwrap();
+    carol.finish_view_work().unwrap();
+    assert_eq!(texts_in(&carol, &channel), expected, "and after a rebuild");
+    assert_eq!(
+        chosen_op(&carol, &channel, 2),
+        carols_op,
+        "the chain stays chosen"
+    );
 }
