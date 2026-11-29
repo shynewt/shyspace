@@ -1,6 +1,8 @@
 //! Creating private channels and DMs, changing who is in them, and sealing
 //! their content.
 
+use std::cell::Cell;
+
 use anyhow::{Context, Result, bail, ensure};
 use iroh::PublicKey;
 
@@ -14,7 +16,7 @@ use crate::{
     ops::{EntityId, Op, is_owned_by, normalize_channel_name},
     storage::{Ending, Store, StoredKey},
     views::parse_member_id,
-    workspace::{OpMaker, Workspace},
+    workspace::{OpMaker, OwnPrivateOpDidntCount, Workspace},
 };
 
 impl Workspace {
@@ -89,29 +91,32 @@ impl Workspace {
         if is_listed {
             self.rotate(channel, Some(member))?;
         }
-        let (keys, after_seq, latest, position) = {
-            let store = &self.state().store;
-            (
-                store.vouched_keys(channel)?,
-                store.last_seq(&member)?,
-                store.latest_generation(channel)?,
-                store.next_position(channel)?,
-            )
-        };
-        let writing_key = self.writing_key(channel)?;
-        let history: Vec<(u64, ChannelKey)> = keys.iter().map(|key| (key.generation, key.key)).collect();
-        // Written together: a refused add takes its grant back with it.
-        let mut makers = self.grant_makers(channel, &history, &[member], &[])?;
-        let add = self.owner_op_in_form(
-            channel,
-            PrivateOp::Add {
-                invitee: Invitee { member, after_seq },
-                from_generation: latest,
-                position,
-            },
-        )?;
-        makers.push(self.sealed_maker(writing_key, add));
-        self.write_together(makers)
+        self.retrying_a_stale_form(channel, |wrote_named| {
+            let (keys, after_seq, latest, position) = {
+                let store = &self.state().store;
+                (
+                    store.vouched_keys(channel)?,
+                    store.last_seq(&member)?,
+                    store.latest_generation(channel)?,
+                    store.next_position(channel)?,
+                )
+            };
+            let writing_key = self.writing_key(channel)?;
+            let history: Vec<(u64, ChannelKey)> = keys.iter().map(|key| (key.generation, key.key)).collect();
+            // Written together: a refused add takes its grant back with it.
+            let mut makers = self.grant_makers(channel, &history, &[member], &[])?;
+            let add = self.owner_op_in_form(
+                channel,
+                PrivateOp::Add {
+                    invitee: Invitee { member, after_seq },
+                    from_generation: latest,
+                    position,
+                },
+            )?;
+            wrote_named.set(matches!(add, PrivateOp::Owner { .. }));
+            makers.push(self.sealed_maker(writing_key, add));
+            self.write_together(makers)
+        })
     }
 
     /// Removes someone from a private channel you own. They keep what they
@@ -335,17 +340,53 @@ impl Workspace {
         match op {
             Op::Delete { id } if !is_owned_by(&id, &self.me()) => {
                 self.ensure_owner(channel)?;
-                self.write_owner_op(channel, |position| PrivateOp::OwnerDelete { id, position })
+                self.write_owner_op(channel, |position| PrivateOp::OwnerDelete {
+                    id: id.clone(),
+                    position,
+                })
             }
             other => self.write_private(channel, PrivateOp::Content(other)),
         }
     }
 
     /// Writes the channel's next owner op.
-    fn write_owner_op(&self, channel: &str, make_op: impl FnOnce(u64) -> PrivateOp) -> Result<()> {
-        let position = self.state().store.next_position(channel)?;
-        let op = self.owner_op_in_form(channel, make_op(position))?;
-        self.write_private(channel, op)
+    fn write_owner_op(&self, channel: &str, make_op: impl Fn(u64) -> PrivateOp) -> Result<()> {
+        self.retrying_a_stale_form(channel, |wrote_named| {
+            let position = self.state().store.next_position(channel)?;
+            let op = self.owner_op_in_form(channel, make_op(position))?;
+            wrote_named.set(matches!(op, PrivateOp::Owner { .. }));
+            self.write_private(channel, op)
+        })
+    }
+
+    /// Runs `write`, an owner op's write, again once if our own op didn't
+    /// count and the form to write it in changed meanwhile: a link can land
+    /// between reading the form and sealing. A second miss is told plainly.
+    fn retrying_a_stale_form(&self, channel: &str, write: impl Fn(&Cell<bool>) -> Result<()>) -> Result<()> {
+        let didnt_count = |error: &anyhow::Error| error.downcast_ref::<OwnPrivateOpDidntCount>().is_some();
+        let wrote_named = Cell::new(false);
+        match write(&wrote_named) {
+            Err(error) if didnt_count(&error) => {
+                if self.owner_op_must_name_parent(channel)? == wrote_named.get() {
+                    return Err(error);
+                }
+                write(&wrote_named).map_err(|error| match didnt_count(&error) {
+                    true => anyhow::anyhow!("Your change to this channel didn't count; try again."),
+                    false => error,
+                })
+            }
+            other => other,
+        }
+    }
+
+    /// Whether the channel's next owner op must name its parent: the chain
+    /// holds one that does, or this person has a linked device.
+    fn owner_op_must_name_parent(&self, channel: &str) -> Result<bool> {
+        let state = self.state();
+        let next = state.store.next_position(channel)?;
+        let epoch = state.mls.epoch()?;
+        Ok(state.store.has_linked_device_at(&self.my_person(), epoch)?
+            || state.store.chain_names_parents_before(channel, next)?)
     }
 
     /// `numbered`, the channel's next owner op, in the form to write it in:
@@ -353,14 +394,17 @@ impl Workspace {
     /// once this person has a linked device (numbered ones from them don't
     /// count).
     fn owner_op_in_form(&self, channel: &str, numbered: PrivateOp) -> Result<PrivateOp> {
-        let (must_name_parent, chain_end) = {
-            let state = self.state();
-            let store = &state.store;
+        let must_name_parent = self.owner_op_must_name_parent(channel)?;
+        #[cfg(test)]
+        let must_name_parent = must_name_parent
+            && !self
+                .inner
+                .stale_owner_op_form_once
+                .swap(false, std::sync::atomic::Ordering::SeqCst);
+        let chain_end = {
+            let store = &self.state().store;
             let next = store.next_position(channel)?;
-            let epoch = state.mls.epoch()?;
-            let must_name_parent = store.has_linked_device_at(&self.my_person(), epoch)?
-                || store.chain_names_parents_before(channel, next)?;
-            (must_name_parent, store.position_origin(channel, next - 1)?)
+            store.position_origin(channel, next - 1)?
         };
         if !must_name_parent {
             return Ok(numbered);

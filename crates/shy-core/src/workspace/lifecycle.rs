@@ -737,6 +737,8 @@ impl Workspace {
                 tamper_next_grant: Default::default(),
                 #[cfg(test)]
                 refuse_next_sealed_write: Default::default(),
+                #[cfg(test)]
+                stale_owner_op_form_once: Default::default(),
                 forget_on_close: super::reading::ForgetOnClose::new(tokio::runtime::Handle::current()),
             }),
         };

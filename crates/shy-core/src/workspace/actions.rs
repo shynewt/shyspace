@@ -24,6 +24,18 @@ const MAX_MENTION_SCAN: u32 = 500;
 /// to it), inside the transaction that stores it.
 pub(crate) type OpMaker<'a> = Box<dyn FnOnce(&Store, u64) -> Result<Op> + 'a>;
 
+/// Our own private op didn't count on this device, so nothing was written.
+#[derive(Debug)]
+pub(crate) struct OwnPrivateOpDidntCount;
+
+impl std::fmt::Display for OwnPrivateOpDidntCount {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("that isn't allowed in this channel")
+    }
+}
+
+impl std::error::Error for OwnPrivateOpDidntCount {}
+
 impl Workspace {
     /// Seals, stores and applies a local change, then sends it live. The
     /// bucket upload happens on the next sync pass.
@@ -136,10 +148,9 @@ impl Workspace {
                         context,
                     )?;
                     // Our own private op must count, or nobody else would see it.
-                    ensure!(
-                        !is_sealed || store.is_private_applied(&author, seq)?,
-                        "that isn't allowed in this channel"
-                    );
+                    if is_sealed && !store.is_private_applied(&author, seq)? {
+                        return Err(anyhow::Error::new(OwnPrivateOpDidntCount));
+                    }
                     store.insert_applied(&envelope, false)?;
                     changes.extend(applied.changes);
                     if applied.needs_rebuild {

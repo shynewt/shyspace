@@ -1115,3 +1115,36 @@ async fn an_op_hiding_a_key_below_a_fork_stops_the_chain_at_the_fork() {
     );
     assert_every_kept_op_reaches_the_creation(&carol, &channel);
 }
+
+/// A link landing between reading an owner op's form and sealing it leaves
+/// a numbered op that doesn't count; the write reads the form again once
+/// and succeeds with an op naming its parent.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_op_written_in_a_stale_form_is_written_again_and_counts() {
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let _phone = link_device(&admin, &bob, &root.path().join("bobs-phone"), &bucket).await;
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let stale_next = || {
+        bob.inner
+            .stale_owner_op_form_once
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    };
+
+    stale_next();
+    bob.rotate_private_channel_key(&channel).unwrap();
+    stale_next();
+    bob.add_to_private_channel(&channel, &dave.my_id()).unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+
+    assert_eq!(carol.state().store.latest_generation(&channel).unwrap(), 2);
+    assert!(members_of(&carol, &channel).contains(&dave.my_id()));
+    assert!(
+        carol
+            .state()
+            .store
+            .chain_names_parents_before(&channel, 4)
+            .unwrap()
+    );
+}
