@@ -886,3 +886,39 @@ async fn a_welcome_stops_being_put_up_after_seven_days_or_once_its_device_is_rem
         assert!(reply(&bucket, asked, "welcome").await.is_none());
     }
 }
+
+/// The voucher's check before a code counts a link another of the person's
+/// devices is waiting on, not only its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_code_counts_links_waiting_on_the_persons_other_devices() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let laptop = link_device(&admin, &bob, &root.path().join("laptop"), &bucket).await;
+    let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
+    let tablet = link_device(&admin, &bob, &root.path().join("tablet"), &bucket).await;
+    sync_all(&[&admin, &bob, &laptop, &phone, &tablet]).await;
+    let mut laptops = Forger::new(&laptop);
+    let _waiting = ask_to_link(&laptop, &mut laptops, &root.path().join("watch"), &bob).await;
+
+    let refused = bob.create_test_link_code().unwrap_err();
+
+    assert!(format!("{refused:#}").contains("5 devices"), "{refused:#}");
+}
+
+/// ... and today's tries from all of them, refused or cancelled ones too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_code_counts_the_days_tries_from_the_persons_other_devices() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let laptop = link_device(&admin, &bob, &root.path().join("laptop"), &bucket).await;
+    sync_all(&[&admin, &bob, &laptop]).await;
+    let mut laptops = Forger::new(&laptop);
+    for n in 0..4 {
+        let asked = ask_to_link(&laptop, &mut laptops, &root.path().join(format!("try-{n}")), &bob).await;
+        bob.remove_my_device(&crate::views::member_id(&asked.device))
+            .await
+            .unwrap();
+    }
+
+    let refused = bob.create_test_link_code().unwrap_err();
+
+    assert!(format!("{refused:#}").contains("today"), "{refused:#}");
+}

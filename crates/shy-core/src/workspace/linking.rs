@@ -136,19 +136,17 @@ impl Workspace {
     /// would be refused never hands anything over.
     fn ensure_may_link(&self) -> Result<()> {
         let person = self.my_person();
+        let day_ago = now_ms()? - crate::membership::admin::LINK_WINDOW_MS;
+        // From the person's link requests, whichever of their devices made
+        // them: those still waiting count as devices, and every one asked
+        // today, added, refused or cancelled, as a try.
+        let mut waiting = 0;
+        for (device, _) in self.my_linking_devices()? {
+            waiting += usize::from(!self.has_asked_to_remove(&device)?);
+        }
+        let tried_today = self.links_tried_since(day_ago)?;
         let state = self.state();
         ensure!(state.mls.is_active(), "this device isn't in the workspace");
-        let day_ago = now_ms()? - crate::membership::admin::LINK_WINDOW_MS;
-        // Links not added yet: those still waiting count as devices, and
-        // every one confirmed today, refused or not, as a try.
-        let (mut waiting, mut tried_today) = (0, 0);
-        for link in state.store.pending_links()? {
-            if state.store.was_ever_member(&link.request.device)? {
-                continue;
-            }
-            waiting += usize::from(!link.is_refused);
-            tried_today += usize::from(link.until_ms - PENDING_LINK_LIFETIME_MS >= day_ago);
-        }
         let mut devices = 0;
         for device in state.store.devices_of(&person)? {
             if state.mls.is_member(&device)? {
@@ -160,8 +158,7 @@ impl Workspace {
             "you already have {MAX_DEVICES_PER_PERSON} devices; remove one to link another"
         );
         ensure!(
-            state.store.links_since(&person, day_ago)? + tried_today
-                < crate::membership::admin::MAX_LINKS_PER_DAY,
+            tried_today < crate::membership::admin::MAX_LINKS_PER_DAY,
             "you've linked several devices today; try again tomorrow"
         );
         Ok(())

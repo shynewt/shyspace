@@ -249,7 +249,7 @@ impl Workspace {
     /// never members, with when the link was written; a link this device
     /// knows was refused is left out. Those the person asked to remove
     /// since are still here, so asking again finds them.
-    fn my_linking_devices(&self) -> Result<Vec<(PublicKey, i64)>> {
+    pub(super) fn my_linking_devices(&self) -> Result<Vec<(PublicKey, i64)>> {
         let person = self.my_person();
         let since = now_ms()? - LINKING_LIFETIME_MS;
         let state = self.state();
@@ -281,6 +281,29 @@ impl Workspace {
             }
         }
         Ok(linking)
+    }
+
+    /// How many devices were linked to the person at or after `since_ms`,
+    /// or asked for by one of their devices and never added (refused,
+    /// cancelled or still waiting): each is a try.
+    pub(super) fn links_tried_since(&self, since_ms: i64) -> Result<usize> {
+        let person = self.my_person();
+        let state = self.state();
+        let mut not_added: Vec<PublicKey> = Vec::new();
+        for change in state.store.device_changes()? {
+            let DeviceChange::Link { certificate, .. } = &change.change else {
+                continue;
+            };
+            let device = certificate.device;
+            if change.person == person
+                && change.shown_ms >= since_ms
+                && !not_added.contains(&device)
+                && !state.store.was_ever_member(&device)?
+            {
+                not_added.push(device);
+            }
+        }
+        Ok(state.store.links_since(&person, since_ms)? + not_added.len())
     }
 
     /// Your devices that are members now, your first device first.
