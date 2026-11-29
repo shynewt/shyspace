@@ -153,6 +153,10 @@ impl Layout {
     }
 }
 
+/// The longest `close_all` waits for link steps to let go, inside the
+/// desktop's limit for quitting.
+pub(crate) const STEP_ENDS_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+
 pub struct Workspaces {
     layout: Layout,
     keys: DeviceKeys,
@@ -164,6 +168,9 @@ pub struct Workspaces {
     settings_file: Arc<DeviceSettingsFile>,
     /// This device's link to a person, if one is in progress.
     link: Mutex<linking::LinkSlot>,
+    /// The tasks that end link steps. Until one ends, it can still hold
+    /// what its step had, a reading workspace and its folder's lock among it.
+    step_ends: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     /// What tests make links do: reach the in-memory bucket, fail, pause.
     #[cfg(test)]
     test_link_hooks: Mutex<linking::TestLinkHooks>,
@@ -207,6 +214,7 @@ impl Workspaces {
             open: Mutex::default(),
             settings_file,
             link: Mutex::default(),
+            step_ends: Mutex::default(),
             #[cfg(test)]
             test_link_hooks: Mutex::default(),
         }
@@ -608,9 +616,17 @@ impl Workspaces {
 
     /// Takes every workspace out of the open ones, for the caller to shut
     /// down; `open_all` opens them again. A link in progress is put aside,
-    /// kept on disk for `resume_link`.
-    pub fn close_all(&self) -> Vec<Workspace> {
+    /// kept on disk for `resume_link`, and this waits until its steps have
+    /// let go of everything, so the folders they held are free again, but
+    /// no longer than [`STEP_ENDS_LIMIT`]: quitting must stay quick.
+    pub async fn close_all(&self) -> Vec<Workspace> {
         self.put_link_aside();
+        if tokio::time::timeout(STEP_ENDS_LIMIT, self.wait_for_step_ends())
+            .await
+            .is_err()
+        {
+            tracing::warn!("closing before a link step let go; its link stays on disk");
+        }
         std::mem::take(&mut *self.open_lock())
     }
 

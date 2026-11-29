@@ -263,7 +263,7 @@ async fn a_keystore_that_loses_sight_of_a_key_never_gets_a_new_one_for_existing_
         .unwrap();
     let account = format!("device-key-{}", acme.workspace_id());
     drop(acme);
-    for workspace in workspaces.close_all() {
+    for workspace in workspaces.close_all().await {
         workspace.shutdown().await.unwrap();
     }
     drop(workspaces);
@@ -314,7 +314,7 @@ async fn an_app_keystore_holds_one_key_per_workspace_until_it_is_left() {
     let mut expected = vec![format!("device-key-{acme_id}"), format!("device-key-{beta_id}")];
     expected.sort();
     assert_eq!(store.accounts(), expected);
-    for workspace in workspaces.close_all() {
+    for workspace in workspaces.close_all().await {
         workspace.shutdown().await.unwrap();
     }
     drop(workspaces);
@@ -324,7 +324,7 @@ async fn an_app_keystore_holds_one_key_per_workspace_until_it_is_left() {
     assert!(opened.failed.is_empty(), "{:?}", opened.failed);
     assert_eq!(opened.workspaces.len(), 2);
     drop(opened);
-    for workspace in reopened.close_all() {
+    for workspace in reopened.close_all().await {
         workspace.shutdown().await.unwrap();
     }
     reopened.leave(&acme_id).await.unwrap();

@@ -2113,7 +2113,7 @@ async fn the_app_picks_a_reading_link_up_after_a_restart() {
             };
             bob.confirm_link(&shown).await.unwrap();
             drop(device.wait_for_link_handover().await.unwrap());
-            drop(device.close_all());
+            drop(device.close_all().await);
         }
         let device = app_on_new_device(root.path(), &bucket);
 
@@ -2376,13 +2376,93 @@ async fn app_reading(
     voucher: &Workspace,
 ) -> (std::sync::Arc<crate::workspaces::Workspaces>, LinkCode) {
     let device = app_on_new_device(root, bucket);
+    let code = read_through(&device, voucher).await;
+    (device, code)
+}
+
+/// Links `device` to `voucher`'s person until it reads.
+async fn read_through(
+    device: &std::sync::Arc<crate::workspaces::Workspaces>,
+    voucher: &Workspace,
+) -> LinkCode {
     let code = voucher.create_test_link_code().unwrap();
-    let CheckOnNewDevice::Code(shown) = begin_in_app(&device, voucher, &code).await else {
+    let CheckOnNewDevice::Code(shown) = begin_in_app(device, voucher, &code).await else {
         panic!("the number to show");
     };
     voucher.confirm_link(&shown).await.unwrap();
     drop(device.wait_for_link_handover().await.unwrap());
-    (device, code)
+    code
+}
+
+const SLOW_STEP_END: std::time::Duration = std::time::Duration::from_millis(700);
+
+/// Closing everything waits until the last step lets go of the reading
+/// workspace, so the next start finds its folder free.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_picks_up_right_after_closing_even_when_its_step_ends_slowly() {
+    within(async {
+        let (root, bucket, _admin, bob) = admin_and_bob().await;
+        let device = app_on_new_device(root.path(), &bucket);
+        device.change_test_link_hooks(|hooks| hooks.slow_step_ends = Some(SLOW_STEP_END));
+        read_through(&device, &bob).await;
+
+        drop(device.close_all().await);
+        drop(device);
+
+        let device = app_on_new_device(root.path(), &bucket);
+        assert!(matches!(
+            device.resume_link().await.unwrap(),
+            Some(crate::workspaces::ResumedLinkStep::Reading(_))
+        ));
+    })
+    .await;
+}
+
+/// Closing everything waits for a step that takes too long to let go no
+/// longer than its limit, and the link stays on disk.
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_waits_for_a_slow_step_no_longer_than_its_limit() {
+    within(async {
+        let (root, bucket, _admin, bob) = admin_and_bob().await;
+        let device = app_on_new_device(root.path(), &bucket);
+        let limit = crate::workspaces::STEP_ENDS_LIMIT;
+        device.change_test_link_hooks(|hooks| hooks.slow_step_ends = Some(limit * 2));
+        read_through(&device, &bob).await;
+
+        let started = std::time::Instant::now();
+        drop(device.close_all().await);
+
+        assert!(started.elapsed() < limit + limit / 2, "{:?}", started.elapsed());
+        assert!(device.has_link_in_progress().unwrap(), "the link stays on disk");
+    })
+    .await;
+}
+
+/// Closing everything while a step runs waits until the stopped step has
+/// let go of the reading workspace.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_picks_up_right_after_closing_during_a_step_that_stops_slowly() {
+    within(async {
+        let (root, bucket, _admin, bob) = admin_and_bob().await;
+        let (device, _code) = app_reading(root.path(), &bucket, &bob).await;
+        device.change_test_link_hooks(|hooks| hooks.slow_step_ends = Some(SLOW_STEP_END));
+        let waited = tokio::time::timeout(
+            std::time::Duration::from_millis(400),
+            device.wait_until_linked(Networking::Offline),
+        )
+        .await;
+        assert!(waited.is_err(), "the step still runs");
+
+        drop(device.close_all().await);
+        drop(device);
+
+        let device = app_on_new_device(root.path(), &bucket);
+        assert!(matches!(
+            device.resume_link().await.unwrap(),
+            Some(crate::workspaces::ResumedLinkStep::Reading(_))
+        ));
+    })
+    .await;
 }
 
 /// A screen that stops waiting doesn't stop the step: the link can still
@@ -2438,7 +2518,7 @@ async fn a_new_link_is_refused_while_one_is_on_disk() {
         let (root, bucket, _admin, bob) = admin_and_bob().await;
         {
             let (device, _code) = app_reading(root.path(), &bucket, &bob).await;
-            drop(device.close_all());
+            drop(device.close_all().await);
             drop(device);
         }
         let device = app_on_new_device(root.path(), &bucket);
@@ -2591,7 +2671,7 @@ async fn a_link_picked_up_with_its_storage_out_of_reach_is_kept() {
             let CheckOnNewDevice::Code(shown) = begin_in_app(&device, &bob, &code).await else {
                 panic!("the number to show");
             };
-            drop(device.close_all());
+            drop(device.close_all().await);
             shown
         };
         let device = app_on_new_device(root.path(), &bucket);
@@ -2631,7 +2711,7 @@ async fn a_link_picked_up_after_someone_else_used_its_code_is_wiped_and_says_so(
                 tokio::spawn(async move { device.begin_link(&pasted, Platform::Linux).await })
             };
             until_requested(&bucket, &code).await;
-            drop(device.close_all());
+            drop(device.close_all().await);
             assert!(begun.await.unwrap().is_err(), "the step was put aside");
         }
         let _intruder = ask_through(&code, &root.path().join("intruder"), &bucket).await;
@@ -2769,7 +2849,7 @@ async fn closing_the_app_during_a_wait_keeps_the_link_for_the_next_start() {
         };
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
-        drop(closed.close_all());
+        drop(closed.close_all().await);
 
         let put_aside = waiting.await.unwrap().err().unwrap();
         assert!(format!("{put_aside:#}").contains("next start"), "{put_aside:#}");
@@ -2883,7 +2963,7 @@ async fn a_link_picked_up_before_its_request_was_opened_says_so_and_asks_again()
                 tokio::spawn(async move { device.begin_link(&pasted, Platform::Linux).await })
             };
             until_requested(&bucket, &code).await;
-            drop(device.close_all());
+            drop(device.close_all().await);
             assert!(begun.await.unwrap().is_err());
         }
         let device = app_on_new_device(root.path(), &bucket);
@@ -2927,7 +3007,7 @@ async fn a_stop_meeting_the_app_closing_says_the_link_was_put_aside() {
         };
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
-        drop(device.close_all());
+        drop(device.close_all().await);
 
         assert!(matches!(
             stopping.await.unwrap().unwrap(),
@@ -2951,7 +3031,7 @@ async fn the_app_can_tell_whether_a_link_is_in_progress() {
             assert!(!device.has_link_in_progress().unwrap());
             begin_in_app(&device, &bob, &code).await;
             assert!(device.has_link_in_progress().unwrap());
-            drop(device.close_all());
+            drop(device.close_all().await);
         }
         let device = app_on_new_device(root.path(), &bucket);
         assert!(

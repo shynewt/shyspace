@@ -165,6 +165,40 @@ pub(crate) struct TestLinkHooks {
     pub settle_gate: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Semaphore>)>,
     /// The next step panics.
     pub panics_next_step: bool,
+    /// Each step takes this long to let go of what it holds once it ends or
+    /// is stopped, as if dropping it were slow.
+    pub slow_step_ends: Option<std::time::Duration>,
+}
+
+/// Sleeps as it drops, holding up whatever drops after it.
+#[cfg(test)]
+struct SlowDrop(std::time::Duration);
+
+#[cfg(test)]
+impl Drop for SlowDrop {
+    fn drop(&mut self) {
+        std::thread::sleep(self.0);
+    }
+}
+
+/// A step that, when dropped, sleeps before dropping what it holds.
+#[cfg(test)]
+struct SlowToDrop {
+    /// Declared first, so it drops (and sleeps) before the step does.
+    _slow: Option<SlowDrop>,
+    step: std::pin::Pin<Box<dyn std::future::Future<Output = (LinkSlot, StepOutcome)> + Send>>,
+}
+
+#[cfg(test)]
+impl std::future::Future for SlowToDrop {
+    type Output = (LinkSlot, StepOutcome);
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        self.step.as_mut().poll(context)
+    }
 }
 
 /// What a caller does with a step, decided under the slot's lock.
@@ -546,6 +580,12 @@ impl Workspaces {
         step: impl std::future::Future<Output = (LinkSlot, StepOutcome)> + Send + 'static,
     ) {
         #[cfg(test)]
+        let slow_end = self
+            .test_link_hooks
+            .lock()
+            .ok()
+            .and_then(|hooks| hooks.slow_step_ends);
+        #[cfg(test)]
         let step = self.with_test_hooks(step);
         let running = {
             let mut slot = self.link_lock();
@@ -562,7 +602,7 @@ impl Workspaces {
             task
         };
         let workspaces = self.clone();
-        tokio::spawn(async move {
+        let end = tokio::spawn(async move {
             let (next, ended) = match running.await {
                 Ok(done) => done,
                 Err(error) if error.is_cancelled() => (LinkSlot::Idle, StepOutcome::PutAside),
@@ -576,7 +616,31 @@ impl Workspaces {
             };
             workspaces.settle(id, next);
             tell.send_replace(Some(ended));
+            #[cfg(test)]
+            if let Some(slow_end) = slow_end {
+                tokio::time::sleep(slow_end).await;
+            }
         });
+        let mut ends = self.step_ends_lock();
+        ends.retain(|end| !end.is_finished());
+        ends.push(end);
+    }
+
+    /// Waits until every step's task has ended, and with it let go of what
+    /// the step held. A task that panicked let go too, as it unwound.
+    pub(super) async fn wait_for_step_ends(&self) {
+        let ends = std::mem::take(&mut *self.step_ends_lock());
+        for end in ends {
+            if let Err(error) = end.await {
+                tracing::error!("a link step's end stopped unexpectedly: {error}");
+            }
+        }
+    }
+
+    fn step_ends_lock(&self) -> std::sync::MutexGuard<'_, Vec<tokio::task::JoinHandle<()>>> {
+        self.step_ends
+            .lock()
+            .expect("link step ends lock poisoned by an earlier panic")
     }
 
     /// Leaves the slot at `next` if it still holds step `id`; otherwise the
@@ -663,28 +727,32 @@ impl Workspaces {
         self.change_test_link_hooks(|hooks| hooks.bucket = Some(bucket));
     }
 
-    /// `step`, made to panic, or to wait at the settle gate, as the test
-    /// hooks say.
+    /// `step`, made to panic, to wait at the settle gate, or to drop
+    /// slowly, as the test hooks say.
     #[cfg(test)]
     fn with_test_hooks(
         &self,
         step: impl std::future::Future<Output = (LinkSlot, StepOutcome)> + Send + 'static,
     ) -> impl std::future::Future<Output = (LinkSlot, StepOutcome)> + Send + 'static {
-        let (panics, gate) = match self.test_link_hooks.lock() {
+        let (panics, gate, slow_end) = match self.test_link_hooks.lock() {
             Ok(mut hooks) => (
                 std::mem::take(&mut hooks.panics_next_step),
                 hooks.settle_gate.clone(),
+                hooks.slow_step_ends.map(SlowDrop),
             ),
-            Err(_) => (false, None),
+            Err(_) => (false, None, None),
         };
-        async move {
-            assert!(!panics, "a simulated panic in a link step");
-            let ended = step.await;
-            if let Some((reached, release)) = gate {
-                reached.notify_one();
-                drop(release.acquire().await);
-            }
-            ended
+        SlowToDrop {
+            _slow: slow_end,
+            step: Box::pin(async move {
+                assert!(!panics, "a simulated panic in a link step");
+                let ended = step.await;
+                if let Some((reached, release)) = gate {
+                    reached.notify_one();
+                    drop(release.acquire().await);
+                }
+                ended
+            }),
         }
     }
 

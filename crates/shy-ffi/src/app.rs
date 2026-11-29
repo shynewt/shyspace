@@ -126,7 +126,7 @@ impl ShyApp {
         let workspaces = self.workspaces.clone();
         run(async move {
             let mut failures = Vec::new();
-            for workspace in workspaces.close_all() {
+            for workspace in workspaces.close_all().await {
                 let workspace_id = workspace.workspace_id().to_owned();
                 if let Err(error) = workspace.shutdown().await {
                     failures.push(format!("{workspace_id}: {error:#}"));

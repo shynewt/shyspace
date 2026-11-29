@@ -1409,7 +1409,7 @@ fn on_run_event(app: &AppHandle, event: tauri::RunEvent) {
 /// `EXIT_UPLOAD_LIMIT`.
 fn upload_before_exit(app: &AppHandle) {
     tauri::async_runtime::block_on(async {
-        let workspaces = app.state::<AppState>().workspaces.close_all();
+        let workspaces = app.state::<AppState>().workspaces.close_all().await;
         shut_down(workspaces).await;
     });
 }

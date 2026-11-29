@@ -220,7 +220,7 @@ async fn take_unless_in_huddle(state: &AppState) -> Result<Vec<Workspace>, InHud
     if is_in_huddle(state).await {
         return Err(InHuddle);
     }
-    Ok(state.workspaces.close_all())
+    Ok(state.workspaces.close_all().await)
 }
 
 #[cfg(test)]
