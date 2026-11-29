@@ -260,7 +260,8 @@ test("a recheck that's only busy keeps waiting, and the number still comes", asy
   });
   await page.goto("?start=onboarding");
 
-  await expect(page.getByText("On your other device, tap this number")).toBeVisible();
+  // Two rechecks, 2 s apart: the busy one, then the one with the number.
+  await expect(page.getByText("On your other device, tap this number")).toBeVisible({ timeout: 10_000 });
   await expect(page.getByText(/busy with another step/)).toHaveCount(0);
 });
 
