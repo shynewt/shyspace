@@ -224,7 +224,19 @@ impl Store {
             self.settling.set(phase);
             match phase {
                 Settling::Nothing => self.replay_log(context),
-                _ => self.retry_sealed(&self.waiting_channels()?, context).map(drop),
+                _ => {
+                    let applied = self.retry_sealed(&self.waiting_channels()?, context)?;
+                    // Each phase settles in its authors' order, so nothing in
+                    // it can make an op already settled not count.
+                    debug_assert!(
+                        !applied.needs_rebuild,
+                        "a rebuild's replay asked for another rebuild"
+                    );
+                    if applied.needs_rebuild {
+                        warn!("a rebuild's replay asked for another rebuild");
+                    }
+                    Ok(())
+                }
             }
         });
         self.settling.set(Settling::Everything);

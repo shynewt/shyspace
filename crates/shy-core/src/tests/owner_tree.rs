@@ -2813,3 +2813,94 @@ async fn a_lost_keys_grant_arriving_after_the_chain_was_chosen_is_kept() {
         "the chain stays chosen"
     );
 }
+
+/// What Carol shows after Dave reacts under a newer chain key to Bob's
+/// message, then writes under a lost key from earlier in the tree, Bob's
+/// message arriving before or after both; then again after a rebuild.
+async fn a_lost_key_message_after_a_waiting_reaction(arrival: Arrival) -> [(Vec<String>, u32); 2] {
+    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+    let DecidedFork {
+        channel,
+        lost,
+        chain,
+        mut owner,
+    } = a_decided_fork(&admin, &bob, &carol, &dave).await;
+    let newer = next_key(&channel, 3);
+    carol
+        .receive(owner.seal(forged_grant(&bob, &carol, &channel, 3, newer.key)))
+        .unwrap();
+    let end = chosen_op(&carol, &channel, 3);
+    carol
+        .receive(owner.seal_private(
+            &chain,
+            PrivateOp::Owner {
+                after: end,
+                change: OwnerChange::Rotate {
+                    generation: 3,
+                    commitment: commitment(&newer.key),
+                },
+            },
+        ))
+        .unwrap();
+    carol.finish_view_work().unwrap();
+
+    let target = message(&bob, &channel, "Bob's message");
+    let crate::ops::Op::Message { id, .. } = &target else {
+        unreachable!("a message")
+    };
+    let reaction = PrivateOp::Content(crate::ops::Op::Reaction {
+        message: id.clone(),
+        emoji: "👍".into(),
+        active: true,
+    });
+    let target = owner.seal_private(&newer, PrivateOp::Content(target.clone()));
+    let mut member = Forger::new(&dave);
+    let daves = [
+        member.seal_private(&newer, reaction),
+        member.seal_private(
+            &lost,
+            PrivateOp::Content(message(&dave, &channel, "lost key, after")),
+        ),
+    ];
+    match arrival {
+        Arrival::TargetFirst => {
+            carol.receive(target).unwrap();
+            for envelope in daves {
+                carol.receive(envelope).unwrap();
+            }
+        }
+        Arrival::ReactionsFirst => {
+            for envelope in daves {
+                carol.receive(envelope).unwrap();
+            }
+            carol.receive(target).unwrap();
+        }
+    }
+    let shown = |carol: &Workspace| {
+        let messages = carol.messages(&channel, None, 10).unwrap();
+        let reactions = messages
+            .iter()
+            .filter(|message| message.text == "Bob's message")
+            .flat_map(|message| &message.reactions)
+            .map(|reaction| reaction.count)
+            .sum();
+        let texts = messages.into_iter().map(|message| message.text).collect();
+        (texts, reactions)
+    };
+    let before = shown(&carol);
+    carol.state().store.owe_view_rebuild().unwrap();
+    carol.finish_view_work().unwrap();
+    [before, shown(&carol)]
+}
+
+/// The lost-key limit sees an earlier op of the author that had to wait for
+/// something else, in any arrival order and in a rebuild's replay.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_lost_key_limit_waits_for_the_authors_earlier_ops() {
+    for arrival in [Arrival::TargetFirst, Arrival::ReactionsFirst] {
+        for (texts, reactions) in a_lost_key_message_after_a_waiting_reaction(arrival).await {
+            assert_eq!(texts, ["an op of Carol's", "Bob's message"]);
+            assert_eq!(reactions, 1);
+        }
+    }
+}

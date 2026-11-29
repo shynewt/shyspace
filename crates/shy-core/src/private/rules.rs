@@ -96,9 +96,11 @@ impl Store {
             // Touching a message sealed with this same key always may be.
             let is_on_its_own_message = target_key.is_some_and(|(key, _)| key == sealed_with);
             if !is_on_its_own_message {
-                // The author's earlier op under the key the chain stopped at
-                // may be waiting for it.
-                if self.is_chain_stopped(channel)? {
+                // The limit must see every earlier op of its author: one may
+                // still wait here, or for the key the chain stopped at.
+                if self.is_chain_stopped(channel)?
+                    || self.has_earlier_waiting_in(channel, &verified.author, verified.seq)?
+                {
                     return Ok(Verdict::Wait);
                 }
                 if self.used_a_later_chain_key_before(

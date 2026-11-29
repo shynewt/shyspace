@@ -182,6 +182,14 @@ impl Store {
         Ok(Some((sealed_with, lost_position.is_some())))
     }
 
+    /// Whether an op `author` wrote before `seq` waits in `channel`.
+    pub(crate) fn has_earlier_waiting_in(&self, channel: &str, author: &PublicKey, seq: u64) -> Result<bool> {
+        self.exists(
+            "SELECT 1 FROM sealed_pending WHERE channel = ? AND author = ? AND seq < ?",
+            params![channel, author.as_bytes(), seq],
+        )
+    }
+
     /// Whether `author` had an op count in `channel` after `seq`, sealed
     /// with a lost key whose op sits before `position`.
     pub(crate) fn used_a_lost_key_after(
