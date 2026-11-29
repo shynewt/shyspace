@@ -59,6 +59,24 @@ class AndroidDeviceKeyStoreTest {
     }
 
     @Test
+    fun theKeyOfALinkInProgressIsKeptLikeAnyOther() {
+        val store = store()
+
+        store.create("device-key-3ffdc.linking", secret)
+
+        assertArrayEquals(secret, store.read("device-key-3ffdc.linking"))
+    }
+
+    @Test
+    fun aNameThatCouldLeaveTheFolderOrHideIsRefusedSayingWhy() {
+        val store = store()
+        for (name in listOf("../device-key-abc", "device-key/abc", ".", "..", ".hidden")) {
+            val refused = assertThrows(DeviceKeyStoreException.Failed::class.java) { store.read(name) }
+            assertEquals("$name isn't a key name", refused.reason)
+        }
+    }
+
+    @Test
     fun anExistingSecretIsNeverReplaced() {
         val store = store()
         store.create("device-key-abc", secret)

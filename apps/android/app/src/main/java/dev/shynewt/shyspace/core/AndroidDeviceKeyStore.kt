@@ -35,8 +35,9 @@ interface SecretSealer {
  */
 class AndroidDeviceKeyStore(private val folder: File, private val sealer: SecretSealer) : DeviceKeyStore {
     override fun read(account: String): ByteArray? {
+        val file = fileFor(account)
         val sealed = try {
-            Files.readAllBytes(fileFor(account).toPath())
+            Files.readAllBytes(file.toPath())
         } catch (error: NoSuchFileException) {
             return null
         } catch (error: Exception) {
@@ -123,7 +124,9 @@ class AndroidDeviceKeyStore(private val folder: File, private val sealer: Secret
 
     private companion object {
         const val SEALED = ".sealed"
-        val PLAIN_NAME = Regex("[A-Za-z0-9_-]{1,128}")
+        // Letters, digits, '_', '-' and '.', as the core's names use ("device-key-<id>.linking"),
+        // but never a leading dot: no "..", no hidden file, and no '/' to leave the folder.
+        val PLAIN_NAME = Regex("[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}")
 
         /** One writer at a time, across every instance in the process. */
         val writeLock = Any()
