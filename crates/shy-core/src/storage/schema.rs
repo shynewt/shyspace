@@ -22,7 +22,14 @@ const MIGRATIONS: &[&str] = &[
     DEVICE_CHANGES,
     DEVICE_ACTIONS,
     PENDING_LINKS,
+    PENDING_LINK_HANDOVERS,
 ];
+
+/// The hand-over a confirmed link first put up, so the one put back is the
+/// same, never one sealed again later with newer keys.
+const PENDING_LINK_HANDOVERS: &str = r#"
+ALTER TABLE pending_links ADD COLUMN handover BLOB;
+"#;
 
 /// The workspace's icon and default look, set by the admin.
 const WORKSPACE_LOOK: &str = r#"

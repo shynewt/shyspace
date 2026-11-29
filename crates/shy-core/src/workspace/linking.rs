@@ -345,6 +345,7 @@ impl Workspace {
             is_refused: false,
             are_slots_deleted: false,
             until_ms: now + PENDING_LINK_LIFETIME_MS,
+            handover: None,
         };
         let _one_at_a_time = self.inner.pending_links_lock.lock().await;
         {
@@ -380,10 +381,21 @@ impl Workspace {
         if pending.is_handed_over || now_ms()? >= pending.answer_until_ms {
             return Ok(());
         }
-        let handover = self.handover_for(&pending)?;
-        let sealed = seal_handover(&self.inner.identity, &pending.code, &pending.request, &handover)?;
+        // Sealed once and kept: one put back later must not carry keys or
+        // settings from after the first.
+        let answer = match &pending.handover {
+            Some(answer) => answer.clone(),
+            None => {
+                let handover = self.handover_for(&pending)?;
+                let sealed = seal_handover(&self.inner.identity, &pending.code, &pending.request, &handover)?;
+                let answer = Answer::Handover(sealed).encode()?;
+                pending.handover = Some(answer.clone());
+                self.state().store.put_pending_link(&pending)?;
+                answer
+            }
+        };
         self.bucket()
-            .put_link_slot(&pending.code.token, "answer", Answer::Handover(sealed).encode()?)
+            .put_link_slot(&pending.code.token, "answer", answer)
             .await
             .context("handing the new device what it needs")?;
         pending.is_handed_over = true;

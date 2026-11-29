@@ -47,25 +47,21 @@ impl Workspace {
         if !link.is_refused && !link.is_handed_over {
             return self.finish_or_cancel(link).await;
         }
-        // Someone with the bucket keys may have taken the hand-over away
-        // while the new device can still read it: it goes up again.
-        if !link.is_refused && now < link.answer_until_ms && !self.is_handover_up(&link).await? {
-            link.is_handed_over = false;
-            return self.finish_pending_link(link).await;
-        }
-        if self.state().store.was_ever_member(&device)? {
-            // The new device may not have fetched its hand-over yet: the slots
-            // stay while the answer link works, then go with the record.
-            if now < link.answer_until_ms {
-                return Ok(());
+        let is_added = self.state().store.was_ever_member(&device)?;
+        // The admin's answer first: emptying the answer slot each pass
+        // must not keep this device from reading a refusal.
+        if !link.is_refused && !is_added {
+            // A re-vouch saved without its request op (a passing error, or
+            // a crash between the two) asks now.
+            if !self.has_asked_to_link(&link)? {
+                self.write(Op::DeviceChange {
+                    change: DeviceChange::Link {
+                        token,
+                        linked: link.request.linked.clone(),
+                        certificate: Box::new(link.certificate.clone()),
+                    },
+                })?;
             }
-            self.delete_link_slots(&link).await?;
-            self.bucket()
-                .delete_link_reply(&token, &device, "outcome")
-                .await?;
-            return self.state().store.delete_pending_link(&token);
-        }
-        if !link.is_refused {
             match self.signed_outcome(&link).await? {
                 Some(Reason::Stale) => return self.vouch_again(link).await,
                 Some(_) => {
@@ -84,6 +80,24 @@ impl Workspace {
                 }
                 None => {}
             }
+        }
+        // Someone with the bucket keys may have taken the hand-over away
+        // while the new device can still read it: the same one goes up again.
+        if !link.is_refused && now < link.answer_until_ms && !self.is_handover_up(&link).await? {
+            link.is_handed_over = false;
+            return self.finish_pending_link(link).await;
+        }
+        if is_added {
+            // The new device may not have fetched its hand-over yet: the slots
+            // stay while the answer link works, then go with the record.
+            if now < link.answer_until_ms {
+                return Ok(());
+            }
+            self.delete_link_slots(&link).await?;
+            self.bucket()
+                .delete_link_reply(&token, &device, "outcome")
+                .await?;
+            return self.state().store.delete_pending_link(&token);
         }
         if now >= link.answer_until_ms && !link.are_slots_deleted {
             self.delete_link_slots(&link).await?;

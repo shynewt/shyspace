@@ -3081,3 +3081,90 @@ async fn a_hand_over_the_voucher_did_not_sign_is_ignored() {
     })
     .await;
 }
+
+/// Brings `voucher`'s confirmed link to a stale refusal and its re-vouch.
+async fn revouched(admin: &Workspace, voucher: &Workspace) {
+    for _ in 0..5 {
+        admin.commit_keys_only().await.unwrap();
+    }
+    voucher.sync().await;
+    admin.sync().await;
+    voucher.sync().await;
+}
+
+/// A hand-over taken away and put back after a re-vouch is the very one
+/// first put up, never one sealed again with newer keys.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hand_over_put_back_after_a_revouch_is_the_first_one() {
+    within(async {
+        let (root, bucket, admin, bob) = admin_and_bob().await;
+        let (code, _linking) = handed_over(&bob, &root.path().join("phone"), &bucket).await;
+        let first = bucket.link_slot(&code.token, "answer").await.unwrap().unwrap();
+        revouched(&admin, &bob).await;
+        bucket.delete_link_slot(&code.token, "answer").await.unwrap();
+
+        bob.sync().await;
+
+        let put_back = bucket.link_slot(&code.token, "answer").await.unwrap().unwrap();
+        assert_eq!(put_back, first);
+    })
+    .await;
+}
+
+/// Emptying the answer slot every pass doesn't keep the voucher from
+/// reading the admin's refusal.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_is_read_even_while_the_answer_slot_is_emptied() {
+    within(async {
+        let (root, bucket, admin, bob) = admin_and_bob().await;
+        let (code, linking) = handed_over(&bob, &root.path().join("phone"), &bucket).await;
+        bob.remove_my_device(&crate::views::member_id(&linking.request_device()))
+            .await
+            .unwrap();
+        bob.sync().await;
+        admin.sync().await;
+        bucket.delete_link_slot(&code.token, "answer").await.unwrap();
+
+        bob.sync().await;
+
+        assert!(bob.state().store.pending_links().unwrap()[0].is_refused);
+    })
+    .await;
+}
+
+/// A re-vouch whose request op never got written (a passing error, or a
+/// crash right after saving the new certificate) is asked for on a later
+/// pass.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revouch_whose_op_was_not_written_is_asked_for_later() {
+    within(async {
+        let (root, bucket, admin, bob) = admin_and_bob().await;
+        let (_code, linking) = handed_over(&bob, &root.path().join("phone"), &bucket).await;
+        for _ in 0..5 {
+            admin.commit_keys_only().await.unwrap();
+        }
+        bob.sync().await;
+        admin.sync().await;
+        let device = linking.request_device();
+        let epoch = bob.state().mls.epoch().unwrap();
+        edit_pending_link(&bob, |link| {
+            link.certificate = crate::membership::device::DeviceCertificate::vouch(
+                &bob.inner.identity,
+                &bob.inner.config.workspace_id,
+                bob.my_person(),
+                device,
+                epoch,
+                link.request.linked.acceptance.clone(),
+            )
+            .unwrap();
+        });
+
+        for _ in 0..2 {
+            bob.sync().await;
+            admin.sync().await;
+        }
+
+        assert!(admin.state().mls.is_member(&device).unwrap());
+    })
+    .await;
+}

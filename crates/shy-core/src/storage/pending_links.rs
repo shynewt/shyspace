@@ -29,14 +29,18 @@ pub struct PendingLink {
     pub are_slots_deleted: bool,
     /// When this device gives up on the link.
     pub until_ms: i64,
+    /// The answer-slot bytes of the hand-over first put up, put back as
+    /// they are.
+    pub handover: Option<Vec<u8>>,
 }
 
 impl Store {
     pub fn put_pending_link(&self, link: &PendingLink) -> Result<()> {
         self.db.execute(
             "INSERT OR REPLACE INTO pending_links
-                (token, code, request, certificate, answer_until_ms, handed_over, refused, slots_deleted, until_ms)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (token, code, request, certificate, answer_until_ms, handed_over, refused, slots_deleted, until_ms,
+                 handover)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 link.code.token.as_slice(),
                 postcard::to_stdvec(&link.code)?,
@@ -47,6 +51,7 @@ impl Store {
                 link.is_refused,
                 link.are_slots_deleted,
                 link.until_ms,
+                link.handover,
             ],
         )?;
         Ok(())
@@ -54,7 +59,8 @@ impl Store {
 
     pub fn pending_links(&self) -> Result<Vec<PendingLink>> {
         let mut statement = self.db.prepare(
-            "SELECT code, request, certificate, answer_until_ms, handed_over, refused, slots_deleted, until_ms
+            "SELECT code, request, certificate, answer_until_ms, handed_over, refused, slots_deleted, until_ms,
+                    handover
              FROM pending_links",
         )?;
         let rows = statement.query_map([], |row| {
@@ -67,6 +73,7 @@ impl Store {
                 row.get::<_, bool>(5)?,
                 row.get::<_, bool>(6)?,
                 row.get::<_, i64>(7)?,
+                row.get::<_, Option<Vec<u8>>>(8)?,
             ))
         })?;
         rows.map(|row| {
@@ -79,6 +86,7 @@ impl Store {
                 is_refused,
                 are_slots_deleted,
                 until_ms,
+                handover,
             ) = row?;
             Ok(PendingLink {
                 code: postcard::from_bytes(&code).context("reading a pending link's code")?,
@@ -89,6 +97,7 @@ impl Store {
                 is_refused,
                 are_slots_deleted,
                 until_ms,
+                handover,
             })
         })
         .collect()
