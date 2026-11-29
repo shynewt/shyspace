@@ -17,8 +17,11 @@ export type Session = {
 };
 /** What a device runs on, as the device that linked it knows. */
 export type Platform = "Linux" | "MacOs" | "Windows" | "Android" | "Ios";
-/** The numbers to pick from on the device you use: the one the new device shows, among two decoys. */
-/** Where the open link code stands (Rust `PendingLink`): its two endings are states, so no dead code stays on screen. */
+/**
+ * Where the open link code stands, on the device you use (Rust `PendingLink`): waiting for a new device, the
+ * numbers to pick from (the one it shows among two decoys), or one of its two endings, which are states rather
+ * than errors so no dead code stays on screen.
+ */
 export type PendingLink =
   | { kind: "waiting" }
   | { kind: "check"; choices: [string, string, string]; platform: Platform }
@@ -28,7 +31,6 @@ export type PendingLink =
 export type LinkCheck = { code: string | null };
 /** A pasted link code, read without contacting anything; the name is the code's own claim. */
 export type LinkCodeSummary = { workspace_name: string };
-/** One of your own devices, for Settings › Devices. */
 /** Where a link picked up after a restart stands before its hand-over (Rust `CheckAfterRestart`). */
 export type CheckAfterRestart =
   | { kind: "code"; code: string }
@@ -39,6 +41,7 @@ export type CheckAfterRestart =
 /** A confirmed new device: its id, or, with `is_finishing`, kept and sent on by the next sync. */
 export type ConfirmedLink = { device: string | null; is_finishing: boolean };
 
+/** One of your own devices, for Settings › Devices. */
 export type DeviceInfo = {
   id: string;
   is_this_device: boolean;
@@ -549,9 +552,9 @@ export const api = {
   safetyCode: (invite: string) => invoke<string>("safety_code", { invite }),
   /** Makes the code a new device of yours links with; refuses with the reason when linking can't work now. */
   createLinkCode: () => invoke<string>("create_link_code"),
-  /** The numbers to pick from, once the new device has asked; null until then. */
+  /** Where the open code stands: polled while it shows. */
   pendingLink: () => invoke<PendingLink>("pending_link"),
-  /** Links the device whose number was picked; any other pick ends the link. Returns its id. */
+  /** Links the device whose number was picked; any other pick ends the link. */
   confirmLink: (picked: string) => invoke<ConfirmedLink>("confirm_link", { picked }),
   /** "None of these", or closing the dialog: the new device is told the link stopped. */
   cancelLink: () => invoke<void>("cancel_link"),
