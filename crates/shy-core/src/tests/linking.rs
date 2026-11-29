@@ -3004,3 +3004,80 @@ async fn a_code_with_swapped_admin_keys_never_shows_a_number() {
     })
     .await;
 }
+
+/// Someone who saw the code got their request opened first, and the person
+/// tapped a number without looking: the voucher hands over to them. The real
+/// new device must still be told someone else used the code.
+async fn handed_over_to_an_intruder(
+    root: &std::path::Path,
+    bucket: &Bucket,
+    bob: &Workspace,
+) -> DeviceLinking<BucketLinkMailbox> {
+    let code = bob.create_test_link_code().unwrap();
+    let intruder = ask_through(&code, &root.join("intruder"), bucket).await;
+    bob.pending_link().await.unwrap().unwrap();
+    let real = begin_linking(&code, &root.join("phone"), bucket).await;
+    let blind_tap = code_on(&intruder, bucket, &code).await;
+    bob.confirm_link(&blind_tap).await.unwrap();
+    real
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hand_over_to_someone_elses_request_reads_as_someone_else() {
+    within(async {
+        let (root, bucket, _admin, bob) = admin_and_bob().await;
+        let real = handed_over_to_an_intruder(root.path(), &bucket, &bob).await;
+
+        assert_eq!(
+            real.check_now().await.unwrap(),
+            Some(CheckOnNewDevice::SomeoneElse)
+        );
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn waiting_for_a_hand_over_that_went_to_someone_else_wipes_and_says_so() {
+    within(async {
+        let (root, bucket, _admin, bob) = admin_and_bob().await;
+        let dir = root.path().join("phone");
+        let mut real = handed_over_to_an_intruder(root.path(), &bucket, &bob).await;
+
+        let Err(error) = real
+            .wait_for_handover_with(&JoinCancel::new(), ReadingConnector::over(connector(&bucket)))
+            .await
+        else {
+            panic!("the hand-over went to someone else");
+        };
+
+        assert!(
+            format!("{error:#}").contains("Someone else used this code"),
+            "{error:#}"
+        );
+        assert!(!linking_store_of(&dir).exists());
+        assert_enrollment_gone(&dir);
+    })
+    .await;
+}
+
+/// A hand-over the voucher didn't sign is junk from someone with the bucket
+/// keys: it ends nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hand_over_the_voucher_did_not_sign_is_ignored() {
+    within(async {
+        let (root, bucket, _admin, bob) = admin_and_bob().await;
+        let dir = root.path().join("phone");
+        let code = bob.create_test_link_code().unwrap();
+        let linking = begin_linking(&code, &dir, &bucket).await;
+        bob.pending_link().await.unwrap().unwrap();
+        let forged = crate::membership::handover::forged_handover_for_test(&code, &linking.request_device());
+        bucket
+            .put_link_slot(&code.token, "answer", Answer::Handover(forged).encode().unwrap())
+            .await
+            .unwrap();
+
+        assert_eq!(linking.check_now().await.unwrap(), None);
+        assert!(linking_store_of(&dir).exists());
+    })
+    .await;
+}

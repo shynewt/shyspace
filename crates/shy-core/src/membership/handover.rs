@@ -39,6 +39,9 @@ pub(crate) struct Handover {
 
 #[derive(Serialize, Deserialize)]
 pub struct SealedHandover {
+    /// The device it is for, which the signature covers: a new device can
+    /// tell a hand-over to someone else from junk without opening it.
+    device: PublicKey,
     kem_output: Vec<u8>,
     ciphertext: Vec<u8>,
     signature: Vec<u8>,
@@ -148,10 +151,41 @@ pub(crate) fn seal_handover(
         .to_bytes()
         .to_vec();
     Ok(SealedHandover {
+        device: request.device,
         kem_output,
         ciphertext,
         signature,
     })
+}
+
+/// The device a hand-over is for, if the code's voucher signed it for that
+/// device; an error for one it didn't sign (junk, to be ignored).
+pub(crate) fn handover_target(code: &LinkCode, sealed: &SealedHandover) -> Result<PublicKey> {
+    let info = handover_info(code, &sealed.device)?;
+    verify_signature(
+        &code.voucher,
+        &signed_bytes(&info, &sealed.kem_output, &sealed.ciphertext)?,
+        &sealed.signature,
+    )
+    .context("a hand-over not signed by the device that made the code")?;
+    Ok(sealed.device)
+}
+
+/// A hand-over for `device` signed by a key that isn't the voucher's.
+#[cfg(test)]
+pub(crate) fn forged_handover_for_test(code: &LinkCode, device: &PublicKey) -> SealedHandover {
+    let (kem_output, ciphertext) = (vec![1; 32], vec![2; 64]);
+    let info = handover_info(code, device).expect("hand-over info always encodes");
+    let signature = SecretKey::generate()
+        .sign(&signed_bytes(&info, &kem_output, &ciphertext).expect("signed bytes always encode"))
+        .to_bytes()
+        .to_vec();
+    SealedHandover {
+        device: *device,
+        kem_output,
+        ciphertext,
+        signature,
+    }
 }
 
 /// Opens the hand-over on the new device: signed by the code's voucher,
@@ -377,6 +411,7 @@ mod tests {
             .to_bytes()
             .to_vec();
         SealedHandover {
+            device: request.device,
             kem_output,
             ciphertext,
             signature,

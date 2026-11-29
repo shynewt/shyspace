@@ -22,7 +22,7 @@ use super::{
 use crate::{
     membership::{
         admin::DeviceWelcome,
-        handover::{Answer, Handover, open_handover},
+        handover::{Answer, Handover, handover_target, open_handover},
         invite::JoinMailbox,
         link::{
             ANSWER_LIFETIME_MS, CheckReading, LINK_CODE_LIFETIME_MS, LinkCode, LinkRequest, Platform,
@@ -98,6 +98,25 @@ impl std::fmt::Display for LinkRefused {
 }
 
 impl std::error::Error for LinkRefused {}
+
+/// The person's device handed over to another device: someone else used
+/// the code.
+#[derive(Debug)]
+struct CodeUsedByAnother;
+
+impl std::fmt::Display for CodeUsedByAnother {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(SOMEONE_ELSE)
+    }
+}
+
+impl std::error::Error for CodeUsedByAnother {}
+
+/// Whether `error` ends the link, signed by the person's device: a stop or
+/// refusal, or a hand-over to someone else.
+fn is_an_ending(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<LinkRefused>().is_some() || error.downcast_ref::<CodeUsedByAnother>().is_some()
+}
 
 /// A link picked up after a restart.
 pub enum ResumedLink<M: JoinMailbox> {
@@ -257,6 +276,12 @@ impl<M: JoinMailbox> DeviceLinking<M> {
         Ok(Some(ResumedLink::Reading(linking_handle, reading)))
     }
 
+    /// The new device's key, as its request names it.
+    #[cfg(test)]
+    pub(crate) fn request_device(&self) -> iroh::PublicKey {
+        self.request.device
+    }
+
     /// Makes this link's code look `age_ms` older.
     #[cfg(test)]
     pub(crate) fn age_code(&mut self, age_ms: i64) {
@@ -339,7 +364,14 @@ impl<M: JoinMailbox> DeviceLinking<M> {
                     }
                 }
             }
-            Some(Answer::Handover(_)) => Ok(Some(CheckOnNewDevice::Confirmed)),
+            Some(Answer::Handover(sealed)) => match handover_target(&self.code, &sealed) {
+                Ok(target) if target == *device => Ok(Some(CheckOnNewDevice::Confirmed)),
+                Ok(_) => Ok(Some(CheckOnNewDevice::SomeoneElse)),
+                Err(error) => {
+                    warn!("ignoring a hand-over the person's device didn't make: {error:#}");
+                    Ok(None)
+                }
+            },
             Some(Answer::Stopped(stop)) if stop.is_for(&self.code, device) => {
                 Err(LinkRefused(Reason::Cancelled).into())
             }
@@ -375,9 +407,7 @@ impl<M: JoinMailbox> DeviceLinking<M> {
             match self.handover_now().await {
                 Ok(Some(handover)) => return self.open_reading_from(handover, connect).await,
                 Ok(None) => {}
-                Err(error) if error.downcast_ref::<LinkRefused>().is_some() => {
-                    return self.wiped_after(error, None).await;
-                }
+                Err(error) if is_an_ending(&error) => return self.wiped_after(error, None).await,
                 Err(error) => warn!("ignoring a hand-over the person's device didn't make: {error:#}"),
             }
             if now_ms()? >= answer_until_ms {
@@ -393,7 +423,12 @@ impl<M: JoinMailbox> DeviceLinking<M> {
     /// [`LinkRefused`] error if it stopped the link.
     pub(crate) async fn handover_now(&self) -> Result<Option<Handover>> {
         let sealed = match self.answer_now().await? {
-            Some(Answer::Handover(sealed)) => sealed,
+            Some(Answer::Handover(sealed)) => {
+                if handover_target(&self.code, &sealed)? != self.request.device {
+                    return Err(CodeUsedByAnother.into());
+                }
+                sealed
+            }
             Some(Answer::Stopped(stop)) if stop.is_for(&self.code, &self.request.device) => {
                 return Err(LinkRefused(Reason::Cancelled).into());
             }
