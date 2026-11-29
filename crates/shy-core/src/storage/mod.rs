@@ -36,7 +36,7 @@ mod test_channel;
 mod threads;
 
 pub use apply::{Applied, ApplyContext};
-pub use device_actions::{Acted, OwedWelcome};
+pub use device_actions::{Acted, OwedOutcome, OwedWelcome};
 pub use device_changes::RecordedChange;
 pub use device_notices::{DEVICE_NOTICE_LIFETIME_MS, DeviceNoticeKind, KeptDeviceNotice};
 pub use devices::DeviceSource;

@@ -8420,3 +8420,57 @@ async fn the_voucher_refuses_a_new_device_whose_safety_code_starts_like_a_member
         "{told:#}"
     );
 }
+
+/// A refusal's outcome never goes up before the recovery snapshot that
+/// holds its acted mark: a restore from an older snapshot could decide the
+/// link again, after the new device had already wiped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusals_outcome_waits_for_the_snapshot_that_holds_it() {
+    let root = tempfile::tempdir().unwrap();
+    let (store, bucket, admin, bob, _carol) = on_a_flaky_store(root.path()).await;
+    admin.recovery_kit().await.unwrap();
+    let code = bob.create_test_link_code().unwrap();
+    let mailbox = BucketLinkMailbox {
+        bucket: bucket.clone(),
+        token: code.token,
+    };
+    let linking = crate::workspace::DeviceLinking::begin_with(
+        data_dir(&root.path().join("phone")),
+        code.clone(),
+        crate::membership::link::Platform::Linux,
+        mailbox,
+    )
+    .await
+    .unwrap();
+    bob.pending_link().await.unwrap().unwrap();
+    let Some(crate::workspace::CheckOnNewDevice::Code(shown)) = linking.check_now().await.unwrap() else {
+        panic!("the number to show");
+    };
+    bob.confirm_link(&shown).await.unwrap();
+    let phone = linking.request_device();
+    bob.remove_my_device(&crate::views::member_id(&phone))
+        .await
+        .unwrap();
+    bob.sync().await;
+    *store.refuse_puts_under.lock().unwrap() = Some("recovery/".to_owned());
+
+    admin.sync().await;
+    admin.sync().await;
+
+    assert!(
+        bucket
+            .link_reply(&code.token, &phone, "outcome")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    *store.refuse_puts_under.lock().unwrap() = None;
+    admin.sync().await;
+    assert!(
+        bucket
+            .link_reply(&code.token, &phone, "outcome")
+            .await
+            .unwrap()
+            .is_some()
+    );
+}

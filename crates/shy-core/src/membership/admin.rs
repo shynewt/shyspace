@@ -119,6 +119,60 @@ impl std::fmt::Display for UnpublishedDevice {
 
 impl std::error::Error for UnpublishedDevice {}
 
+/// A device the admin's app won't add: it breaks a rule every member
+/// checks, so the link is refused. Anything else that stops an add passes,
+/// and the link waits for the next pass.
+/// It says which rule, in its own words.
+#[derive(Debug)]
+pub(crate) struct LinkBreaksARule(String);
+
+impl std::fmt::Display for LinkBreaksARule {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for LinkBreaksARule {}
+
+/// The rules a device must meet to be added, checked before anything is
+/// written: its key package, its certificate, its safety code, and the
+/// person's daily limit. Returns its key package and the epoch it adds at.
+fn check_device_to_add(
+    state: &State,
+    workspace_id: &str,
+    key_package: &[u8],
+    binding: &[u8],
+    certificate: &DeviceCertificate,
+) -> Result<(openmls::prelude::KeyPackage, u64)> {
+    let (device, key_package) = state.mls.verify_key_package(key_package, binding)?;
+    ensure!(
+        device == certificate.device,
+        "the device's request doesn't match its certificate"
+    );
+    ensure!(!state.mls.is_member(&device)?, "this device is already a member");
+    ensure_a_distinct_safety_code(state, &device)?;
+    // Each link costs every member an epoch and a longer history.
+    let day_ago = now_ms()? - LINK_WINDOW_MS;
+    ensure!(
+        state.store.links_since(&certificate.person, day_ago)? < MAX_LINKS_PER_DAY,
+        "this person has linked {MAX_LINKS_PER_DAY} devices in the last day; try again tomorrow"
+    );
+    let from_epoch = state.mls.epoch()?;
+    let mut members_after = state.mls.members()?;
+    members_after.push(device);
+    let counted = state.store.count_certificates(
+        workspace_id,
+        from_epoch,
+        &members_after,
+        std::slice::from_ref(certificate),
+    )?;
+    ensure!(
+        counted.len() == 1,
+        "this device can't be linked: its certificate doesn't meet the rules every member checks"
+    );
+    Ok((key_package, from_epoch))
+}
+
 /// Same-named people are told apart by the start of their safety code, so
 /// no new key may share it with a member's device or with a person, even
 /// one whose first device is gone; trying keys can make one that does.
@@ -378,36 +432,23 @@ impl Workspace {
         also: impl FnOnce(&Store, &AddedDevice) -> Result<()> + Send,
     ) -> Result<DeviceWelcome> {
         self.ensure_admin()?;
+        #[cfg(test)]
+        if self
+            .inner
+            .fail_next_device_add
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            bail!("a simulated disk error before adding a device");
+        }
         // No pass may upload the commit before the snapshot below covers it.
         let _no_pass = self.inner.sync_lock.lock().await;
         let workspace_id = &self.inner.config.workspace_id;
         let certificates = std::slice::from_ref(certificate);
         let (from_epoch, signed, welcome) = {
             let mut state = self.state();
-            let (device, key_package) = state.mls.verify_key_package(key_package, binding)?;
-            ensure!(
-                device == certificate.device,
-                "the device's request doesn't match its certificate"
-            );
-            ensure!(!state.mls.is_member(&device)?, "this device is already a member");
-            ensure_a_distinct_safety_code(&state, &device)?;
-            // Each link costs every member an epoch and a longer history.
-            let day_ago = now_ms()? - LINK_WINDOW_MS;
-            ensure!(
-                state.store.links_since(&certificate.person, day_ago)? < MAX_LINKS_PER_DAY,
-                "this person has linked {MAX_LINKS_PER_DAY} devices in the last day; try again tomorrow"
-            );
-            let from_epoch = state.mls.epoch()?;
-            let mut members_after = state.mls.members()?;
-            members_after.push(device);
-            let counted =
-                state
-                    .store
-                    .count_certificates(workspace_id, from_epoch, &members_after, certificates)?;
-            ensure!(
-                counted.len() == 1,
-                "this device can't be linked: its certificate doesn't meet the rules every member checks"
-            );
+            let (key_package, from_epoch) =
+                check_device_to_add(&state, workspace_id, key_package, binding, certificate)
+                    .map_err(|error| anyhow::Error::new(LinkBreaksARule(format!("{error:#}"))))?;
 
             let binding = self.bind_next_commit(&state, from_epoch, &[], certificates)?;
             let map_digest = binding

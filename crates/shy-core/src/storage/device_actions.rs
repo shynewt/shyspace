@@ -66,6 +66,14 @@ pub struct OwedWelcome {
     pub until_ms: i64,
 }
 
+/// A refusal's signed outcome the admin's app keeps up until `until_ms`.
+pub struct OwedOutcome {
+    pub token: Token,
+    pub device: PublicKey,
+    pub outcome: Vec<u8>,
+    pub until_ms: i64,
+}
+
 impl Store {
     /// Changes the admin hasn't acted on, in the order this device applied
     /// them.
@@ -197,32 +205,39 @@ impl Store {
         Ok(())
     }
 
-    pub fn put_owed_outcome(&self, token: &Token, device: &PublicKey, signed: &[u8]) -> Result<()> {
+    pub fn put_owed_outcome(&self, outcome: &OwedOutcome) -> Result<()> {
         self.db.execute(
-            "INSERT OR REPLACE INTO pending_outcomes (token, device, outcome) VALUES (?, ?, ?)",
-            params![token.as_slice(), device.as_bytes(), signed],
+            "INSERT OR REPLACE INTO pending_outcomes (token, device, outcome, until_ms) VALUES (?, ?, ?, ?)",
+            params![
+                outcome.token.as_slice(),
+                outcome.device.as_bytes(),
+                outcome.outcome,
+                outcome.until_ms
+            ],
         )?;
         Ok(())
     }
 
-    pub fn owed_outcomes(&self) -> Result<Vec<(Token, PublicKey, Vec<u8>)>> {
+    pub fn owed_outcomes(&self) -> Result<Vec<OwedOutcome>> {
         let mut statement = self
             .db
-            .prepare("SELECT token, device, outcome FROM pending_outcomes")?;
+            .prepare("SELECT token, device, outcome, until_ms FROM pending_outcomes")?;
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, Vec<u8>>(0)?,
                 row.get::<_, Vec<u8>>(1)?,
                 row.get::<_, Vec<u8>>(2)?,
+                row.get::<_, i64>(3)?,
             ))
         })?;
         rows.map(|row| {
-            let (token, device, outcome) = row?;
-            Ok((
-                token.try_into().ok().context("malformed stored token")?,
-                to_public_key(device)?,
+            let (token, device, outcome, until_ms) = row?;
+            Ok(OwedOutcome {
+                token: token.try_into().ok().context("malformed stored token")?,
+                device: to_public_key(device)?,
                 outcome,
-            ))
+                until_ms,
+            })
         })
         .collect()
     }

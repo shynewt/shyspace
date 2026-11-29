@@ -11,7 +11,8 @@ use tracing::warn;
 
 use super::{
     admin::{
-        ANSWER_REFRESH, AddedDevice, DeviceWelcome, LINK_WINDOW_MS, MAX_LINKS_PER_DAY, UnpublishedDevice,
+        ANSWER_REFRESH, AddedDevice, DeviceWelcome, LINK_WINDOW_MS, LinkBreaksARule, MAX_LINKS_PER_DAY,
+        UnpublishedDevice,
     },
     device::DeviceCertificate,
     device_change::DeviceChange,
@@ -21,7 +22,8 @@ use super::{
 use crate::{
     ops::now_ms,
     storage::{
-        Acted, CERTIFICATE_LIFETIME_EPOCHS, MAX_DEVICES_PER_PERSON, OwedWelcome, RecordedChange, Store,
+        Acted, CERTIFICATE_LIFETIME_EPOCHS, MAX_DEVICES_PER_PERSON, OwedOutcome, OwedWelcome, RecordedChange,
+        Store,
     },
     workspace::Workspace,
 };
@@ -54,6 +56,11 @@ impl Workspace {
     /// next commit moves the epoch.
     async fn finish_owed_device_work(&self) -> Result<()> {
         self.deliver_link_welcomes().await?;
+        // A refusal's acted mark is in the snapshot before its outcome goes
+        // up: a restore from an older one could decide the link again.
+        if !self.state().store.owed_outcomes()?.is_empty() {
+            self.refresh_recovery_snapshot().await?;
+        }
         self.upload_link_outcomes().await?;
         if self.state().store.is_key_only_commit_owed()? {
             self.commit_keys_only().await?;
@@ -266,8 +273,13 @@ impl Workspace {
                         warn!("a linked device was added, but its welcome isn't ready yet: {error:#}");
                         return Ok(());
                     }
-                    warn!("refusing a link the admin's app couldn't make: {error:#}");
-                    return self.refuse_link(change, token, certificate, Reason::Refused);
+                    if error.downcast_ref::<LinkBreaksARule>().is_some() {
+                        warn!("refusing a link that breaks a rule: {error:#}");
+                        return self.refuse_link(change, token, certificate, Reason::Refused);
+                    }
+                    // A passing failure: the link waits for the next pass.
+                    warn!("a link is left for the next pass: {error:#}");
+                    return Ok(());
                 }
             },
         };
@@ -302,7 +314,12 @@ impl Workspace {
                 false => Acted::Refused,
             };
             store.mark_acted(change, acted, now)?;
-            store.put_owed_outcome(token, &certificate.device, &signed)?;
+            store.put_owed_outcome(&OwedOutcome {
+                token: *token,
+                device: certificate.device,
+                outcome: signed.clone(),
+                until_ms: now + WELCOME_LIFETIME_MS,
+            })?;
             if owes_key_only_commit {
                 store.owe_key_only_commit()?;
             }
@@ -395,14 +412,30 @@ impl Workspace {
             .expect("welcomes sent lock poisoned by an earlier panic")
     }
 
+    /// Keeps each refusal's outcome up while the new device may still
+    /// read it, putting it back if someone with the bucket keys removed it.
     async fn upload_link_outcomes(&self) -> Result<()> {
         let owed = self.state().store.owed_outcomes()?;
-        for (token, device, signed) in owed {
+        for outcome in owed {
+            let (token, device) = (&outcome.token, &outcome.device);
+            if now_ms()? >= outcome.until_ms {
+                // The slot first, so a failure leaves the row to try again.
+                self.bucket().delete_link_reply(token, device, "outcome").await?;
+                self.state().store.delete_owed_outcome(token, device)?;
+                continue;
+            }
+            if self
+                .bucket()
+                .link_reply(token, device, "outcome")
+                .await?
+                .is_some()
+            {
+                continue;
+            }
             self.bucket()
-                .put_link_reply(&token, &device, "outcome", signed)
+                .put_link_reply(token, device, "outcome", outcome.outcome)
                 .await
                 .context("putting up a link's outcome")?;
-            self.state().store.delete_owed_outcome(&token, &device)?;
         }
         Ok(())
     }

@@ -23,7 +23,14 @@ const MIGRATIONS: &[&str] = &[
     DEVICE_ACTIONS,
     PENDING_LINKS,
     PENDING_LINK_HANDOVERS,
+    PENDING_OUTCOME_LIFETIMES,
 ];
+
+/// How long the admin's app keeps a refusal's outcome up, putting it back
+/// if it goes; a row from before has none and goes on the next pass.
+const PENDING_OUTCOME_LIFETIMES: &str = r#"
+ALTER TABLE pending_outcomes ADD COLUMN until_ms INTEGER NOT NULL DEFAULT 0;
+"#;
 
 /// The hand-over a confirmed link first put up, so the one put back is the
 /// same, never one sealed again later with newer keys.

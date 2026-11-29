@@ -473,7 +473,12 @@ async fn owed_work_left_by_a_crash_after_the_acted_mark_is_finished_on_the_next_
             .store
             .atomically(|store| {
                 store.mark_acted(&change, crate::storage::Acted::Refused, 0)?;
-                store.put_owed_outcome(&refused.token, &refused.device, &outcome)?;
+                store.put_owed_outcome(&crate::storage::OwedOutcome {
+                    token: refused.token,
+                    device: refused.device,
+                    outcome: outcome.clone(),
+                    until_ms: i64::MAX,
+                })?;
                 store.owe_key_only_commit()
             })
             .unwrap();
@@ -921,4 +926,51 @@ async fn a_code_counts_the_days_tries_from_the_persons_other_devices() {
     let refused = bob.create_test_link_code().unwrap_err();
 
     assert!(format!("{refused:#}").contains("today"), "{refused:#}");
+}
+
+/// A passing failure while adding a linked device (a disk error, say)
+/// leaves the link for the next pass rather than refusing it for good.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_passing_failure_while_adding_leaves_the_link_for_the_next_pass() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let mut bobs = Forger::new(&bob);
+    let asked = ask_to_link(&bob, &mut bobs, &root.path().join("phone"), &admin).await;
+    admin
+        .inner
+        .fail_next_device_add
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+
+    admin.sync().await;
+
+    assert!(!admin.state().mls.is_member(&asked.device).unwrap());
+    assert!(reply(&bucket, &asked, "outcome").await.is_none(), "not refused");
+    admin.sync().await;
+    assert!(admin.state().mls.is_member(&asked.device).unwrap());
+}
+
+/// A refusal's outcome someone deleted from the bucket goes back up, so
+/// the new device still learns it was refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_outcome_goes_back_up() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let mut bobs = Forger::new(&bob);
+    let stale_epoch = epoch_of(&bob).saturating_sub(5);
+    for _ in 0..5 {
+        admin.commit_keys_only().await.unwrap();
+    }
+    let asked = ask_to_link_at(&bob, &mut bobs, &root.path().join("phone"), &admin, stale_epoch).await;
+    admin.sync().await;
+    admin.sync().await;
+    assert!(
+        reply(&bucket, &asked, "outcome").await.is_some(),
+        "refused as stale"
+    );
+
+    bucket
+        .delete_link_reply(&asked.token, &asked.device, "outcome")
+        .await
+        .unwrap();
+    admin.sync().await;
+
+    assert!(reply(&bucket, &asked, "outcome").await.is_some());
 }

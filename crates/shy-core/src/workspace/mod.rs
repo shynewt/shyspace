@@ -406,6 +406,9 @@ pub(crate) struct Inner {
     /// refused change would, after the batch's other ops were made.
     #[cfg(test)]
     pub refuse_next_sealed_write: std::sync::atomic::AtomicBool,
+    /// Makes the next device add fail as a passing disk error would.
+    #[cfg(test)]
+    pub fail_next_device_add: std::sync::atomic::AtomicBool,
     /// Held while a huddle's audience is worked out and published, so an
     /// older result can never replace a newer one.
     pub audience_lock: Mutex<()>,
