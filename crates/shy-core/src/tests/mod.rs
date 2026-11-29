@@ -21,6 +21,7 @@ mod mentions;
 mod my_devices;
 mod notes;
 mod notifications;
+mod owner_tree;
 mod page_cursors;
 mod page_mentions;
 mod presence;

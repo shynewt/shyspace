@@ -11,15 +11,15 @@ use super::{
     crypto::{Granting, SealedPayload, Slot, Wrap, key_hint, open, unwrap_key},
     ids::{MAX_DM_MEMBERS, PrivateKind, dm_id, private_kind},
     ops::{GrantBody, MAX_WRAPS_PER_GRANT, PrivateBody, PrivateOp},
-    owner_log::{OwnerEffect, Verdict, owner_effects},
+    owner_log::Verdict,
 };
 use crate::{
-    ops::{MAX_STORED_NUMBER, Op, OpBody, RuleViolation, VerifiedOp, is_valid_channel_name, rule_violation},
+    ops::{MAX_STORED_NUMBER, Op, OpBody, RuleViolation, VerifiedOp, rule_violation},
     storage::{Applied, ApplyContext, Ending, Origin, Settling, Store, StoredKey, WaitingSealed},
     views::Change,
 };
 
-enum Settled {
+pub(super) enum Settled {
     Applied(Applied),
     Void,
     Waiting,
@@ -228,17 +228,9 @@ impl Store {
             if !may_settle_now(self.settling.get(), &body.op) {
                 return Ok(Settled::Waiting);
             }
-            return match self.judge(verified, &body, &key, context)? {
+            return match self.judge(verified, &body, &key)? {
                 Verdict::Wait => Ok(Settled::Waiting),
-                Verdict::Supersede => {
-                    // An earlier op of the owner's for a position another
-                    // already took: it wins, and the views start over.
-                    self.delete_waiting_sealed(&verified.author, verified.seq)?;
-                    Ok(Settled::Applied(Applied {
-                        needs_rebuild: true,
-                        ..Applied::default()
-                    }))
-                }
+                Verdict::InOwnerTree => self.settle_owner_op(verified, &body, &key, context),
                 Verdict::Void(reason) => {
                     warn!("skipping a private op: {reason}");
                     self.delete_waiting_sealed(&verified.author, verified.seq)?;
@@ -269,51 +261,18 @@ impl Store {
         }
     }
 
-    /// Applies an op the rules allowed. An owner op changes the chosen
-    /// chain by the owner log's effects.
+    /// Applies a member's op the rules allowed. Owner ops apply by their
+    /// place in the owner tree instead.
     fn apply_private(&self, verified: &VerifiedOp, body: &PrivateBody) -> Result<Applied> {
         let channel = body.channel.as_str();
         let author = &verified.author;
-        let origin = Origin {
-            author,
-            seq: verified.seq,
-        };
         let mut applied = Applied::default();
-        if let PrivateOp::Create { name, .. } = &body.op {
-            if !is_valid_channel_name(name) {
-                return Err(rule_violation("invalid channel name"));
-            }
-            self.record_private_channel(channel, PrivateKind::Channel, origin)?;
-        }
-        let effects = owner_effects(
-            &self.owner_facts(channel),
-            *author,
-            verified.seq,
-            &body.op,
-            |member| self.is_linked_device_at(member, verified.epoch),
-        )?;
-        self.apply_owner_effects(channel, &effects, origin)?;
         match &body.op {
-            PrivateOp::Create { name, .. } => {
-                self.show_channel(channel, name, verified)?;
-                applied.changes.push(Change::Channels);
-            }
-            PrivateOp::Add { .. } | PrivateOp::HandOver { .. } | PrivateOp::Succeed { .. } => {
-                applied.changes.push(Change::Channels);
-            }
-            PrivateOp::Remove { .. } => {
-                for effect in &effects {
-                    if let OwnerEffect::Removal { member, at_seq, .. } = effect {
-                        applied.needs_rebuild = self.has_applied_after(channel, member, *at_seq)?;
-                    }
-                }
-                applied.changes.push(Change::Channels);
-            }
-            PrivateOp::Rotate { .. } => {}
-            PrivateOp::OwnerDelete { id, .. } => {
-                applied.extend(self.apply_content(verified, Op::Delete { id: id.clone() })?);
-            }
             PrivateOp::Leave => {
+                let origin = Origin {
+                    author,
+                    seq: verified.seq,
+                };
                 self.record_closure(
                     channel,
                     author,
@@ -327,12 +286,13 @@ impl Store {
             }
             PrivateOp::Content(op) => applied.extend(self.apply_content(verified, op.clone())?),
             PrivateOp::Joined => applied.changes.push(Change::Channels),
+            _ => bail!("an owner op applies by its place in the owner tree"),
         }
         Ok(applied)
     }
 
     /// Applies content from a sealed op as if its author had written it plainly.
-    fn apply_content(&self, verified: &VerifiedOp, op: Op) -> Result<Applied> {
+    pub(super) fn apply_content(&self, verified: &VerifiedOp, op: Op) -> Result<Applied> {
         let content = VerifiedOp {
             author: verified.author,
             seq: verified.seq,

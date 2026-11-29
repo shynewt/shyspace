@@ -24,7 +24,20 @@ const MIGRATIONS: &[&str] = &[
     PENDING_LINKS,
     PENDING_LINK_HANDOVERS,
     PENDING_OUTCOME_LIFETIMES,
+    PRIVATE_OWNER_OPS,
 ];
+
+/// Every owner op that counted on its own branch of a private channel's
+/// owner tree, losers too, with the op it builds on.
+const PRIVATE_OWNER_OPS: &str = r#"
+CREATE TABLE private_owner_ops (
+    channel TEXT NOT NULL, author BLOB NOT NULL, seq INTEGER NOT NULL,
+    parent_author BLOB, parent_seq INTEGER, epoch INTEGER NOT NULL, lamport INTEGER NOT NULL,
+    names_parent INTEGER NOT NULL, body BLOB NOT NULL,
+    PRIMARY KEY (author, seq));
+CREATE INDEX private_owner_ops_by_parent ON private_owner_ops (channel, author, parent_author, parent_seq);
+CREATE INDEX private_owner_ops_naming_parents ON private_owner_ops (channel) WHERE names_parent;
+"#;
 
 /// How long the admin's app keeps a refusal's outcome up, putting it back
 /// if it goes; a row from before has none and goes on the next pass.
@@ -220,7 +233,7 @@ INSERT INTO sidebar_sections (id, name, position) VALUES ('channels', 'Channels'
 /// 2 add the workspace icon and look; rules 3 let any device of a person
 /// edit their content, with equal clocks settled by device key; rules 4 add
 /// device changes.
-pub(crate) const VIEW_RULES: u8 = 4;
+pub(crate) const VIEW_RULES: u8 = 5;
 pub(crate) const VIEW_RULES_META: &str = "view_rules";
 /// The newest op format any version that opened the store reads, as a
 /// little-endian `u32`: a store whose log may hold ops in a format we can't

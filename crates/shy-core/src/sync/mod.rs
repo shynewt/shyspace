@@ -466,7 +466,13 @@ impl Workspace {
                 PassKind::Check => self.check_heads().await,
             }
             .map(|found| has_found_new = found);
-            // Not while private state may still hold a removed member's late ops.
+            // What the pull owed the views, done now so private writes wait
+            // for this pass only.
+            if let Err(error) = self.finish_view_work() {
+                errors.push(error);
+            }
+            // Not while private state may still hold a removed member's late
+            // ops or an owner tree's old branch.
             let is_rebuild_pending = self.state().store.has_view_rebuild_pending();
             let tended = match is_rebuild_pending {
                 Ok(true) => Ok(()),

@@ -419,11 +419,14 @@ impl Store {
         Ok(())
     }
 
+    /// Empties what private ops produce. Owner trees stay, but for ops
+    /// that left the log: whether an op counts on its branch never changes,
+    /// so the chosen chain is known before anything replays.
     pub(super) fn clear_private_state(&self) -> Result<()> {
         for table in PRIVATE_STATE_TABLES {
             self.db.execute(&format!("DELETE FROM {table}"), [])?;
         }
-        Ok(())
+        self.forget_owner_tries_out_of_the_log()
     }
 }
 
@@ -446,6 +449,7 @@ impl OwnerFacts for ChannelFacts<'_> {
         self.store.latest_generation(self.channel)
     }
 
+    #[cfg(test)]
     fn generation_position(&self, generation: u64) -> Result<Option<u64>> {
         self.store.generation_position(self.channel, generation)
     }
@@ -457,6 +461,11 @@ impl OwnerFacts for ChannelFacts<'_> {
             .is_some())
     }
 
+    fn generation_commitment(&self, generation: u64) -> Result<Option<Commitment>> {
+        self.store.commitment_of(self.channel, generation)
+    }
+
+    #[cfg(test)]
     fn position_origin(&self, position: u64) -> Result<Option<(PublicKey, u64)>> {
         self.store.position_origin(self.channel, position)
     }

@@ -27,7 +27,8 @@ const PERSONAL_TABLES: &[&str] = &[
 ];
 
 /// Everything a snapshot leaves out: what replaying the bucket gives back
-/// (the op log, the views, private channel state), queued file removals,
+/// (the op log, the views, private channel state and owner trees), queued
+/// file removals,
 /// which a rebuild starts without too, and this device's personal state.
 fn tables_left_out() -> impl Iterator<Item = &'static str> {
     OP_LOG_TABLES
@@ -35,7 +36,7 @@ fn tables_left_out() -> impl Iterator<Item = &'static str> {
         .chain(SHARED_VIEW_TABLES)
         .chain(PRIVATE_STATE_TABLES)
         .chain(PERSONAL_TABLES)
-        .chain(&["blob_removals"])
+        .chain(&["blob_removals", "private_owner_ops"])
         .copied()
 }
 

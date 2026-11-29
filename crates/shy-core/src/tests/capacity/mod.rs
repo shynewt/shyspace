@@ -20,6 +20,7 @@ mod history;
 mod members;
 mod open_workspaces;
 mod pages;
+mod private_channels;
 mod provider_run;
 
 use std::{

@@ -386,12 +386,25 @@ pub fn current_key(workspace: &Workspace) -> (u64, crypto::EpochKey) {
 pub struct Forger<'a> {
     author: &'a Workspace,
     pub next_seq: u64,
+    /// Seals in this epoch, with this key, instead of the current one.
+    epoch: Option<(u64, crypto::EpochKey)>,
 }
 
 impl<'a> Forger<'a> {
     pub fn new(author: &'a Workspace) -> Self {
         let next_seq = author.state().store.next_seq(&author.me()).unwrap();
-        Forger { author, next_seq }
+        Forger {
+            author,
+            next_seq,
+            epoch: None,
+        }
+    }
+
+    /// Seals from now on in `epoch` with `key`, as any member holding that
+    /// epoch's key could, even before their own device has caught up.
+    pub fn in_epoch_with(mut self, epoch: u64, key: crypto::EpochKey) -> Self {
+        self.epoch = Some((epoch, key));
+        self
     }
 
     pub fn seal(&mut self, op: Op) -> Envelope {
@@ -400,7 +413,10 @@ impl<'a> Forger<'a> {
 
     /// Seals `op` at the next slot with a lamport clock of the forger's choosing.
     pub fn seal_at(&mut self, lamport: u64, op: Op) -> Envelope {
-        let (epoch, key) = current_key(self.author);
+        let (epoch, key) = match &self.epoch {
+            Some((epoch, key)) => (*epoch, *key),
+            None => current_key(self.author),
+        };
         let seq = self.next_seq;
         self.next_seq += 1;
         let body = OpBody {

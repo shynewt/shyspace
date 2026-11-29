@@ -18,7 +18,8 @@ use crate::{
     views::Change,
 };
 
-/// What freezing logs left for the views, until it is done.
+/// What the views still owe, until it is done: the work freezing logs
+/// left, or a rebuild for a better branch of an owner tree.
 const VIEW_WORK_META: &str = "view_work_after_freeze";
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -110,9 +111,19 @@ impl Store {
         self.set_meta(VIEW_WORK_META, &postcard::to_stdvec(&work)?)
     }
 
-    /// Does what freezing left for the views. It can be slow or fail (a full
-    /// disk), so it runs apart from following commits and is retried at
-    /// every pass. Returns whether the views changed.
+    /// Owes the views a rebuild: a better branch of an owner tree arrived.
+    /// Done once per sync pass by [`Self::finish_view_work`], however many
+    /// branches arrive meanwhile.
+    pub(crate) fn owe_view_rebuild(&self) -> Result<()> {
+        let mut work = self.view_work()?;
+        work.rebuild = true;
+        self.set_meta(VIEW_WORK_META, &postcard::to_stdvec(&work)?)
+    }
+
+    /// Does what the views owe. It can be slow or fail (a full disk), so it
+    /// runs apart from following commits and is retried at every pass. A
+    /// rebuild owed again while it runs stays owed. Returns whether the
+    /// views changed.
     pub(crate) fn finish_view_work(&self, context: ApplyContext<'_>) -> Result<bool> {
         let work = self.view_work()?;
         if !work.rebuild && work.settle.is_empty() {
@@ -128,15 +139,37 @@ impl Store {
                     changed |= store.settle_after_removal(member, context)?;
                 }
             }
-            store.delete_meta(VIEW_WORK_META)?;
+            let left = ViewWork {
+                rebuild: store.view_work()?.rebuild,
+                settle: Vec::new(),
+            };
+            match left.rebuild {
+                true => store.set_meta(VIEW_WORK_META, &postcard::to_stdvec(&left)?)?,
+                false => store.delete_meta(VIEW_WORK_META)?,
+            }
             Ok(changed)
         })
     }
 
-    /// Whether ops a removed member should never have had are out of the
-    /// log but still in the views.
+    /// Whether the views are behind: ops a removed member should never have
+    /// had are out of the log, or a better branch of an owner tree arrived,
+    /// and the rebuild is still owed.
     pub(crate) fn has_view_rebuild_pending(&self) -> Result<bool> {
         Ok(self.view_work()?.rebuild)
+    }
+
+    /// A rebuild starting does any rebuild owed; one owed while it runs
+    /// stays owed.
+    fn clear_owed_rebuild(&self) -> Result<()> {
+        let mut work = self.view_work()?;
+        if !work.rebuild {
+            return Ok(());
+        }
+        work.rebuild = false;
+        match work.settle.is_empty() {
+            true => self.delete_meta(VIEW_WORK_META),
+            false => self.set_meta(VIEW_WORK_META, &postcard::to_stdvec(&work)?),
+        }
     }
 
     fn view_work(&self) -> Result<ViewWork> {
@@ -171,6 +204,7 @@ impl Store {
     /// then settle in phases: the owner logs, then leaves, then content, each
     /// in its authors' order. Runs inside a transaction.
     pub(crate) fn rebuild_views(&self, context: ApplyContext<'_>) -> Result<()> {
+        self.clear_owed_rebuild()?;
         self.replace_pending_pages();
         for table in SHARED_VIEW_TABLES {
             self.db.execute(&format!("DELETE FROM {table}"), [])?;

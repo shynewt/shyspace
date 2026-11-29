@@ -113,10 +113,11 @@ impl Workspace {
                         "private channels and DMs aren't available on a linked device yet"
                     );
                     // Private state may still hold what a removed member's
-                    // late ops did, like a key their rotation brought.
+                    // late ops did, like a key their rotation brought, or
+                    // an owner tree's old branch.
                     ensure!(
                         !is_private || !store.has_view_rebuild_pending()?,
-                        "private channels wait until this device has caught up with a removal; try again in a moment"
+                        "private channels wait until this device has caught up; try again in a moment"
                     );
                     let body = OpBody {
                         lamport: store.next_lamport()?,

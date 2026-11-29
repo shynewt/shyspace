@@ -81,6 +81,79 @@ pub enum PrivateOp {
     /// once per membership, so others can tell who really reads it (#110).
     /// The key it's sealed with is the proof.
     Joined,
+    /// An owner op that names the op it builds on, so owner ops form a
+    /// tree; its position is one more than that op's.
+    Owner {
+        after: OpRef,
+        change: OwnerChange,
+    },
+}
+
+/// An op in someone's log: the device that wrote it and its sequence number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct OpRef {
+    pub device: PublicKey,
+    pub seq: u64,
+}
+
+/// What an [`PrivateOp::Owner`] op changes, as the numbered owner ops do.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum OwnerChange {
+    Add {
+        invitee: Invitee,
+        from_generation: u64,
+    },
+    Remove {
+        member: PublicKey,
+        last_seq: u64,
+        generation: u64,
+        commitment: Commitment,
+    },
+    Rotate {
+        generation: u64,
+        commitment: Commitment,
+    },
+    HandOver {
+        to: PublicKey,
+    },
+}
+
+impl OwnerChange {
+    /// The same change as a numbered owner op at `position`, which the
+    /// owner log's rules judge.
+    pub fn at(&self, position: u64) -> PrivateOp {
+        match self.clone() {
+            Self::Add {
+                invitee,
+                from_generation,
+            } => PrivateOp::Add {
+                invitee,
+                from_generation,
+                position,
+            },
+            Self::Remove {
+                member,
+                last_seq,
+                generation,
+                commitment,
+            } => PrivateOp::Remove {
+                member,
+                last_seq,
+                generation,
+                commitment,
+                position,
+            },
+            Self::Rotate {
+                generation,
+                commitment,
+            } => PrivateOp::Rotate {
+                generation,
+                commitment,
+                position,
+            },
+            Self::HandOver { to } => PrivateOp::HandOver { to, position },
+        }
+    }
 }
 
 impl PrivateBody {
@@ -107,6 +180,21 @@ impl PrivateBody {
             | PrivateOp::OwnerDelete { position, .. }
             | PrivateOp::Succeed { position } => vec![*position],
             PrivateOp::Leave | PrivateOp::Content(_) | PrivateOp::Joined => Vec::new(),
+            PrivateOp::Owner { after, change } => {
+                let mut numbers = vec![after.seq];
+                numbers.extend(match change {
+                    OwnerChange::Add {
+                        invitee,
+                        from_generation,
+                    } => vec![invitee.after_seq, *from_generation],
+                    OwnerChange::Remove {
+                        last_seq, generation, ..
+                    } => vec![*last_seq, *generation],
+                    OwnerChange::Rotate { generation, .. } => vec![*generation],
+                    OwnerChange::HandOver { .. } => Vec::new(),
+                });
+                numbers
+            }
         };
         std::iter::once(self.generation)
             .chain(numbers)
@@ -125,8 +213,14 @@ impl PrivateOp {
             | Self::HandOver { position, .. }
             | Self::OwnerDelete { position, .. }
             | Self::Succeed { position } => Some(*position),
-            Self::Leave | Self::Content(_) | Self::Joined => None,
+            Self::Leave | Self::Content(_) | Self::Joined | Self::Owner { .. } => None,
         }
+    }
+
+    /// Whether it changes the channel's owner log: a creation, a claim, or
+    /// an owner op, numbered or in the tree.
+    pub fn is_owner_op(&self) -> bool {
+        !matches!(self, Self::Leave | Self::Content(_) | Self::Joined)
     }
 }
 

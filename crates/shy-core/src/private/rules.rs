@@ -1,10 +1,9 @@
 //! The rules of private channels and DMs: which opened private ops count,
 //! which must wait for something still missing, and which never will.
 //!
-//! Owner ops form one numbered log per channel, applied strictly in order,
-//! so each is judged against the same state on every device (if an owner
-//! writes two ops for one position, the earlier in their log wins). Their
-//! rules live in `owner_log.rs`, over the facts of the chain so far.
+//! Owner ops form a tree per channel, and the chosen chain through it is
+//! the same on every device (`owner_tree.rs`); their rules live in
+//! `owner_log.rs`, over the facts of a branch.
 //! Everything else is judged by who belonged when, which only ever shrinks as removals and
 //! leaves arrive; content that turns out not to count is undone by a rebuild.
 
@@ -15,11 +14,11 @@ use super::{
     crypto::commitment,
     ids::{PrivateKind, is_message_in, private_kind},
     ops::{PrivateBody, PrivateOp},
-    owner_log::{Verdict, Writing, judge_creation, judge_owner_change, judge_position},
+    owner_log::Verdict,
 };
 use crate::{
     ops::{Op, VerifiedOp, is_owned_by},
-    storage::{ApplyContext, Store, StoredKey},
+    storage::{Store, StoredKey},
 };
 
 impl Store {
@@ -29,7 +28,6 @@ impl Store {
         verified: &VerifiedOp,
         body: &PrivateBody,
         key: &StoredKey,
-        context: ApplyContext<'_>,
     ) -> Result<Verdict> {
         if body.channel != key.channel || body.generation != key.generation {
             return Ok(Verdict::Void("sealed for another channel or key"));
@@ -40,7 +38,7 @@ impl Store {
             return Ok(Verdict::Void("written by a linked device"));
         }
         match private_kind(&body.channel) {
-            Some(PrivateKind::Channel) => self.judge_in_channel(verified, body, key, context),
+            Some(PrivateKind::Channel) => self.judge_in_channel(verified, body, key),
             Some(PrivateKind::Dm) => self.judge_in_dm(verified, body),
             None => Ok(Verdict::Void("not a private channel")),
         }
@@ -51,17 +49,10 @@ impl Store {
         verified: &VerifiedOp,
         body: &PrivateBody,
         key: &StoredKey,
-        context: ApplyContext<'_>,
     ) -> Result<Verdict> {
         let channel = body.channel.as_str();
-        let facts = self.owner_facts(channel);
-        let writing = Writing {
-            author: &verified.author,
-            seq: verified.seq,
-            generation: key.generation,
-        };
-        if let PrivateOp::Create { .. } = &body.op {
-            return judge_creation(&facts, channel, writing, &body.op, &commitment(&key.key));
+        if body.op.is_owner_op() {
+            return Ok(Verdict::InOwnerTree);
         }
         // The key is told by its commitment, not its generation number.
         if self.announced_generation(channel, &commitment(&key.key))? != Some(key.generation) {
@@ -71,25 +62,12 @@ impl Store {
             });
         }
         match &body.op {
-            PrivateOp::Create { .. }
-            | PrivateOp::Add { .. }
-            | PrivateOp::Remove { .. }
-            | PrivateOp::Rotate { .. }
-            | PrivateOp::HandOver { .. }
-            | PrivateOp::OwnerDelete { .. } => {
-                judge_owner_change(&facts, channel, writing, &body.op, |member| {
-                    self.is_linked_device_at(member, verified.epoch)
-                })
-            }
-            PrivateOp::Succeed { position } => match judge_position(&facts, writing, *position)? {
-                Some(verdict) => Ok(verdict),
-                None => self.judge_succession(channel, *position, &verified.author, verified.epoch, context),
-            },
             PrivateOp::Leave | PrivateOp::Joined => self.judge_membership(verified, channel, key.generation),
             PrivateOp::Content(op) => match self.judge_membership(verified, channel, key.generation)? {
                 Verdict::Apply => Ok(judge_content(channel, &verified.author, op, PrivateKind::Channel)),
                 other => Ok(other),
             },
+            _ => Ok(Verdict::InOwnerTree),
         }
     }
 

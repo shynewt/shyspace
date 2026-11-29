@@ -5,24 +5,23 @@
 //! rules and the same effects, so judging along any chain gives the result
 //! the tables would.
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use iroh::PublicKey;
 
 use super::{
     crypto::Commitment,
     ids::{is_creator_of, is_message_in, private_channel_id},
-    ops::{MAX_INITIAL_MEMBERS, PrivateOp},
+    ops::{Invitee, MAX_INITIAL_MEMBERS, PrivateOp},
 };
-use crate::storage::Membership;
+use crate::{ops::is_valid_channel_name, storage::Membership};
 
 /// What a channel's rules say about a private op.
 pub(crate) enum Verdict {
     Apply,
     Wait,
     Void(&'static str),
-    /// An owner op earlier in its author's log than the one that took its
-    /// position: it should have won.
-    Supersede,
+    /// An owner op: its place in the owner tree decides whether it counts.
+    InOwnerTree,
 }
 
 /// What the owner log's rules read about a channel's chain so far.
@@ -34,10 +33,14 @@ pub(crate) trait OwnerFacts {
     /// The newest key generation announced, or 0.
     fn latest_generation(&self) -> Result<u64>;
     /// The position of the owner op that announced `generation`.
+    #[cfg(test)]
     fn generation_position(&self, generation: u64) -> Result<Option<u64>>;
     /// Whether some generation was announced with `commitment`.
     fn is_announced(&self, commitment: &Commitment) -> Result<bool>;
+    /// The commitment of the key announced as `generation`.
+    fn generation_commitment(&self, generation: u64) -> Result<Option<Commitment>>;
     /// The op that took `position`.
+    #[cfg(test)]
     fn position_origin(&self, position: u64) -> Result<Option<(PublicKey, u64)>>;
     /// The member's most recent add, unless an owner removed them since.
     fn owner_membership(&self, member: &PublicKey) -> Result<Option<Membership>>;
@@ -47,7 +50,6 @@ pub(crate) trait OwnerFacts {
 #[derive(Clone, Copy)]
 pub(crate) struct Writing<'a> {
     pub author: &'a PublicKey,
-    pub seq: u64,
     pub generation: u64,
 }
 
@@ -96,6 +98,10 @@ pub(crate) fn judge_creation(
         Verdict::Void("a channel must start with the key it announces")
     } else if members.len() > MAX_INITIAL_MEMBERS {
         Verdict::Void("too many first members")
+    } else if names_someone_twice_or_the_creator(members, writing.author) {
+        Verdict::Void("a member list naming someone twice, or the creator")
+    } else if !is_valid_channel_name(name) {
+        Verdict::Void("invalid channel name")
     } else if !is_creator_of(channel, writing.author)
         || private_channel_id(writing.author, announced, name, members)? != channel
     {
@@ -103,6 +109,13 @@ pub(crate) fn judge_creation(
     } else {
         Verdict::Apply
     })
+}
+
+fn names_someone_twice_or_the_creator(members: &[Invitee], creator: &PublicKey) -> bool {
+    let mut named: Vec<&PublicKey> = members.iter().map(|invitee| &invitee.member).collect();
+    named.sort_unstable_by_key(|member| member.as_bytes());
+    named.dedup();
+    named.len() != members.len() || named.contains(&creator)
 }
 
 /// The verdict on an owner op other than a creation or a claim: it counts
@@ -117,10 +130,10 @@ pub(crate) fn judge_owner_change(
     is_linked: impl Fn(&PublicKey) -> Result<bool>,
 ) -> Result<Verdict> {
     let Some(position) = op.position() else {
-        return Ok(Verdict::Void("not an owner op"));
+        return Ok(Verdict::Void("not a numbered owner op"));
     };
-    if let Some(verdict) = judge_position(facts, writing, position)? {
-        return Ok(verdict);
+    if position != facts.next_position()? {
+        return Ok(Verdict::Void("not the next position on its branch"));
     }
     if facts.owner_at(position)? != Some(*writing.author) {
         return Ok(Verdict::Void("only the channel's owner can do that"));
@@ -185,36 +198,12 @@ pub(crate) fn judge_owner_change(
             }
         }
         PrivateOp::Create { .. } => Verdict::Void("the channel was already started"),
-        PrivateOp::Succeed { .. } | PrivateOp::Leave | PrivateOp::Content(_) | PrivateOp::Joined => {
-            Verdict::Void("not an owner change")
-        }
+        PrivateOp::Succeed { .. }
+        | PrivateOp::Leave
+        | PrivateOp::Content(_)
+        | PrivateOp::Joined
+        | PrivateOp::Owner { .. } => Verdict::Void("not a numbered owner change"),
     })
-}
-
-/// The verdict on an owner op for any position but the next one, or `None`
-/// for the next. One that finds its position taken by a later op of the
-/// same author should have won, if its key already existed there.
-pub(crate) fn judge_position(
-    facts: &impl OwnerFacts,
-    writing: Writing<'_>,
-    position: u64,
-) -> Result<Option<Verdict>> {
-    let next = facts.next_position()?;
-    if position > next {
-        return Ok(Some(Verdict::Wait));
-    }
-    if position == next {
-        return Ok(None);
-    }
-    let could_have_counted = facts
-        .generation_position(writing.generation)?
-        .is_some_and(|announced_at| announced_at < position);
-    Ok(Some(match facts.position_origin(position)? {
-        Some((author, seq)) if author == *writing.author && seq > writing.seq && could_have_counted => {
-            Verdict::Supersede
-        }
-        _ => Verdict::Void("a position already taken"),
-    }))
 }
 
 /// What an owner op the rules allowed changes, in order. A removal ends
@@ -328,12 +317,12 @@ pub(crate) fn owner_effects(
         ],
         PrivateOp::OwnerDelete { position, .. } => vec![OwnerEffect::Position(*position)],
         PrivateOp::Leave | PrivateOp::Content(_) | PrivateOp::Joined => Vec::new(),
+        PrivateOp::Owner { .. } => bail!("an owner op in the tree is numbered before its effects"),
     })
 }
 
 /// A chain's owner-log facts in memory: the same facts the store's tables
 /// hold for the chosen chain, built by the same effects.
-#[cfg(test)]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct OwnerLog {
     /// Each position, with the op that took it.
@@ -345,7 +334,6 @@ pub(crate) struct OwnerLog {
     removals: Vec<(PublicKey, u64, u64)>,
 }
 
-#[cfg(test)]
 impl OwnerLog {
     /// Records what the op `author`'s `seq` changed.
     pub(crate) fn apply(&mut self, author: &PublicKey, seq: u64, effects: &[OwnerEffect]) {
@@ -374,6 +362,7 @@ impl OwnerLog {
     }
 
     /// Members whose time no owner ended, in the order they were added.
+    #[cfg(test)]
     pub(crate) fn members(&self) -> Vec<PublicKey> {
         let mut members: Vec<PublicKey> = Vec::new();
         for (member, _) in &self.adds {
@@ -400,7 +389,6 @@ impl OwnerLog {
     }
 }
 
-#[cfg(test)]
 impl OwnerFacts for OwnerLog {
     fn next_position(&self) -> Result<u64> {
         Ok(self
@@ -430,6 +418,7 @@ impl OwnerFacts for OwnerLog {
             .unwrap_or(0))
     }
 
+    #[cfg(test)]
     fn generation_position(&self, generation: u64) -> Result<Option<u64>> {
         Ok(self
             .generations
@@ -445,6 +434,15 @@ impl OwnerFacts for OwnerLog {
             .any(|(_, announced, _)| announced == commitment))
     }
 
+    fn generation_commitment(&self, generation: u64) -> Result<Option<Commitment>> {
+        Ok(self
+            .generations
+            .iter()
+            .find(|(announced, ..)| *announced == generation)
+            .map(|(_, commitment, _)| *commitment))
+    }
+
+    #[cfg(test)]
     fn position_origin(&self, position: u64) -> Result<Option<(PublicKey, u64)>> {
         Ok(self
             .positions
@@ -496,12 +494,11 @@ mod tests {
             };
             let writing = Writing {
                 author: &owner,
-                seq,
                 generation: 1,
             };
             let verdict = judge_creation(&chain.log, &chain.channel, writing, &create, &announced).unwrap();
             assert!(matches!(verdict, Verdict::Apply));
-            chain.apply(writing, &create);
+            chain.apply(owner, seq, &create);
             chain.seq = seq;
             chain
         }
@@ -510,7 +507,6 @@ mod tests {
         fn next_writing<'a>(&self, author: &'a PublicKey) -> Writing<'a> {
             Writing {
                 author,
-                seq: self.seq + 1,
                 generation: self.log.latest_generation().unwrap(),
             }
         }
@@ -531,9 +527,8 @@ mod tests {
             let owner = self.owner;
             let verdict = self.judge(owner, &op);
             if matches!(verdict, Verdict::Apply) {
-                let writing = self.next_writing(&owner);
-                self.apply(writing, &op);
                 self.seq += 1;
+                self.apply(owner, self.seq, &op);
                 if let PrivateOp::HandOver { to, .. } = op {
                     self.owner = to;
                 }
@@ -541,9 +536,9 @@ mod tests {
             verdict
         }
 
-        fn apply(&mut self, writing: Writing<'_>, op: &PrivateOp) {
-            let effects = owner_effects(&self.log, *writing.author, writing.seq, op, never_linked).unwrap();
-            self.log.apply(writing.author, writing.seq, &effects);
+        fn apply(&mut self, author: PublicKey, seq: u64, op: &PrivateOp) {
+            let effects = owner_effects(&self.log, author, seq, op, never_linked).unwrap();
+            self.log.apply(&author, seq, &effects);
         }
 
         fn next(&self) -> u64 {
@@ -628,16 +623,17 @@ mod tests {
             commitment: commitment(&new_channel_key()),
             position: chain.next() + 1,
         };
-        assert!(matches!(chain.judge(ada, &ahead), Verdict::Wait));
         let taken = PrivateOp::Rotate {
             generation: 2,
             commitment: commitment(&new_channel_key()),
             position: 1,
         };
-        assert!(matches!(
-            chain.judge(ada, &taken),
-            Verdict::Void("a position already taken")
-        ));
+        for off_the_end in [ahead, taken] {
+            assert!(matches!(
+                chain.judge(ada, &off_the_end),
+                Verdict::Void("not the next position on its branch")
+            ));
+        }
     }
 
     #[test]
@@ -692,38 +688,12 @@ mod tests {
         );
     }
 
-    /// An owner's earlier op for a position a later op of theirs took should
-    /// have won, if its key existed there.
-    #[test]
-    fn an_owners_earlier_op_for_a_taken_position_supersedes() {
-        let [ada, bob, cyd] = keys();
-        let mut chain = Chain::created(ada, &[bob]);
-        let position = chain.next();
-        chain.seq += 1;
-        assert!(matches!(chain.write(chain.add(cyd)), Verdict::Apply));
-        let earlier = Writing {
-            author: &ada,
-            seq: chain.seq - 1,
-            generation: 1,
-        };
-        let rotate = PrivateOp::Rotate {
-            generation: 2,
-            commitment: commitment(&new_channel_key()),
-            position,
-        };
-
-        let verdict = judge_owner_change(&chain.log, &chain.channel, earlier, &rotate, never_linked).unwrap();
-
-        assert!(matches!(verdict, Verdict::Supersede));
-    }
-
     #[test]
     fn a_creation_must_be_sealed_with_the_first_key_it_announces() {
         let [ada] = keys();
         let (channel, create, announced) = creation(ada, &[]);
         let sealed_as = |generation| Writing {
             author: &ada,
-            seq: 1,
             generation,
         };
         let log = OwnerLog::default();
@@ -844,6 +814,39 @@ mod tests {
             assert!(matches!(
                 chain.judge(ada, &repeat),
                 Verdict::Void("a key announced before")
+            ));
+        }
+    }
+
+    #[test]
+    fn a_creation_naming_someone_twice_or_the_creator_doesnt_count() {
+        let [ada, bob] = keys();
+        for members in [vec![bob, bob], vec![bob, ada]] {
+            let invitees: Vec<Invitee> = members
+                .iter()
+                .map(|member| Invitee {
+                    member: *member,
+                    after_seq: 0,
+                })
+                .collect();
+            let announced = commitment(&new_channel_key());
+            let channel = private_channel_id(&ada, &announced, "plans", &invitees).unwrap();
+            let create = PrivateOp::Create {
+                name: "plans".into(),
+                commitment: announced,
+                members: invitees,
+            };
+            let writing = Writing {
+                author: &ada,
+                generation: 1,
+            };
+
+            let verdict =
+                judge_creation(&OwnerLog::default(), &channel, writing, &create, &announced).unwrap();
+
+            assert!(matches!(
+                verdict,
+                Verdict::Void("a member list naming someone twice, or the creator")
             ));
         }
     }

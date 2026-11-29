@@ -6,6 +6,7 @@ pub mod crypto;
 pub mod ids;
 pub mod ops;
 pub(crate) mod owner_log;
+pub(crate) mod owner_tree;
 mod reads;
 mod rules;
 mod sealing;

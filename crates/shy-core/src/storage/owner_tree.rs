@@ -1,0 +1,205 @@
+//! Every owner op that counted on its own branch, losers too, with what it
+//! builds on (see `private/owner_tree.rs`). Kept across rebuilds while its
+//! op, and the op it builds on, are: whether an op counts on its branch
+//! never changes. A numbered op builds on whatever was chosen before its
+//! position, so once that is gone it is placed again.
+
+use anyhow::{Context, Result};
+use iroh::PublicKey;
+use rusqlite::{OptionalExtension, params};
+
+use super::Store;
+use crate::{
+    ops::VerifiedOp,
+    private::{
+        ops::{OpRef, PrivateBody},
+        owner_tree::TreeNode,
+    },
+};
+
+/// What keeping an owner op did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TryKept {
+    Kept,
+    /// Kept in place of a later op of the same device under the same parent.
+    InPlaceOfALaterOne,
+    /// Not kept: the device has an earlier op under the same parent.
+    NotEarliest,
+}
+
+/// A kept owner op.
+pub(crate) struct OwnerTry {
+    pub parent: Option<OpRef>,
+    pub epoch: u64,
+    pub body: PrivateBody,
+}
+
+/// A kept owner op's row: the op it builds on, its epoch and its body.
+type TryRow = (Option<Vec<u8>>, Option<u64>, u64, Vec<u8>);
+/// A tree node's row: its op, the op it builds on, and its lamport clock.
+type NodeRow = (Vec<u8>, u64, Option<Vec<u8>>, Option<u64>, u64);
+
+fn op_ref(device: Option<Vec<u8>>, seq: Option<u64>) -> Result<Option<OpRef>> {
+    let (Some(device), Some(seq)) = (device, seq) else {
+        return Ok(None);
+    };
+    let device: [u8; 32] = device
+        .try_into()
+        .ok()
+        .context("a stored device key of the wrong length")?;
+    Ok(Some(OpRef {
+        device: PublicKey::from_bytes(&device)?,
+        seq,
+    }))
+}
+
+impl Store {
+    /// A kept owner op of `channel`; one of another channel isn't its.
+    pub(crate) fn owner_try(&self, channel: &str, op: &OpRef) -> Result<Option<OwnerTry>> {
+        let row: Option<TryRow> = self
+            .db
+            .query_row(
+                "SELECT parent_author, parent_seq, epoch, body FROM private_owner_ops WHERE channel = ? AND author = ? AND seq = ?",
+                params![channel, op.device.as_bytes(), op.seq],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?;
+        let Some((parent_author, parent_seq, epoch, body)) = row else {
+            return Ok(None);
+        };
+        Ok(Some(OwnerTry {
+            parent: op_ref(parent_author, parent_seq)?,
+            epoch,
+            body: postcard::from_bytes(&body).context("a kept owner op that doesn't decode")?,
+        }))
+    }
+
+    /// Keeps an owner op that counts on its branch, unless the same device
+    /// has an earlier op under the same parent: only that one counts, and a
+    /// later one it replaces.
+    pub(crate) fn record_owner_try(
+        &self,
+        channel: &str,
+        verified: &VerifiedOp,
+        body: &PrivateBody,
+        parent: Option<OpRef>,
+    ) -> Result<TryKept> {
+        let parent_author = parent.map(|parent| parent.device.as_bytes().to_vec());
+        let parent_seq = parent.map(|parent| parent.seq);
+        let sibling: Option<u64> = self
+            .db
+            .query_row(
+                "SELECT seq FROM private_owner_ops
+                 WHERE channel = ? AND author = ? AND parent_author IS ? AND parent_seq IS ?",
+                params![channel, verified.author.as_bytes(), parent_author, parent_seq],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let kept = match sibling {
+            Some(sibling) if sibling < verified.seq => return Ok(TryKept::NotEarliest),
+            Some(sibling) => {
+                self.db.execute(
+                    "DELETE FROM private_owner_ops WHERE author = ? AND seq = ?",
+                    params![verified.author.as_bytes(), sibling],
+                )?;
+                // What built on it goes too, so every kept op still reaches
+                // the creation; it's placed again in the rebuild this owes.
+                self.forget_owner_tries_without_a_parent()?;
+                TryKept::InPlaceOfALaterOne
+            }
+            None => TryKept::Kept,
+        };
+        self.db.execute(
+            "INSERT INTO private_owner_ops
+                 (channel, author, seq, parent_author, parent_seq, epoch, lamport, names_parent, body)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                channel,
+                verified.author.as_bytes(),
+                verified.seq,
+                parent_author,
+                parent_seq,
+                verified.epoch,
+                verified.body.lamport,
+                matches!(body.op, crate::private::ops::PrivateOp::Owner { .. }),
+                postcard::to_stdvec(body)?,
+            ],
+        )?;
+        Ok(kept)
+    }
+
+    pub(crate) fn owner_tree(&self, channel: &str) -> Result<Vec<TreeNode>> {
+        let mut statement = self.db.prepare(
+            "SELECT author, seq, parent_author, parent_seq, lamport FROM private_owner_ops WHERE channel = ?",
+        )?;
+        let rows: Vec<NodeRow> = statement
+            .query_map(params![channel], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        rows.into_iter()
+            .map(|(author, seq, parent_author, parent_seq, lamport)| {
+                Ok(TreeNode {
+                    op: op_ref(Some(author), Some(seq))?.context("a kept owner op without its own op")?,
+                    parent: op_ref(parent_author, parent_seq)?,
+                    lamport,
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn owner_try_count(&self, channel: &str) -> Result<usize> {
+        let count: i64 = self.db.query_row(
+            "SELECT COUNT(*) FROM private_owner_ops WHERE channel = ?",
+            params![channel],
+            |row| row.get(0),
+        )?;
+        Ok(usize::try_from(count)?)
+    }
+
+    /// Whether an op before `position` on the chosen chain names its parent.
+    /// After one does, numbered ops no longer count.
+    pub(crate) fn chain_names_parents_before(&self, channel: &str, position: u64) -> Result<bool> {
+        self.exists(
+            "SELECT 1 FROM private_owner_ops o
+                 JOIN private_positions p ON p.origin_author = o.author AND p.origin_seq = o.seq
+             WHERE o.channel = ?1 AND o.names_parent AND p.channel = ?1 AND p.position < ?2",
+            params![channel, position],
+        )
+    }
+
+    /// Whether `op` waits to be opened and may still turn out to be one of
+    /// `channel`'s: no key matched it yet, or one of that channel did.
+    pub(crate) fn may_be_waiting_in(&self, channel: &str, op: &OpRef) -> Result<bool> {
+        self.exists(
+            "SELECT 1 FROM sealed_pending WHERE author = ? AND seq = ? AND (channel IS NULL OR channel = ?)",
+            params![op.device.as_bytes(), op.seq, channel],
+        )
+    }
+
+    /// Forgets kept owner ops whose op left the log, like a removed
+    /// member's past their cut, then those that build on an op no longer
+    /// kept, so they are placed again as they replay. Each round forgets at
+    /// least one, so it ends.
+    pub(super) fn forget_owner_tries_out_of_the_log(&self) -> Result<()> {
+        self.db.execute(
+            "DELETE FROM private_owner_ops WHERE NOT EXISTS
+                 (SELECT 1 FROM ops WHERE ops.author = private_owner_ops.author AND ops.seq = private_owner_ops.seq)",
+            [],
+        )?;
+        self.forget_owner_tries_without_a_parent()
+    }
+
+    /// Forgets kept owner ops that build on an op no longer kept, and so on
+    /// down. Each round forgets at least one, so it ends.
+    fn forget_owner_tries_without_a_parent(&self) -> Result<()> {
+        while self.db.execute(
+            "DELETE FROM private_owner_ops WHERE parent_author IS NOT NULL AND NOT EXISTS
+                 (SELECT 1 FROM private_owner_ops parent
+                  WHERE parent.author = private_owner_ops.parent_author AND parent.seq = private_owner_ops.parent_seq)",
+            [],
+        )? > 0
+        {}
+        Ok(())
+    }
+}

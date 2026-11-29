@@ -24,7 +24,7 @@ fn texts(member: &Workspace, channel: &str) -> Vec<String> {
         .collect()
 }
 
-fn newest_key(member: &Workspace, channel: &str) -> StoredKey {
+pub(super) fn newest_key(member: &Workspace, channel: &str) -> StoredKey {
     member
         .state()
         .store
@@ -44,7 +44,7 @@ fn message(member: &Workspace, channel: &str, text: &str) -> Op {
 }
 
 /// A grant from `granter` to `recipient` of `key` as `channel`'s `generation`.
-fn forged_grant(
+pub(super) fn forged_grant(
     granter: &Workspace,
     recipient: &Workspace,
     channel: &str,
@@ -91,7 +91,7 @@ fn forged_create(forger: &mut Forger, key: &StoredKey, name: &str, members: &[&W
     )
 }
 
-fn own_last_seq(member: &Workspace) -> u64 {
+pub(super) fn own_last_seq(member: &Workspace) -> u64 {
     member.state().store.last_seq(&member.me()).unwrap()
 }
 
@@ -103,11 +103,11 @@ fn deliver(from: &Workspace, after: u64, to: &Workspace) {
     }
 }
 
-fn owner(member: &Workspace, channel: &str) -> Option<String> {
+pub(super) fn owner(member: &Workspace, channel: &str) -> Option<String> {
     member.private_members(channel).unwrap().owner
 }
 
-fn members_of(member: &Workspace, channel: &str) -> Vec<String> {
+pub(super) fn members_of(member: &Workspace, channel: &str) -> Vec<String> {
     member.private_members(channel).unwrap().members
 }
 
@@ -119,7 +119,7 @@ fn listed(member: &Workspace, channel: &str) -> Option<crate::views::Channel> {
         .find(|listed| listed.id == channel)
 }
 
-async fn four_members() -> (
+pub(super) async fn four_members() -> (
     tempfile::TempDir,
     Bucket,
     Workspace,
@@ -1689,7 +1689,6 @@ async fn the_owner_log_machine_reaches_the_tables_facts() {
     for (verified, body) in &chosen {
         let writing = Writing {
             author: &verified.author,
-            seq: verified.seq,
             generation: body.generation,
         };
         let verdict = match &body.op {
