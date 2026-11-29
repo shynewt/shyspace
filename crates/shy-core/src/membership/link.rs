@@ -286,7 +286,35 @@ pub fn make_check(
 }
 
 fn check_bytes(code: &LinkCode, check: &LinkCheck) -> Result<Vec<u8>> {
-    Ok(postcard::to_stdvec(&(CHECK_LABEL, &code.workspace_id, check))?)
+    Ok(postcard::to_stdvec(&(CHECK_LABEL, BoundCode::of(code), check))?)
+}
+
+/// Every field of a code its voucher set and the new device relies on,
+/// for the voucher to sign: a copy with any of them changed on the way (the
+/// admin's keys above all) fails the check and opens no hand-over.
+#[derive(Serialize)]
+pub(crate) struct BoundCode<'a> {
+    workspace_id: &'a str,
+    workspace_name: &'a str,
+    admin: &'a [u8; 32],
+    admin_mls_key: &'a [u8],
+    person: &'a [u8; 32],
+    voucher: &'a [u8; 32],
+    token: Token,
+}
+
+impl<'a> BoundCode<'a> {
+    pub(crate) fn of(code: &'a LinkCode) -> Self {
+        Self {
+            workspace_id: &code.workspace_id,
+            workspace_name: &code.workspace_name,
+            admin: code.admin.as_bytes(),
+            admin_mls_key: &code.admin_mls_key,
+            person: code.person.as_bytes(),
+            voucher: code.voucher.as_bytes(),
+            token: code.token,
+        }
+    }
 }
 
 /// What a check means on the new device.

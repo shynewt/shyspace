@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 use super::{
     device::{BoundFreeze, DeviceRecord, verify_signature},
     keyring::KeyHistory,
-    link::{LinkCode, LinkRequest, SignedCheck, Token},
+    link::{BoundCode, LinkCode, LinkRequest, SignedCheck, Token},
 };
 use crate::{private::crypto::HPKE, transport::bucket::BucketConfig};
 
@@ -106,9 +106,7 @@ impl Answer {
 fn handover_info(code: &LinkCode, device: &PublicKey) -> Result<Vec<u8>> {
     Ok(postcard::to_stdvec(&(
         HANDOVER_INFO_DOMAIN,
-        &code.workspace_id,
-        code.token,
-        code.voucher.as_bytes(),
+        BoundCode::of(code),
         device.as_bytes(),
     ))?)
 }
@@ -298,6 +296,41 @@ mod tests {
             .to_vec();
         assert!(open(&voucher.code, &own, &device.handover.secret, &resigned_by_another).is_err());
         assert!(open(&voucher.code, &own, &device.handover.secret, &sealed).is_ok());
+    }
+
+    /// A copy of the code with any field the voucher set changed (the
+    /// admin's keys, the person, the name) opens nothing.
+    #[test]
+    fn a_handover_opens_only_under_the_code_it_was_sealed_for() {
+        let voucher = voucher();
+        let device = new_device(&voucher.code);
+        let handover = handover_for(&voucher.code, &device.request.device);
+        let sealed = seal_handover(&voucher.identity, &voucher.code, &device.request, &handover).unwrap();
+        let own = device.identity.public();
+        let fake_admin = SecretKey::generate().public();
+        let swapped = [
+            LinkCode {
+                admin: fake_admin,
+                ..voucher.code.clone()
+            },
+            LinkCode {
+                admin_mls_key: vec![7; 32],
+                ..voucher.code.clone()
+            },
+            LinkCode {
+                person: fake_admin,
+                ..voucher.code.clone()
+            },
+            LinkCode {
+                workspace_name: "Not Acme".into(),
+                ..voucher.code.clone()
+            },
+        ];
+
+        for code in &swapped {
+            assert!(open_handover(code, &own, &device.handover.secret, &sealed).is_err());
+        }
+        assert!(open_handover(&voucher.code, &own, &device.handover.secret, &sealed).is_ok());
     }
 
     #[test]

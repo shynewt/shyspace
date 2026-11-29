@@ -2983,3 +2983,24 @@ async fn a_reading_device_reads_its_inbox_and_device_notices_without_error() {
     })
     .await;
 }
+
+/// A copy of the code whose admin keys were swapped on the way never shows
+/// a number: the voucher's check doesn't verify under it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_code_with_swapped_admin_keys_never_shows_a_number() {
+    within(async {
+        let (root, bucket, _admin, bob) = admin_and_bob().await;
+        let code = bob.create_test_link_code().unwrap();
+        let swapped = LinkCode {
+            admin: iroh::SecretKey::generate().public(),
+            admin_mls_key: vec![7; 32],
+            ..code.clone()
+        };
+        let linking = begin_linking(&swapped, &root.path().join("phone"), &bucket).await;
+
+        bob.pending_link().await.unwrap().unwrap();
+
+        assert_eq!(linking.check_now().await.unwrap(), None, "the check is ignored");
+    })
+    .await;
+}
