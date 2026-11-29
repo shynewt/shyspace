@@ -13,7 +13,15 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextInput
+import android.view.View
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
+import androidx.compose.ui.platform.PlatformTextInputMethodRequest
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.text.AnnotatedString
+import dev.shynewt.shyspace.features.onboarding.withoutLearning
 import dev.shynewt.shyspace.features.onboarding.LinkScreen
 import dev.shynewt.shyspace.features.onboarding.LinkStep
 import dev.shynewt.shyspace.features.onboarding.WelcomeScreen
@@ -65,26 +73,47 @@ class OnboardingScreensTest {
 
     private var step by mutableStateOf<LinkStep>(LinkStep.EnterCode())
 
+    /** Every text the code field held, in order. */
+    private val changes = mutableListOf<String>()
+
     private fun showLink() {
         compose.setContent {
             ShyTheme(isDark = false) {
-                LinkScreen(step = step, onCodeChange = { if (it.isNotEmpty()) asked += "code $it" }, onStartAgain = { asked += "again" }, onBack = {})
+                LinkScreen(
+                    step = step,
+                    onCodeChange = { changes += it },
+                    onCodeSubmitted = { asked += "code $it" },
+                    onStartAgain = { asked += "again" },
+                    onBack = {},
+                )
             }
         }
     }
 
     @Test
-    fun aTypedCodeIsTakenAsItLands() {
+    fun everyChangeToTheFieldIsPassedOnForTheCoreToRead() {
         showLink()
 
-        compose.onNodeWithText("Link code").performTextInput("shy-link-1234")
+        compose.onNodeWithText("Link code").performTextInput("a")
+        compose.onNodeWithText("Link code").performTextInput("b")
         compose.waitForIdle()
 
-        assertEquals("code shy-link-1234", asked.last())
+        assertEquals(listOf("a", "ab"), changes.filter { it.isNotEmpty() })
+        assertEquals(emptyList<String>(), asked)
     }
 
     @Test
-    fun pasteFillsTheCodeFromTheClipboard() {
+    fun aCodeTypedByHandIsHandedInOnDone() {
+        showLink()
+
+        compose.onNodeWithText("Link code").performTextInput("ab")
+        compose.onNodeWithText("Link code").performImeAction()
+
+        assertEquals(listOf("code ab"), asked)
+    }
+
+    @Test
+    fun pasteHandsInTheClipboardAsItIs() {
         RuntimeEnvironment.getApplication().getSystemService(ClipboardManager::class.java)
             .setPrimaryClip(ClipData.newPlainText("code", "  shy-link-5678 \n"))
         showLink()
@@ -92,15 +121,51 @@ class OnboardingScreensTest {
         compose.onNodeWithText("Paste").performClick()
         compose.waitForIdle()
 
-        assertEquals("code shy-link-5678", asked.last())
+        assertEquals(listOf("code   shy-link-5678 \n"), asked)
     }
 
     @Test
-    fun anExpiredCodeSaysWhatToDo() {
-        step = LinkStep.EnterCode(hasExpired = true)
+    fun aHalfTypedCodeIsNotKeptInSavedState() {
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent {
+            ShyTheme(isDark = false) {
+                LinkScreen(step = step, onCodeChange = {}, onCodeSubmitted = {}, onStartAgain = {}, onBack = {})
+            }
+        }
+        compose.onNodeWithText("Link code").performTextInput("shy-li")
+
+        restoration.emulateSavedInstanceStateRestore()
+
+        compose.onNodeWithText("Link code").assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
+    }
+
+    @Test
+    fun theKeyboardIsAskedNotToLearnTheCodeAndKeepsTheRest() {
+        val field = View(RuntimeEnvironment.getApplication())
+        val attributes = EditorInfo().apply { imeOptions = EditorInfo.IME_ACTION_DONE }
+        val request = PlatformTextInputMethodRequest { BaseInputConnection(field, false) }
+
+        withoutLearning(request).createInputConnection(attributes)
+
+        assertEquals(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING, attributes.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING)
+        assertEquals(EditorInfo.IME_ACTION_DONE, attributes.imeOptions and EditorInfo.IME_MASK_ACTION)
+    }
+
+    @Test
+    fun aProblemWithTheCodeIsShownInTheCoresWords() {
+        step = LinkStep.EnterCode(problem = "This code has run out. Show a new one on your other device.")
         showLink()
 
         compose.onNodeWithText("This code has run out. Show a new one on your other device.").assert(isAnnounced)
+    }
+
+    @Test
+    fun whileWaitingItSaysSo() {
+        step = LinkStep.Waiting
+        showLink()
+
+        compose.onNodeWithText("Waiting for your other device…").assert(isAnnounced)
+        compose.onNodeWithText("Link code").assertDoesNotExist()
     }
 
     @Test
@@ -115,22 +180,11 @@ class OnboardingScreensTest {
     }
 
     @Test
-    fun aStoppedLinkSaysNothingWasSharedAndCanStartAgain() {
-        step = LinkStep.Stopped
+    fun anEndedLinkSaysWhyAndCanStartAgain() {
+        step = LinkStep.Ended("Your other device stopped the link. Nothing was shared.")
         showLink()
 
         compose.onNodeWithText("Your other device stopped the link. Nothing was shared.").assert(isAnnounced)
-        compose.onNodeWithText("Start again").performClick()
-
-        assertEquals(listOf("again"), asked)
-    }
-
-    @Test
-    fun whenSomeoneElseUsedTheCodeItSaysWhatToDoOnTheOtherDevice() {
-        step = LinkStep.SomeoneElse
-        showLink()
-
-        compose.onNodeWithText("Someone else used this code. On your other device, choose 'None of these'.").assert(isAnnounced)
         compose.onNodeWithText("Start again").performClick()
 
         assertEquals(listOf("again"), asked)

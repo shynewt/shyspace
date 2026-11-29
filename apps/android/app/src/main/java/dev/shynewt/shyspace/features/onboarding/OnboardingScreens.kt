@@ -13,9 +13,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -35,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -48,7 +50,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -129,10 +130,20 @@ fun WelcomeScreen(onLinkThisPhone: (() -> Unit)?, developerTools: (@Composable (
     }
 }
 
-/** Linking this phone to an account: paste (or later scan) the code, then the other device confirms. */
+/**
+ * Linking this phone to an account: paste the code, then the other device confirms.
+ * [onCodeChange] gets every change to the code field; [onCodeSubmitted] a code handed in at
+ * once (pasted, or typed and Done).
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LinkScreen(step: LinkStep, onCodeChange: (String) -> Unit, onStartAgain: () -> Unit, onBack: () -> Unit) {
+fun LinkScreen(
+    step: LinkStep,
+    onCodeChange: (String) -> Unit,
+    onCodeSubmitted: (String) -> Unit,
+    onStartAgain: () -> Unit,
+    onBack: () -> Unit,
+) {
     val colors = LocalShyColors.current.palette
     Scaffold(
         containerColor = colors.bg,
@@ -166,16 +177,15 @@ fun LinkScreen(step: LinkStep, onCodeChange: (String) -> Unit, onStartAgain: () 
                     .padding(horizontal = 24.dp, vertical = 16.dp),
             ) {
                 when (step) {
-                    is LinkStep.EnterCode -> EnterCode(step.hasExpired, onCodeChange)
+                    is LinkStep.EnterCode -> EnterCode(step.problem, onCodeChange, onCodeSubmitted)
+                    LinkStep.Waiting -> Waiting()
                     is LinkStep.Checking -> Checking(step.checkCode)
-                    LinkStep.SomeoneElse -> {
-                        Note(stringResource(R.string.link_someone_else))
+                    is LinkStep.Ended -> {
+                        Note(step.reason)
                         OutlinedButton(onClick = onStartAgain, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.start_again)) }
                     }
-                    LinkStep.Stopped -> {
-                        Note(stringResource(R.string.link_stopped))
-                        OutlinedButton(onClick = onStartAgain, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.start_again)) }
-                    }
+                    // The workspace opens from here; the screen leaves at once.
+                    is LinkStep.Reading -> Unit
                 }
             }
         }
@@ -183,47 +193,63 @@ fun LinkScreen(step: LinkStep, onCodeChange: (String) -> Unit, onStartAgain: () 
 }
 
 @Composable
-private fun EnterCode(hasExpired: Boolean, onCodeChange: (String) -> Unit) {
+private fun EnterCode(problem: String?, onCodeChange: (String) -> Unit, onCodeSubmitted: (String) -> Unit) {
     val colors = LocalShyColors.current.palette
-    val code = rememberTextFieldState()
+    // Kept in memory only, never in saved state: a half-typed or refused code mustn't be written
+    // out with the activity's state.
+    val code = remember { TextFieldState() }
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
-    // A whole code is taken as it lands: there's no Continue button.
+    // There's no Continue button: a whole code is taken as soon as the core reads it as one.
     LaunchedEffect(code) { snapshotFlow { code.text.toString() }.collect(onCodeChange) }
+    val fill: (String) -> Unit = { handedIn ->
+        code.setTextAndPlaceCursorAtEnd(handedIn.trim())
+        onCodeSubmitted(handedIn)
+    }
     Text(stringResource(R.string.link_where), style = MaterialTheme.typography.bodyLarge, color = colors.text)
     Text(stringResource(R.string.link_gets), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        CodeField(code, modifier = Modifier.weight(1f))
+        CodeField(code, onDone = { onCodeSubmitted(code.text.toString()) }, modifier = Modifier.weight(1f))
         OutlinedButton(onClick = {
             scope.launch {
                 val pasted = clipboard.getClipEntry()?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text ?: return@launch
-                code.setTextAndPlaceCursorAtEnd(pasted.toString().trim())
+                fill(pasted.toString())
             }
         }) { Text(stringResource(R.string.paste)) }
     }
-    if (hasExpired) {
-        Text(
-            stringResource(R.string.link_code_expired),
-            style = MaterialTheme.typography.bodyMedium,
-            color = colors.dangerText,
-            modifier = Modifier.announcedWhenItAppears(),
+    problem?.let {
+        Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.dangerText, modifier = Modifier.announcedWhenItAppears())
+    }
+}
+
+@Composable
+private fun CodeField(code: TextFieldState, onDone: () -> Unit, modifier: Modifier) {
+    val label = stringResource(R.string.link_code)
+    // A code, not words: no autocorrect, and nothing for the keyboard to learn.
+    KeyboardWithoutLearning {
+        OutlinedTextField(
+            state = code,
+            label = { Text(label) },
+            placeholder = { Text(stringResource(R.string.paste_code)) },
+            lineLimits = TextFieldLineLimits.SingleLine,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+            onKeyboardAction = { onDone() },
+            modifier = modifier,
         )
     }
 }
 
 @Composable
-private fun CodeField(code: TextFieldState, modifier: Modifier) {
-    val label = stringResource(R.string.link_code)
-    OutlinedTextField(
-        state = code,
-        label = { Text(label) },
-        placeholder = { Text(stringResource(R.string.paste_code)) },
-        lineLimits = TextFieldLineLimits.SingleLine,
-        // A password keyboard, shown as plain text: no autocorrect, no suggestions, and the
-        // keyboard doesn't learn the code.
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-        modifier = modifier,
-    )
+private fun Waiting() {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+        Text(
+            stringResource(R.string.link_waiting),
+            style = MaterialTheme.typography.bodyMedium,
+            color = LocalShyColors.current.palette.textMuted,
+            modifier = Modifier.announcedWhenItAppears(),
+        )
+    }
 }
 
 @Composable
