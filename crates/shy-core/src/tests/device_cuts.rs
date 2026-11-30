@@ -611,7 +611,37 @@ async fn removing_a_persons_first_device_keeps_them_in_private_channels_dms_and_
     let (allowed, _) = crate::huddle::rules::huddle_members(&bob.state().store, &dm, &workspace_members)
         .unwrap()
         .unwrap();
-    assert!(allowed.contains(&carol.me()), "her DM's huddle lets her in");
+    assert!(allowed.contains(&phone.me()), "her DM's huddle lets her phone in");
+    assert!(!allowed.contains(&carol.me()), "and not her removed first device");
+    // Her removed laptop, which hasn't heard yet, joins the DM's huddle:
+    // nobody takes its beacon.
+    use crate::huddle::beacon::{Beacon, BeaconBody, BeaconState, MEDIA_WIRE, Reach};
+    let beacon = Beacon::sign(
+        &carol.inner.identity,
+        &carol.inner.config.workspace_id,
+        BeaconBody {
+            member: carol.me(),
+            endpoint: carol.me(),
+            channel: dm.clone(),
+            session: [9; 16],
+            seq: 0,
+            sent_ms: crate::ops::now_ms().unwrap(),
+            state: BeaconState::Joined {
+                camera: false,
+                screen: false,
+                reach: Reach::Direct,
+            },
+            media_wire: MEDIA_WIRE,
+        },
+    )
+    .unwrap();
+    let refused = bob
+        .receive_beacon(&beacon, crate::workspace::Via::Direct(carol.me()))
+        .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("may not be in this huddle"),
+        "{refused:#}"
+    );
     // Dave's first message in the DM makes his key for it, granted to her too.
     dave.send_message(&dm, "hello", None).unwrap();
     let wraps = {
@@ -630,4 +660,27 @@ async fn removing_a_persons_first_device_keeps_them_in_private_channels_dms_and_
     assert_eq!(wraps, 3, "Bob, Carol and Dave");
     // And anyone can still open a DM with her.
     dave.open_dm(&[carol.my_id()]).unwrap();
+}
+
+/// An owner hands a channel to someone whose first device is gone: the
+/// hand-over names the person, who is still in the workspace by their phone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_channel_can_be_handed_to_someone_whose_first_device_is_gone() {
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let phone = link_device(&admin, &dave, &root.path().join("daves-phone"), &bucket).await;
+    sync_all(&[&admin, &bob, &carol, &dave, &phone]).await;
+    let channel = bob
+        .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
+        .unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave, &phone]).await;
+    admin.remove_devices(&[dave.my_device_id()]).await.unwrap();
+    sync_all(&[&admin, &bob, &carol, &phone]).await;
+
+    bob.hand_over_private_channel(&channel, &dave.my_id()).unwrap();
+    sync_all(&[&admin, &bob, &carol, &phone]).await;
+
+    assert_eq!(
+        super::private_attacks::owner(&carol, &channel),
+        Some(dave.my_id())
+    );
 }

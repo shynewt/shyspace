@@ -1407,7 +1407,7 @@ async fn a_linked_device_holding_a_channel_key_still_cannot_write_there() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_channel_naming_a_key_later_linked_still_rotates_without_it() {
+async fn a_channel_naming_a_key_before_it_belonged_leaves_it_out_and_rotates() {
     let (root, bucket, admin, bob) = admin_and_bob().await;
     let phone_key = iroh::SecretKey::generate();
     let phone_dir = root.path().join("phone");
@@ -1990,6 +1990,15 @@ async fn an_add_naming_a_linked_device_or_a_stranger_adds_nobody() {
         );
         assert!(!members_of(&dave, &channel).contains(&crate::views::member_id(&named)));
     }
+    dave.state().store.owe_view_rebuild().unwrap();
+    dave.finish_view_work().unwrap();
+    for named in [phone.me(), stranger] {
+        assert!(
+            !members_of(&dave, &channel).contains(&crate::views::member_id(&named)),
+            "and after a rebuild"
+        );
+    }
+    assert_eq!(dave.state().store.next_position(&channel).unwrap(), 4);
 }
 
 /// A DM's grant must name people who belonged to the workspace as of its

@@ -2172,6 +2172,29 @@ async fn the_dropped_add_rotation_fires_from_the_add_op_and_ends() {
     bob.tend_private_channels().unwrap();
     assert_eq!(generation(), 1, "Erin is in the channel on the chain");
 
+    erin.send_message(&channel, "an op of Erin's", None).unwrap();
+    sync_all(&[&bob, &erin]).await;
+    keep_by_hand(
+        &bob,
+        &channel,
+        op_of_member(&erin),
+        creation,
+        OwnerChange::Add {
+            invitee: Invitee {
+                member: iroh::SecretKey::generate().public(),
+                after_seq: 0,
+            },
+            from_generation: 1,
+            siblings: Vec::new(),
+        },
+    );
+    bob.tend_private_channels().unwrap();
+    assert_eq!(
+        generation(),
+        1,
+        "a dropped add naming a key that never belonged added nobody"
+    );
+
     keep_by_hand(
         &bob,
         &channel,
@@ -3014,4 +3037,36 @@ async fn the_lost_key_limit_waits_for_the_authors_earlier_ops() {
             assert_eq!(reactions, 1);
         }
     }
+}
+
+/// An owner's upkeep failing in one channel doesn't hold up the others.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_channels_failed_owner_upkeep_doesnt_stop_the_others() {
+    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+    for name in ["plans", "trips"] {
+        bob.create_private_channel(name, &[carol.my_id(), dave.my_id()])
+            .unwrap();
+    }
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    // The channel upkeep reaches first can't be written to: Bob lost its keys.
+    let [first, second]: [String; 2] = bob
+        .state()
+        .store
+        .private_channel_ids()
+        .unwrap()
+        .try_into()
+        .unwrap();
+    bob.state()
+        .store
+        .execute_for_test(&format!("DELETE FROM private_keys WHERE channel = '{first}'"));
+
+    admin.remove_member(&carol.my_id()).await.unwrap();
+    admin.sync().await;
+    bob.sync().await;
+
+    assert!(members_of(&bob, &first).contains(&carol.my_id()));
+    assert!(
+        !members_of(&bob, &second).contains(&carol.my_id()),
+        "the next channel's upkeep still runs"
+    );
 }

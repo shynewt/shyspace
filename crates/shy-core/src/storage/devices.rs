@@ -177,6 +177,16 @@ impl Store {
         Ok(self.person_at(key, epoch)? != *key)
     }
 
+    /// Whether any device of `person` was a member in `epoch`.
+    pub fn was_person_member_at(&self, epoch: u64, person: &PublicKey) -> Result<bool> {
+        for device in self.devices_of(person)? {
+            if self.was_member_at(epoch, &device)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Whether `key` can be named as a person in an op of `epoch` (an add, a
     /// creation, a DM's members): it belonged to the workspace in some epoch
     /// up to then, and wasn't a linked device by then.

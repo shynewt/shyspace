@@ -29,8 +29,8 @@ pub enum Visibility {
     Members,
 }
 
-/// Who may be in `channel`'s huddle right now, and how its beacons travel;
-/// `None` for a channel that doesn't exist here.
+/// Which devices may be in `channel`'s huddle right now, and how its
+/// beacons travel; `None` for a channel that doesn't exist here.
 pub fn huddle_members(
     store: &Store,
     channel: &str,
@@ -39,21 +39,27 @@ pub fn huddle_members(
     if store.item_kind(channel)? != Some(ItemKind::Channel) || store.is_deleted(channel)? {
         return Ok(None);
     }
-    // Private members are people: one is here while any device of theirs is.
-    let people = store.current_people(workspace_members)?;
-    let still_here = |members: Vec<PublicKey>| -> Vec<PublicKey> {
-        members
-            .into_iter()
-            .filter(|member| people.contains(member))
-            .collect()
+    // Private members are people: those of their devices that are current
+    // may be here, and a removed one may not, even a person's first.
+    let current_devices_of = |people: Vec<PublicKey>| -> Result<Vec<PublicKey>> {
+        let mut devices = Vec::new();
+        for device in workspace_members {
+            if people.contains(&store.person_of(device)?) {
+                devices.push(*device);
+            }
+        }
+        Ok(devices)
     };
     Ok(Some(match private_kind(channel) {
         None => (workspace_members.to_vec(), Visibility::Workspace),
         Some(PrivateKind::Channel) => (
-            still_here(store.private_members(channel, Ending::Left)?),
+            current_devices_of(store.private_members(channel, Ending::Left)?)?,
             Visibility::Members,
         ),
-        Some(PrivateKind::Dm) => (still_here(store.dm_members(channel)?), Visibility::Members),
+        Some(PrivateKind::Dm) => (
+            current_devices_of(store.dm_members(channel)?)?,
+            Visibility::Members,
+        ),
     }))
 }
 

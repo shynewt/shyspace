@@ -322,3 +322,23 @@ async fn a_successor_cannot_claim_while_the_owner_still_has_a_device() {
         );
     }
 }
+
+/// A successor who had left passes the channel on to the next person in
+/// line even when that person's first device is gone and only their phone
+/// remains: a hand-over names a person, who belongs while any device does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_channel_passes_to_someone_whose_first_device_is_gone() {
+    let (root, bucket, [admin, bob, carol, dave], channel) = bobs_channel().await;
+    let phone = link_device(&admin, &dave, &root.path().join("daves-phone"), &bucket).await;
+    sync_all(&[&admin, &carol, &dave, &phone]).await;
+    admin.remove_devices(&[dave.my_device_id()]).await.unwrap();
+    carol.leave_private_channel(&channel).unwrap();
+    sync_all(&[&admin, &carol, &phone]).await;
+
+    admin.remove_member(&bob.my_id()).await.unwrap();
+    for _ in 0..3 {
+        sync_all(&[&admin, &carol, &phone]).await;
+    }
+
+    assert_eq!(owner_seen_by(&carol, &channel), Some(dave.me()));
+}

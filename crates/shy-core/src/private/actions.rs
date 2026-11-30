@@ -378,46 +378,57 @@ impl Workspace {
     /// removed from the workspace: the owner removes them, which makes a key
     /// they don't get.
     pub(crate) fn tend_private_channels(&self) -> Result<()> {
-        let me = self.me();
         let workspace_people = self.current_people()?;
         let channel_ids = self.state().store.private_channel_ids()?;
         for channel in channel_ids {
-            if private_kind(&channel) != Some(PrivateKind::Channel)
-                || self
-                    .state()
-                    .store
-                    .may_have_been_removed(&channel, &self.my_person())?
-            {
+            if private_kind(&channel) != Some(PrivateKind::Channel) {
                 continue;
             }
-            // A member's own duties in one channel failing mustn't hold up
-            // the rest; the next pass tries them again.
-            for duty in [Self::confirm_joined, Self::leave_again_if_owed] {
-                if let Err(error) = duty(self, &channel) {
-                    warn!("a private channel's upkeep failed: {error:#}");
-                }
+            // One channel's upkeep failing mustn't hold up the rest; the next
+            // pass tries it again.
+            if let Err(error) = self.tend_channel(&channel, &workspace_people) {
+                warn!("a private channel's upkeep failed: {error:#}");
             }
-            self.claim_if_successor(&channel)?;
-            if self.ensure_owner(&channel).is_err() || self.pass_on_if_left(&channel, &workspace_people)? {
-                continue;
+        }
+        Ok(())
+    }
+
+    /// One private channel's upkeep: this member's own duties there, and an
+    /// owner's.
+    fn tend_channel(&self, channel: &str, workspace_people: &[PublicKey]) -> Result<()> {
+        let me = self.me();
+        if self
+            .state()
+            .store
+            .may_have_been_removed(channel, &self.my_person())?
+        {
+            return Ok(());
+        }
+        for duty in [Self::confirm_joined, Self::leave_again_if_owed] {
+            if let Err(error) = duty(self, channel) {
+                warn!("a private channel's upkeep failed: {error:#}");
             }
-            let to_remove: Vec<PublicKey> = {
-                let store = &self.state().store;
-                let staying = store.private_members(&channel, Ending::Left)?;
-                store
-                    .private_members(&channel, Ending::RemovedByOwner)?
-                    .into_iter()
-                    .filter(|member| {
-                        *member != me && (!staying.contains(member) || !workspace_people.contains(member))
-                    })
-                    .collect()
-            };
-            for member in to_remove {
-                self.rotate(&channel, Some(member))?;
-            }
-            if self.state().store.owes_a_rotation_for_a_dropped_add(&channel)? {
-                self.rotate(&channel, None)?;
-            }
+        }
+        self.claim_if_successor(channel)?;
+        if self.ensure_owner(channel).is_err() || self.pass_on_if_left(channel, workspace_people)? {
+            return Ok(());
+        }
+        let to_remove: Vec<PublicKey> = {
+            let store = &self.state().store;
+            let staying = store.private_members(channel, Ending::Left)?;
+            store
+                .private_members(channel, Ending::RemovedByOwner)?
+                .into_iter()
+                .filter(|member| {
+                    *member != me && (!staying.contains(member) || !workspace_people.contains(member))
+                })
+                .collect()
+        };
+        for member in to_remove {
+            self.rotate(channel, Some(member))?;
+        }
+        if self.state().store.owes_a_rotation_for_a_dropped_add(channel)? {
+            self.rotate(channel, None)?;
         }
         Ok(())
     }

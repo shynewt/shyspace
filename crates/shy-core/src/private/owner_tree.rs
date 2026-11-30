@@ -648,7 +648,7 @@ impl Store {
             generation: key.generation,
         };
         if let PrivateOp::HandOver { to, .. } = &op
-            && !self.was_member_at(verified.epoch, to)?
+            && !self.was_person_member_at(verified.epoch, to)?
         {
             return Ok(Verdict::Void("handed over to someone who isn't in the workspace"));
         }
@@ -820,7 +820,12 @@ impl Store {
             let PrivateOp::Add { invitee, .. } = body.op.as_numbered(0).0 else {
                 continue;
             };
-            if members.contains(&invitee.member) {
+            // An add that named nobody it could name added nobody.
+            let epoch = self
+                .owner_try(channel, &op)?
+                .context("a kept op that isn't kept")?
+                .epoch;
+            if members.contains(&invitee.member) || !self.is_nameable_at(&invitee.member, epoch)? {
                 continue;
             }
             let is_dropped_since_the_last_key = self
