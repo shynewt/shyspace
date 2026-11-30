@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// The op at `position` of the chain `member` chose.
-fn chosen_op(member: &Workspace, channel: &str, position: u64) -> OpRef {
+pub(super) fn chosen_op(member: &Workspace, channel: &str, position: u64) -> OpRef {
     let (device, seq) = member
         .state()
         .store
@@ -29,7 +29,7 @@ fn chosen_op(member: &Workspace, channel: &str, position: u64) -> OpRef {
 
 /// Keeps `op` (some other op of `member`'s store) as an owner try making
 /// `change` after `parent`, as if a valid branch had written it.
-fn keep_by_hand(member: &Workspace, channel: &str, op: OpRef, parent: OpRef, change: OwnerChange) {
+pub(super) fn keep_by_hand(member: &Workspace, channel: &str, op: OpRef, parent: OpRef, change: OwnerChange) {
     let state = member.state();
     let stored = state.store.stored_op(&op.device, op.seq).unwrap();
     let body = crate::private::ops::PrivateBody {
@@ -61,7 +61,7 @@ fn next_key(channel: &str, generation: u64) -> StoredKey {
     }
 }
 
-fn invitee(member: &Workspace, viewer: &Workspace) -> Invitee {
+pub(super) fn invitee(member: &Workspace, viewer: &Workspace) -> Invitee {
     Invitee {
         member: member.me(),
         after_seq: viewer.state().store.last_seq(&member.me()).unwrap(),
@@ -235,6 +235,7 @@ async fn numbered_owner_ops_stop_counting_after_one_that_names_its_parent() {
             change: OwnerChange::Add {
                 invitee: invitee(&dave, &bob),
                 from_generation: 1,
+                siblings: Vec::new(),
             },
         },
     );
@@ -295,6 +296,7 @@ async fn owner_ops_naming_their_parents_end_the_same_in_any_order_and_twice() {
             change: OwnerChange::Add {
                 invitee: invitee(&erin, &bob),
                 from_generation: 2,
+                siblings: Vec::new(),
             },
         },
     );
@@ -302,7 +304,11 @@ async fn owner_ops_naming_their_parents_end_the_same_in_any_order_and_twice() {
         &second,
         PrivateOp::Owner {
             after: op_of(&add, &bob),
-            change: OwnerChange::HandOver { to: carol.me() },
+            change: OwnerChange::HandOver {
+                to: carol.me(),
+                old_siblings: Vec::new(),
+                new_devices: Vec::new(),
+            },
         },
     );
     let late_grant = forger.seal(forged_grant(&bob, &dave, &channel, 2, second.key));
@@ -692,8 +698,13 @@ async fn a_better_branch_owes_a_rebuild_that_ends_the_tables_on_it() {
     let add_dave = || OwnerChange::Add {
         invitee: invitee(&dave, &bob),
         from_generation: 1,
+        siblings: Vec::new(),
     };
-    let hand_to_carol = || OwnerChange::HandOver { to: carol.me() };
+    let hand_to_carol = || OwnerChange::HandOver {
+        to: carol.me(),
+        old_siblings: Vec::new(),
+        new_devices: Vec::new(),
+    };
     let mut owner = Forger::new(&bob);
     let first_branch = owner.seal_private(
         &key,
@@ -776,7 +787,11 @@ async fn an_owner_op_sealed_before_its_parents_epoch_doesnt_count() {
         &key,
         PrivateOp::Owner {
             after: creation,
-            change: OwnerChange::HandOver { to: carol.me() },
+            change: OwnerChange::HandOver {
+                to: carol.me(),
+                old_siblings: Vec::new(),
+                new_devices: Vec::new(),
+            },
         },
     );
     let rotate_under = |forger: &mut Forger<'_>| {
@@ -901,11 +916,11 @@ async fn a_numbered_owner_op_from_a_person_with_a_linked_device_doesnt_count() {
     assert!(!members_of(&carol, &channel).contains(&dave.my_id()));
 }
 
-/// Until owner deletes can name their parent, an owner with a linked device
-/// is told plainly that deleting others' messages isn't available yet; an
-/// owner with one device deletes as before.
+/// An owner with a linked device deletes others' messages, as one with a
+/// single device does: the delete takes no place in the owner log and
+/// counts by ownership, for every member.
 #[tokio::test(flavor = "multi_thread")]
-async fn deleting_others_messages_is_refused_only_for_an_owner_with_a_linked_device() {
+async fn an_owner_with_a_linked_device_deletes_others_messages() {
     let (root, bucket, admin, bob, carol, dave) = four_members().await;
     let bobs = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
     let carols = carol.create_private_channel("notes", &[dave.my_id()]).unwrap();
@@ -918,15 +933,18 @@ async fn deleting_others_messages_is_refused_only_for_an_owner_with_a_linked_dev
     let first_message =
         |member: &Workspace, channel: &str| member.messages(channel, None, 1).unwrap()[0].id.clone();
 
-    let refused = bob.delete_message(&first_message(&bob, &bobs)).unwrap_err();
+    bob.delete_message(&first_message(&bob, &bobs)).unwrap();
     carol.delete_message(&first_message(&carol, &carols)).unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
 
-    assert!(
-        format!("{refused:#}").contains("isn't available yet while you have a linked device"),
-        "{refused:#}"
-    );
-    sync_all(&[&carol, &dave]).await;
+    assert!(carol.messages(&bobs, None, 10).unwrap().is_empty());
     assert!(dave.messages(&carols, None, 10).unwrap().is_empty());
+    carol.state().store.owe_view_rebuild().unwrap();
+    carol.finish_view_work().unwrap();
+    assert!(
+        carol.messages(&bobs, None, 10).unwrap().is_empty(),
+        "and after a rebuild"
+    );
 }
 
 /// A key arriving lets the chain go on at once, even past an op that was
@@ -958,6 +976,7 @@ async fn a_key_arriving_lets_the_chain_go_on_past_ops_kept_already() {
             change: OwnerChange::Add {
                 invitee: invitee(&dave, &bob),
                 from_generation: 2,
+                siblings: Vec::new(),
             },
         },
     );
@@ -1003,7 +1022,11 @@ async fn a_fork_hiding_a_key_chooses_once_the_key_arrives() {
             generation: 1,
             op: PrivateOp::Owner {
                 after: creation,
-                change: OwnerChange::HandOver { to: carol.me() },
+                change: OwnerChange::HandOver {
+                    to: carol.me(),
+                    old_siblings: Vec::new(),
+                    new_devices: Vec::new(),
+                },
             },
         };
         state
@@ -1029,6 +1052,7 @@ async fn a_fork_hiding_a_key_chooses_once_the_key_arrives() {
             change: OwnerChange::Add {
                 invitee: invitee(&dave, &bob),
                 from_generation: 2,
+                siblings: Vec::new(),
             },
         },
     );
@@ -1074,7 +1098,11 @@ async fn an_op_hiding_a_key_below_a_fork_stops_the_chain_at_the_fork() {
             generation: 1,
             op: PrivateOp::Owner {
                 after: creation,
-                change: OwnerChange::HandOver { to: carol.me() },
+                change: OwnerChange::HandOver {
+                    to: carol.me(),
+                    old_siblings: Vec::new(),
+                    new_devices: Vec::new(),
+                },
             },
         };
         state
@@ -1090,6 +1118,7 @@ async fn an_op_hiding_a_key_below_a_fork_stops_the_chain_at_the_fork() {
             change: OwnerChange::Add {
                 invitee: invitee(&dave, &bob),
                 from_generation: 1,
+                siblings: Vec::new(),
             },
         },
     );
@@ -1098,7 +1127,11 @@ async fn an_op_hiding_a_key_below_a_fork_stops_the_chain_at_the_fork() {
         &key,
         PrivateOp::Owner {
             after: add_op,
-            change: OwnerChange::HandOver { to: carol.me() },
+            change: OwnerChange::HandOver {
+                to: carol.me(),
+                old_siblings: Vec::new(),
+                new_devices: Vec::new(),
+            },
         },
     );
     carol.receive(add).unwrap();
@@ -1300,7 +1333,11 @@ async fn an_owner_op_building_on_one_nobody_can_open_doesnt_block_a_take_over() 
         &nobodys,
         PrivateOp::Owner {
             after: creation,
-            change: OwnerChange::HandOver { to: dave.me() },
+            change: OwnerChange::HandOver {
+                to: dave.me(),
+                old_siblings: Vec::new(),
+                new_devices: Vec::new(),
+            },
         },
     );
     let building_on_it = forger.seal_private(
@@ -1348,7 +1385,11 @@ async fn a_hand_over_to_someone_no_longer_in_the_workspace_doesnt_count() {
         &key,
         PrivateOp::Owner {
             after: creation,
-            change: OwnerChange::HandOver { to: carol.me() },
+            change: OwnerChange::HandOver {
+                to: carol.me(),
+                old_siblings: Vec::new(),
+                new_devices: Vec::new(),
+            },
         },
     ))
     .unwrap();
@@ -1522,15 +1563,18 @@ async fn a_store_from_before_kept_ops_recorded_their_keys_still_works() {
         state
             .store
             .execute_for_test("ALTER TABLE private_owner_ops DROP COLUMN announces");
-        // And the one migration after it, which these steps run again.
+        // And the migrations after it, which these steps run again.
         for column in ["key_commitment", "lost_position"] {
             state
                 .store
                 .execute_for_test(&format!("ALTER TABLE private_applied DROP COLUMN {column}"));
         }
+        for table in ["private_add_cuts", "private_closure_cuts", "private_owner_cuts"] {
+            state.store.execute_for_test(&format!("DROP TABLE {table}"));
+        }
         state.store.execute_for_test(&format!(
             "PRAGMA user_version = {}",
-            crate::storage::migration_count() - 2
+            crate::storage::migration_count() - 3
         ));
         state
             .store
@@ -1754,7 +1798,11 @@ async fn a_leave_sealed_with_a_key_that_turned_out_lost_is_written_again() {
         &first,
         PrivateOp::Owner {
             after: carols_op,
-            change: OwnerChange::HandOver { to: carol.me() },
+            change: OwnerChange::HandOver {
+                to: carol.me(),
+                old_siblings: Vec::new(),
+                new_devices: Vec::new(),
+            },
         },
     ))
     .unwrap();
@@ -1822,6 +1870,7 @@ async fn someone_a_branch_removed_stops_writing_until_the_chain_is_clearly_longe
         OwnerChange::Add {
             invitee: invitee(&erin, &bob),
             from_generation: 1,
+            siblings: Vec::new(),
         },
     );
     keep_by_hand(
@@ -1829,7 +1878,11 @@ async fn someone_a_branch_removed_stops_writing_until_the_chain_is_clearly_longe
         &channel,
         carols_op,
         daves_op,
-        OwnerChange::HandOver { to: bob.me() },
+        OwnerChange::HandOver {
+            to: bob.me(),
+            old_siblings: Vec::new(),
+            new_devices: Vec::new(),
+        },
     );
 
     // Bob's removal of Carol beside it, under a key she never gets.
@@ -1845,6 +1898,7 @@ async fn someone_a_branch_removed_stops_writing_until_the_chain_is_clearly_longe
                     last_seq: carols_op.seq,
                     generation: 2,
                     commitment: commitment(&unseen.key),
+                    siblings: Vec::new(),
                 },
             },
         ))
@@ -1876,6 +1930,7 @@ async fn someone_a_branch_removed_stops_writing_until_the_chain_is_clearly_longe
                 change: OwnerChange::Add {
                     invitee: invitee(&admin, &bob),
                     from_generation: 1,
+                    siblings: Vec::new(),
                 },
             },
         ))
@@ -1920,6 +1975,7 @@ async fn a_branch_removal_one_can_read_past_doesnt_stop_writing() {
         OwnerChange::Add {
             invitee: invitee(&erin, &bob),
             from_generation: 1,
+            siblings: Vec::new(),
         },
     );
     keep_by_hand(
@@ -1927,7 +1983,11 @@ async fn a_branch_removal_one_can_read_past_doesnt_stop_writing() {
         &channel,
         carols_op,
         daves_op,
-        OwnerChange::HandOver { to: bob.me() },
+        OwnerChange::HandOver {
+            to: bob.me(),
+            old_siblings: Vec::new(),
+            new_devices: Vec::new(),
+        },
     );
 
     // Bob's removal of Carol beside it, under a key she holds.
@@ -1946,6 +2006,7 @@ async fn a_branch_removal_one_can_read_past_doesnt_stop_writing() {
                     last_seq: carols_op.seq,
                     generation: 2,
                     commitment: commitment(&held.key),
+                    siblings: Vec::new(),
                 },
             },
         ))
@@ -1999,6 +2060,7 @@ async fn someone_only_a_dropped_add_named_cannot_read_what_comes_next() {
         OwnerChange::Add {
             invitee: invitee(&erin, &bob),
             from_generation: 1,
+            siblings: Vec::new(),
         },
     );
     bob.send_message(&channel, "before the rotation", None).unwrap();
@@ -2066,6 +2128,7 @@ async fn the_dropped_add_rotation_fires_from_the_add_op_and_ends() {
         OwnerChange::Add {
             invitee: invitee(&erin, &bob),
             from_generation: 1,
+            siblings: Vec::new(),
         },
     );
     bob.tend_private_channels().unwrap();
@@ -2079,6 +2142,7 @@ async fn the_dropped_add_rotation_fires_from_the_add_op_and_ends() {
         OwnerChange::Add {
             invitee: invitee(&frank, &bob),
             from_generation: 1,
+            siblings: Vec::new(),
         },
     );
     bob.tend_private_channels().unwrap();
@@ -2099,6 +2163,7 @@ async fn the_dropped_add_rotation_fires_from_the_add_op_and_ends() {
         OwnerChange::Add {
             invitee: invitee(&frank, &bob),
             from_generation: 2,
+            siblings: Vec::new(),
         },
     );
     bob.tend_private_channels().unwrap();
@@ -2219,7 +2284,7 @@ async fn a_lost_key_waits_while_the_chain_stops_at_a_missing_key() {
             generation: 1,
             op: PrivateOp::Owner {
                 after: creation,
-                change: OwnerChange::Claim,
+                change: OwnerChange::Claim { siblings: Vec::new() },
             },
         };
         state
@@ -2250,6 +2315,7 @@ async fn a_lost_key_waits_while_the_chain_stops_at_a_missing_key() {
             change: OwnerChange::Add {
                 invitee: invitee(&admin, &bob),
                 from_generation: 2,
+                siblings: Vec::new(),
             },
         },
     );
@@ -2322,6 +2388,7 @@ async fn a_branch_removal_counts_the_ops_above_it_on_its_branch() {
                 change: OwnerChange::Add {
                     invitee: invitee(&erin, &bob),
                     from_generation: 1,
+                    siblings: Vec::new(),
                 },
             },
         };
@@ -2340,6 +2407,7 @@ async fn a_branch_removal_counts_the_ops_above_it_on_its_branch() {
         OwnerChange::Add {
             invitee: invitee(&admin, &bob),
             from_generation: 1,
+            siblings: Vec::new(),
         },
     );
     let unseen = next_key(&channel, 2);
@@ -2354,6 +2422,7 @@ async fn a_branch_removal_counts_the_ops_above_it_on_its_branch() {
                     last_seq: carols_last_seq,
                     generation: 2,
                     commitment: commitment(&unseen.key),
+                    siblings: Vec::new(),
                 },
             },
         ))
@@ -2366,6 +2435,7 @@ async fn a_branch_removal_counts_the_ops_above_it_on_its_branch() {
                 change: OwnerChange::Add {
                     invitee: invitee(&admin, &bob),
                     from_generation: 1,
+                    siblings: Vec::new(),
                 },
             },
         ))
@@ -2467,6 +2537,7 @@ async fn a_lost_key_message_after_a_newer_key(announcement: Announcement) -> [Ve
             change: OwnerChange::Add {
                 invitee: invitee(&admin, &bob),
                 from_generation: 2,
+                siblings: Vec::new(),
             },
         },
     );
@@ -2579,6 +2650,7 @@ async fn a_decided_fork<'a>(
                 change: OwnerChange::Add {
                     invitee: invitee(admin, bob),
                     from_generation: 2,
+                    siblings: Vec::new(),
                 },
             },
         ))
@@ -2775,6 +2847,7 @@ async fn a_lost_keys_grant_arriving_after_the_chain_was_chosen_is_kept() {
                 change: OwnerChange::Add {
                     invitee: invitee(&admin, &bob),
                     from_generation: 2,
+                    siblings: Vec::new(),
                 },
             },
         ))

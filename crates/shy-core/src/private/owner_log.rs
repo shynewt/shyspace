@@ -10,10 +10,13 @@ use iroh::PublicKey;
 
 use super::{
     crypto::Commitment,
-    ids::{is_creator_of, is_message_in, private_channel_id},
-    ops::{Invitee, MAX_INITIAL_MEMBERS, PrivateOp},
+    ids::{is_creator_of, is_message_in, private_channel_id, private_channel_id_listing_devices},
+    ops::{DeviceCut, Invitee, ListedDevices, MAX_INITIAL_MEMBERS, PrivateOp, is_bounded_list},
 };
-use crate::{ops::is_valid_channel_name, storage::Membership};
+use crate::{
+    ops::{EntityId, is_valid_channel_name},
+    storage::Membership,
+};
 
 /// What a channel's rules say about a private op.
 pub(crate) enum Verdict {
@@ -61,20 +64,36 @@ pub(crate) struct Writing<'a> {
 pub(crate) enum OwnerEffect {
     /// The op takes this position.
     Position(u64),
-    /// `owner` writes positions from `from_position` on.
-    OwnerFrom { from_position: u64, owner: PublicKey },
+    /// `owner` writes positions from `from_position` on; `devices` are
+    /// where each of their devices' ownership starts.
+    OwnerFrom {
+        from_position: u64,
+        owner: PublicKey,
+        devices: Vec<DeviceCut>,
+    },
+    /// Where the ownership that ends at `from_position` ends for each of the
+    /// old owner's devices.
+    OwnerUntil {
+        from_position: u64,
+        devices: Vec<DeviceCut>,
+    },
     /// A key generation, announced by the op taking this effect's position.
     Generation { generation: u64, commitment: Commitment },
+    /// `member`'s key device starts after `membership.after_seq`; their
+    /// other devices after their cuts in `siblings`.
     Add {
         member: PublicKey,
         membership: Membership,
+        siblings: Vec<DeviceCut>,
     },
     /// An owner ends `member`'s times that started before
-    /// `before_generation`, after their op `at_seq`.
+    /// `before_generation`, after their key device's op `at_seq` and their
+    /// other devices' cuts in `siblings`.
     Removal {
         member: PublicKey,
         at_seq: u64,
         before_generation: u64,
+        siblings: Vec<DeviceCut>,
     },
 }
 
@@ -87,14 +106,20 @@ pub(crate) fn judge_creation(
     op: &PrivateOp,
     key_commitment: &Commitment,
 ) -> Result<Verdict> {
+    let (numbered, listed) = op.as_numbered(1);
     let PrivateOp::Create {
         name,
         commitment: announced,
         members,
-    } = op
+    } = &numbered
     else {
         return Ok(Verdict::Void("not a creation"));
     };
+    let has_bounded_lists = is_bounded_list(&listed.new_owner)
+        && listed
+            .siblings
+            .iter()
+            .all(|(_, siblings)| is_bounded_list(siblings));
     Ok(if facts.next_position()? != 1 {
         Verdict::Void("the channel was already started")
     } else if writing.generation != 1 || key_commitment != announced {
@@ -103,15 +128,34 @@ pub(crate) fn judge_creation(
         Verdict::Void("too many first members")
     } else if names_someone_twice_or_the_creator(members, writing.author) {
         Verdict::Void("a member list naming someone twice, or the creator")
+    } else if !has_bounded_lists {
+        Verdict::Void("a device list too long, or naming a device twice")
     } else if !is_valid_channel_name(name) {
         Verdict::Void("invalid channel name")
-    } else if !is_creator_of(channel, writing.author)
-        || private_channel_id(writing.author, announced, name, members)? != channel
-    {
+    } else if !is_creator_of(channel, writing.author) || creation_id(writing.author, op)? != channel {
         Verdict::Void("a creation that doesn't match the channel's id")
     } else {
         Verdict::Apply
     })
+}
+
+/// The id a creation commits to: its key, name and first members, with
+/// their device lists when it lists devices.
+fn creation_id(creator: &PublicKey, op: &PrivateOp) -> Result<EntityId> {
+    match op {
+        PrivateOp::Create {
+            name,
+            commitment,
+            members,
+        } => private_channel_id(creator, commitment, name, members),
+        PrivateOp::CreateWithDevices {
+            name,
+            commitment,
+            creator_siblings,
+            members,
+        } => private_channel_id_listing_devices(creator, commitment, name, creator_siblings, members),
+        _ => bail!("not a creation"),
+    }
 }
 
 fn names_someone_twice_or_the_creator(members: &[Invitee], creator: &PublicKey) -> bool {
@@ -200,25 +244,47 @@ pub(crate) fn judge_owner_change(
                 Verdict::Void("a delete outside the channel")
             }
         }
-        PrivateOp::Create { .. } => Verdict::Void("the channel was already started"),
+        PrivateOp::Create { .. } | PrivateOp::CreateWithDevices { .. } => {
+            Verdict::Void("the channel was already started")
+        }
         PrivateOp::Succeed { .. }
         | PrivateOp::Leave
         | PrivateOp::Content(_)
         | PrivateOp::Joined
-        | PrivateOp::Owner { .. } => Verdict::Void("not a numbered owner change"),
+        | PrivateOp::Owner { .. }
+        | PrivateOp::LeaveWithSiblings { .. }
+        | PrivateOp::OwnerDeleteMessage { .. } => Verdict::Void("not a numbered owner change"),
     })
 }
 
-/// What an owner op the rules allowed changes, in order. A removal ends
-/// the member's latest time even if the owner hadn't seen that far into
-/// their log.
+/// What an owner op the rules allowed changes, in order, with the device
+/// cuts it lists. A removal ends the member's latest time even if the owner
+/// hadn't seen that far into their log.
 pub(crate) fn owner_effects(
     facts: &impl OwnerFacts,
     author: PublicKey,
     seq: u64,
     op: &PrivateOp,
+    listed: &ListedDevices,
     is_linked: impl Fn(&PublicKey) -> Result<bool>,
 ) -> Result<Vec<OwnerEffect>> {
+    let siblings_of = |person: &PublicKey| -> Vec<DeviceCut> {
+        listed
+            .siblings
+            .iter()
+            .find(|(named, _)| named == person)
+            .map(|(_, siblings)| siblings.clone())
+            .unwrap_or_default()
+    };
+    // The writing device's own ownership starts just before its op.
+    let writer_and = |others: &[DeviceCut]| -> Vec<DeviceCut> {
+        std::iter::once(DeviceCut {
+            device: author,
+            seq: seq - 1,
+        })
+        .chain(others.iter().copied())
+        .collect()
+    };
     Ok(match op {
         PrivateOp::Create {
             commitment, members, ..
@@ -228,6 +294,7 @@ pub(crate) fn owner_effects(
                 OwnerEffect::OwnerFrom {
                     from_position: 1,
                     owner: author,
+                    devices: writer_and(&listed.new_owner),
                 },
                 OwnerEffect::Generation {
                     generation: 1,
@@ -239,6 +306,7 @@ pub(crate) fn owner_effects(
                         after_seq: seq - 1,
                         from_generation: 1,
                     },
+                    siblings: listed.new_owner.clone(),
                 },
             ];
             for invitee in members {
@@ -252,6 +320,7 @@ pub(crate) fn owner_effects(
                         after_seq: invitee.after_seq,
                         from_generation: 1,
                     },
+                    siblings: siblings_of(&invitee.member),
                 });
             }
             effects
@@ -268,6 +337,7 @@ pub(crate) fn owner_effects(
                     after_seq: invitee.after_seq,
                     from_generation: *from_generation,
                 },
+                siblings: siblings_of(&invitee.member),
             },
         ],
         PrivateOp::Remove {
@@ -286,6 +356,7 @@ pub(crate) fn owner_effects(
                     member: *member,
                     at_seq: (*last_seq).max(started_after),
                     before_generation: *generation,
+                    siblings: siblings_of(member),
                 },
                 OwnerEffect::Generation {
                     generation: *generation,
@@ -304,23 +375,46 @@ pub(crate) fn owner_effects(
                 commitment: *commitment,
             },
         ],
-        PrivateOp::HandOver { to, position } => vec![
-            OwnerEffect::Position(*position),
-            OwnerEffect::OwnerFrom {
-                from_position: position + 1,
-                owner: *to,
-            },
-        ],
+        PrivateOp::HandOver { to, position } => {
+            // A hand-over listing no devices (a numbered one) starts the new
+            // owner's key device from its first op.
+            let new_devices = match listed.new_owner.is_empty() {
+                true => vec![DeviceCut { device: *to, seq: 0 }],
+                false => listed.new_owner.clone(),
+            };
+            let old_devices = std::iter::once(DeviceCut { device: author, seq })
+                .chain(listed.old_owner.iter().copied())
+                .collect();
+            vec![
+                OwnerEffect::Position(*position),
+                OwnerEffect::OwnerUntil {
+                    from_position: position + 1,
+                    devices: old_devices,
+                },
+                OwnerEffect::OwnerFrom {
+                    from_position: position + 1,
+                    owner: *to,
+                    devices: new_devices,
+                },
+            ]
+        }
         PrivateOp::Succeed { position } => vec![
             OwnerEffect::Position(*position),
             OwnerEffect::OwnerFrom {
                 from_position: position + 1,
                 owner: author,
+                devices: writer_and(&listed.new_owner),
             },
         ],
         PrivateOp::OwnerDelete { position, .. } => vec![OwnerEffect::Position(*position)],
-        PrivateOp::Leave | PrivateOp::Content(_) | PrivateOp::Joined => Vec::new(),
-        PrivateOp::Owner { .. } => bail!("an owner op in the tree is numbered before its effects"),
+        PrivateOp::Leave
+        | PrivateOp::Content(_)
+        | PrivateOp::Joined
+        | PrivateOp::LeaveWithSiblings { .. }
+        | PrivateOp::OwnerDeleteMessage { .. } => Vec::new(),
+        PrivateOp::Owner { .. } | PrivateOp::CreateWithDevices { .. } => {
+            bail!("an owner op is numbered before its effects")
+        }
     })
 }
 
@@ -348,18 +442,24 @@ impl OwnerLog {
                     position = *taken;
                     self.positions.push((*taken, *author, seq));
                 }
-                OwnerEffect::OwnerFrom { from_position, owner } => self.owners.push((*from_position, *owner)),
+                OwnerEffect::OwnerFrom {
+                    from_position, owner, ..
+                } => self.owners.push((*from_position, *owner)),
+                OwnerEffect::OwnerUntil { .. } => {}
                 OwnerEffect::Generation {
                     generation,
                     commitment,
                 } => {
                     self.generations.push((*generation, *commitment, position));
                 }
-                OwnerEffect::Add { member, membership } => self.adds.push((*member, *membership, position)),
+                OwnerEffect::Add {
+                    member, membership, ..
+                } => self.adds.push((*member, *membership, position)),
                 OwnerEffect::Removal {
                     member,
                     at_seq,
                     before_generation,
+                    ..
                 } => self.removals.push((*member, *at_seq, *before_generation)),
             }
         }
@@ -561,7 +661,15 @@ mod tests {
         }
 
         fn apply(&mut self, author: PublicKey, seq: u64, op: &PrivateOp) {
-            let effects = owner_effects(&self.log, author, seq, op, never_linked).unwrap();
+            let effects = owner_effects(
+                &self.log,
+                author,
+                seq,
+                op,
+                &ListedDevices::default(),
+                never_linked,
+            )
+            .unwrap();
             self.log.apply(&author, seq, &effects);
         }
 

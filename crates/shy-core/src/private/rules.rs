@@ -13,7 +13,7 @@ use iroh::PublicKey;
 use super::{
     crypto::commitment,
     ids::{PrivateKind, is_message_in, private_kind},
-    ops::{PrivateBody, PrivateOp},
+    ops::{PrivateBody, PrivateOp, is_bounded_list},
     owner_log::Verdict,
 };
 use crate::{
@@ -90,7 +90,7 @@ impl Store {
                     Some(_) => Verdict::Void("a key the channel's owner didn't announce"),
                 });
             };
-            if matches!(body.op, PrivateOp::Leave | PrivateOp::Joined) {
+            if body.op.is_leave() || matches!(body.op, PrivateOp::Joined) {
                 return Ok(Verdict::Void(LOST_KEY_MEMBERSHIP));
             }
             // Touching a message sealed with this same key always may be.
@@ -129,7 +129,19 @@ impl Store {
             None => self.judge_membership(verified, channel, key.generation)?,
         };
         match &body.op {
-            PrivateOp::Leave | PrivateOp::Joined => Ok(membership),
+            PrivateOp::LeaveWithSiblings { siblings } if !is_bounded_list(siblings) => {
+                Ok(Verdict::Void("a device list too long, or naming a device twice"))
+            }
+            PrivateOp::Leave | PrivateOp::LeaveWithSiblings { .. } | PrivateOp::Joined => Ok(membership),
+            PrivateOp::OwnerDeleteMessage { id } => Ok(match membership {
+                Verdict::Apply if id != channel && !is_message_in(id, channel) => {
+                    Verdict::Void("a delete outside the channel")
+                }
+                // Ownership can still come to cover it: a hand-over may not
+                // have arrived, or may hand the channel back.
+                Verdict::Apply if !self.owned_when(channel, &verified.author, verified.seq)? => Verdict::Wait,
+                other => other,
+            }),
             PrivateOp::Content(op) => match membership {
                 Verdict::Apply => Ok(judge_content(channel, &verified.author, op, PrivateKind::Channel)),
                 other => Ok(other),

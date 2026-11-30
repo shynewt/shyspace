@@ -180,3 +180,9 @@ With several devices per person, two of an owner's devices can write owner ops f
 
 ## Which owner ops count across branches is decided when choosing the chain (2026-11)
 Some rules about a private channel's owner ops depend on other branches, not on an op's own: a device can't branch at or before a hand-over older than itself, and nothing is chosen at a fork where some branch announced a key this device lacks. Whether an op counts on its own branch is fixed once it's kept, but these can change as other branches arrive, so they're applied when the chain is chosen (`choose_chain`), from facts worked out when each op was kept. Every device then picks the same chain from the same kept ops, whatever order they arrived in.
+
+## Owner deletes take no place in the owner log once devices are linked (2026-11)
+A numbered owner delete takes a position, so with two owner devices racing, a branch that wins later could drop the delete and bring the message back. Once anyone in the workspace has linked a device, the owner's delete names no position and is judged like content, by whether its author's person owned the channel at that point of the author device's log. Ownership has a start and end per device for that. The new owner doesn't restate its own starts: doing it safely needed more machinery than the narrow gap it closes, which security.md names.
+
+## Owner ops name their parent once anyone links a device (2026-11)
+Only ops that name their parent can list devices, and a person's numbered ops stop counting once they link a device. Rather than decide per op whether a list is needed, apps write ops that name their parent as soon as any device is linked in the workspace. A workspace where nobody linked a device still writes the old bytes.

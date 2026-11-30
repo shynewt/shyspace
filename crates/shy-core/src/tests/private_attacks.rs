@@ -1703,7 +1703,15 @@ async fn the_owner_log_machine_reaches_the_tables_facts() {
             "the chosen op at seq {} counts on the machine too",
             verified.seq
         );
-        let effects = owner_effects(&log, verified.author, verified.seq, &body.op, never_linked).unwrap();
+        let effects = owner_effects(
+            &log,
+            verified.author,
+            verified.seq,
+            &body.op,
+            &crate::private::ops::ListedDevices::default(),
+            never_linked,
+        )
+        .unwrap();
         log.apply(&verified.author, verified.seq, &effects);
     }
 
@@ -1893,4 +1901,48 @@ async fn content_counts_only_under_a_key_held_as_its_announced_generation() {
     sync_all(&[&carol, &dave]).await;
     assert_eq!(texts(&dave, &channel), ["sealed with the real key"]);
     assert_eq!(texts(&carol, &channel), ["sealed with the real key"]);
+}
+
+/// An owner op or leave listing more devices than any person may have, or
+/// one device twice, counts for nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_list_past_its_bound_voids_its_op() {
+    use crate::private::ops::{DeviceCut, MAX_LISTED_DEVICES, OwnerChange};
+    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let key = newest_key(&carol, &channel);
+    let creation = super::owner_tree::chosen_op(&carol, &channel, 1);
+    let cut = |seq| DeviceCut {
+        device: iroh::SecretKey::generate().public(),
+        seq,
+    };
+    let too_many: Vec<DeviceCut> = (0..=MAX_LISTED_DEVICES as u64).map(cut).collect();
+    let twice = {
+        let once = cut(1);
+        vec![once, once]
+    };
+
+    let mut owner = Forger::new(&bob);
+    for siblings in [too_many.clone(), twice] {
+        carol
+            .receive(owner.seal_private(
+                &key,
+                PrivateOp::Owner {
+                    after: creation,
+                    change: OwnerChange::Add {
+                        invitee: super::owner_tree::invitee(&dave, &carol),
+                        from_generation: 1,
+                        siblings,
+                    },
+                },
+            ))
+            .unwrap();
+    }
+    let mut member = Forger::new(&carol);
+    bob.receive(member.seal_private(&key, PrivateOp::LeaveWithSiblings { siblings: too_many }))
+        .unwrap();
+
+    assert!(!members_of(&carol, &channel).contains(&dave.my_id()));
+    assert!(members_of(&bob, &channel).contains(&carol.my_id()));
 }

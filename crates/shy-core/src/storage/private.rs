@@ -12,7 +12,7 @@ use crate::private::{
     ids::PrivateKind,
     owner_log::{OwnerEffect, OwnerFacts},
 };
-use crate::storage::{Ending, Membership};
+use crate::storage::{Ending, Membership, device_cuts::OwnerCut};
 
 /// Private channel state, all re-derived from the log by a rebuild.
 pub(super) const PRIVATE_STATE_TABLES: &[&str] = &[
@@ -23,6 +23,9 @@ pub(super) const PRIVATE_STATE_TABLES: &[&str] = &[
     "private_keys",
     "private_adds",
     "private_closures",
+    "private_add_cuts",
+    "private_closure_cuts",
+    "private_owner_cuts",
     "dm_members",
     "sealed_pending",
     "private_applied",
@@ -420,8 +423,20 @@ impl Store {
         for effect in effects {
             match effect {
                 OwnerEffect::Position(position) => self.record_position(channel, *position, origin)?,
-                OwnerEffect::OwnerFrom { from_position, owner } => {
+                OwnerEffect::OwnerFrom {
+                    from_position,
+                    owner,
+                    devices,
+                } => {
                     self.set_owner_from(channel, *from_position, owner, origin)?;
+                    self.record_owner_cuts(channel, *from_position, OwnerCut::Start, devices, origin)?;
+                }
+                OwnerEffect::OwnerUntil {
+                    from_position,
+                    devices,
+                } => {
+                    let ending = self.ownership_before(channel, *from_position)?;
+                    self.record_owner_cuts(channel, ending, OwnerCut::End, devices, origin)?;
                 }
                 OwnerEffect::Generation {
                     generation,
@@ -429,21 +444,30 @@ impl Store {
                 } => {
                     self.record_generation(channel, *generation, commitment, origin)?;
                 }
-                OwnerEffect::Add { member, membership } => {
-                    self.record_add(channel, member, *membership, origin)?
+                OwnerEffect::Add {
+                    member,
+                    membership,
+                    siblings,
+                } => {
+                    self.record_add(channel, member, *membership, origin)?;
+                    self.record_add_cuts(channel, member, siblings, origin)?;
                 }
                 OwnerEffect::Removal {
                     member,
                     at_seq,
                     before_generation,
-                } => self.record_closure(
-                    channel,
-                    member,
-                    *at_seq,
-                    *before_generation,
-                    Ending::RemovedByOwner,
-                    origin,
-                )?,
+                    siblings,
+                } => {
+                    self.record_closure(
+                        channel,
+                        member,
+                        *at_seq,
+                        *before_generation,
+                        Ending::RemovedByOwner,
+                        origin,
+                    )?;
+                    self.record_closure_cuts(channel, siblings, origin)?;
+                }
             }
         }
         Ok(())

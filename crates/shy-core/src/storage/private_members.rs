@@ -7,7 +7,7 @@ use anyhow::Result;
 use iroh::PublicKey;
 use rusqlite::{OptionalExtension, params};
 
-use super::{Origin, Store, private::read_key};
+use super::{Origin, Store, device_cuts::AddsUpTo, private::read_key};
 
 /// A member's time in a channel: their ops after `after_seq`, sealed with key
 /// `from_generation` or newer.
@@ -125,6 +125,10 @@ impl Store {
     /// time they belonged: added before it, from that generation or earlier,
     /// and not removed (or gone) between.
     pub fn is_covered(&self, channel: &str, member: &PublicKey, seq: u64, generation: u64) -> Result<bool> {
+        let person = self.person_of(member)?;
+        if person != *member {
+            return self.is_sibling_covered(channel, &person, member, seq, AddsUpTo::Generation(generation));
+        }
         Ok(self
             .db
             .query_row(
@@ -150,6 +154,10 @@ impl Store {
         seq: u64,
         position: u64,
     ) -> Result<bool> {
+        let person = self.person_of(member)?;
+        if person != *member {
+            return self.is_sibling_covered(channel, &person, member, seq, AddsUpTo::Position(position));
+        }
         self.exists(
             "SELECT 1 FROM private_adds a
                  JOIN private_positions p

@@ -4,13 +4,17 @@
 use anyhow::Result;
 use iroh::PublicKey;
 
-use super::{crypto::Commitment, ops::Invitee};
+use super::{
+    crypto::Commitment,
+    ops::{DeviceCut, FirstMember, Invitee},
+};
 use crate::ops::{EntityId, new_owned_id};
 
 const CHANNEL_PREFIX: &str = "p:";
 const DM_PREFIX: &str = "dm:";
 const DM_ID_CONTEXT: &str = "shyspace dm id v1";
 const CHANNEL_ID_CONTEXT: &str = "shyspace private channel id v1";
+const CHANNEL_ID_LISTING_DEVICES_CONTEXT: &str = "shyspace private channel id listing devices v1";
 /// Hex characters of the creator's key at the start of a channel id, as in
 /// owned ids.
 const CREATOR_PREFIX_HEX: usize = 32;
@@ -35,11 +39,31 @@ pub fn private_channel_id(
         CHANNEL_ID_CONTEXT,
         &postcard::to_stdvec(&(commitment, name, members))?,
     );
-    Ok(format!(
+    Ok(channel_id(creator, &start))
+}
+
+/// The id of a creation listing devices: like [`private_channel_id`], but
+/// committing to the device lists too.
+pub fn private_channel_id_listing_devices(
+    creator: &PublicKey,
+    commitment: &Commitment,
+    name: &str,
+    creator_siblings: &[DeviceCut],
+    members: &[FirstMember],
+) -> Result<EntityId> {
+    let start = blake3::derive_key(
+        CHANNEL_ID_LISTING_DEVICES_CONTEXT,
+        &postcard::to_stdvec(&(commitment, name, creator_siblings, members))?,
+    );
+    Ok(channel_id(creator, &start))
+}
+
+fn channel_id(creator: &PublicKey, start: &[u8; 32]) -> EntityId {
+    format!(
         "{CHANNEL_PREFIX}{}{}",
         &hex::encode(creator.as_bytes())[..CREATOR_PREFIX_HEX],
         hex::encode(&start[..16])
-    ))
+    )
 }
 
 /// The same people always get the same DM, whoever opens it first.

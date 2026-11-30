@@ -28,7 +28,28 @@ const MIGRATIONS: &[&str] = &[
     PRIVATE_OWNER_OPS_EXCLUDING,
     PRIVATE_OWNER_OPS_ANNOUNCING,
     PRIVATE_APPLIED_KEYS,
+    PRIVATE_DEVICE_CUTS,
 ];
+
+/// Where each of a person's other devices starts or ends in a membership,
+/// and where each of the owner's devices starts or ends its ownership
+/// (`kind` 0 or 1). Private state, refilled by the rebuild the
+/// raised view rules bring.
+const PRIVATE_DEVICE_CUTS: &str = r#"
+CREATE TABLE private_add_cuts (
+    channel TEXT NOT NULL, origin_author BLOB NOT NULL, origin_seq INTEGER NOT NULL,
+    member BLOB NOT NULL, device BLOB NOT NULL, seq INTEGER NOT NULL,
+    PRIMARY KEY (origin_author, origin_seq, member, device));
+CREATE INDEX private_add_cuts_by_device ON private_add_cuts (channel, device);
+CREATE TABLE private_closure_cuts (
+    channel TEXT NOT NULL, origin_author BLOB NOT NULL, origin_seq INTEGER NOT NULL,
+    device BLOB NOT NULL, seq INTEGER NOT NULL,
+    PRIMARY KEY (origin_author, origin_seq, device));
+CREATE TABLE private_owner_cuts (
+    channel TEXT NOT NULL, from_position INTEGER NOT NULL, device BLOB NOT NULL, kind INTEGER NOT NULL,
+    seq INTEGER NOT NULL, origin_author BLOB NOT NULL, origin_seq INTEGER NOT NULL,
+    PRIMARY KEY (channel, from_position, device, kind));
+"#;
 
 /// Which key each private op that counted was sealed with, and for a key
 /// from a branch that lost, the position of the op that announced it.
@@ -268,7 +289,7 @@ INSERT INTO sidebar_sections (id, name, position) VALUES ('channels', 'Channels'
 /// 2 add the workspace icon and look; rules 3 let any device of a person
 /// edit their content, with equal clocks settled by device key; rules 4 add
 /// device changes.
-pub(crate) const VIEW_RULES: u8 = 7;
+pub(crate) const VIEW_RULES: u8 = 8;
 pub(crate) const VIEW_RULES_META: &str = "view_rules";
 /// The newest op format any version that opened the store reads, as a
 /// little-endian `u32`: a store whose log may hold ops in a format we can't

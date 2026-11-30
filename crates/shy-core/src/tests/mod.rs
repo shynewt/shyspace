@@ -2,6 +2,7 @@ mod alert_actions;
 mod capacity;
 mod collaboration;
 mod device_changes;
+mod device_cuts;
 mod drafts;
 mod editing;
 mod file_attacks;

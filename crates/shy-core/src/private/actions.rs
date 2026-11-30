@@ -9,8 +9,14 @@ use tracing::warn;
 
 use super::{
     crypto::{ChannelKey, Granting, Slot, commitment, new_channel_key, seal, wrap_key},
-    ids::{MAX_DM_MEMBERS, PrivateKind, dm_id, private_channel_id, private_kind},
-    ops::{GrantBody, Invitee, MAX_WRAPS_PER_GRANT, OpRef, PrivateBody, PrivateOp},
+    ids::{
+        MAX_DM_MEMBERS, PrivateKind, dm_id, private_channel_id, private_channel_id_listing_devices,
+        private_kind,
+    },
+    ops::{
+        DeviceCut, FirstMember, GrantBody, Invitee, MAX_WRAPS_PER_GRANT, OpRef, OwnerChange, PrivateBody,
+        PrivateOp,
+    },
     owner_log::Verdict,
 };
 use crate::{
@@ -50,9 +56,39 @@ impl Workspace {
                 })
                 .collect::<Result<_>>()?
         };
+        let creator_siblings = self.current_devices_of(&me, Some(&me))?;
+        let members: Vec<FirstMember> = invitees
+            .iter()
+            .map(|invitee| {
+                Ok(FirstMember {
+                    invitee: *invitee,
+                    siblings: self.current_devices_of(&invitee.member, Some(&invitee.member))?,
+                })
+            })
+            .collect::<Result<_>>()?;
         let key = new_channel_key();
         let announced = commitment(&key);
-        let channel = private_channel_id(&me, &announced, &name, &invitees)?;
+        let lists_devices =
+            !creator_siblings.is_empty() || members.iter().any(|member| !member.siblings.is_empty());
+        let (channel, creation) = match lists_devices {
+            true => (
+                private_channel_id_listing_devices(&me, &announced, &name, &creator_siblings, &members)?,
+                PrivateOp::CreateWithDevices {
+                    name,
+                    commitment: announced,
+                    creator_siblings,
+                    members,
+                },
+            ),
+            false => (
+                private_channel_id(&me, &announced, &name, &invitees)?,
+                PrivateOp::Create {
+                    name,
+                    commitment: announced,
+                    members: invitees,
+                },
+            ),
+        };
         let mut recipients = others;
         recipients.push(me);
         self.grant(&channel, &[(1, key)], &recipients, &[])?;
@@ -61,14 +97,7 @@ impl Workspace {
             generation: 1,
             key,
         };
-        self.write_sealed(
-            first_key,
-            PrivateOp::Create {
-                name,
-                commitment: announced,
-                members: invitees,
-            },
-        )?;
+        self.write_sealed(first_key, creation)?;
         Ok(channel)
     }
 
@@ -189,7 +218,73 @@ impl Workspace {
                 "hand the channel over before leaving it"
             );
         }
-        self.write_private(channel, PrivateOp::Leave)
+        let leave = self.leave_op()?;
+        self.write_private(channel, leave)
+    }
+
+    /// A leave, listing this device's siblings' last ops when it has any.
+    fn leave_op(&self) -> Result<PrivateOp> {
+        let siblings = self.current_devices_of(&self.my_person(), Some(&self.me()))?;
+        Ok(match siblings.is_empty() {
+            true => PrivateOp::Leave,
+            false => PrivateOp::LeaveWithSiblings { siblings },
+        })
+    }
+
+    /// `person`'s devices that are workspace members now, but `except`, each
+    /// with the last op of theirs this device holds.
+    fn current_devices_of(&self, person: &PublicKey, except: Option<&PublicKey>) -> Result<Vec<DeviceCut>> {
+        let current = self.current_members()?;
+        let store = &self.state().store;
+        store
+            .devices_of(person)?
+            .into_iter()
+            .filter(|device| current.contains(device) && Some(device) != except)
+            .map(|device| {
+                Ok(DeviceCut {
+                    device,
+                    seq: store.last_seq(&device)?,
+                })
+            })
+            .collect()
+    }
+
+    /// `change` with the devices it lists filled in.
+    fn listing_devices(&self, change: OwnerChange) -> Result<OwnerChange> {
+        let (me, person) = (self.me(), self.my_person());
+        Ok(match change {
+            OwnerChange::Add {
+                invitee,
+                from_generation,
+                ..
+            } => OwnerChange::Add {
+                siblings: self.current_devices_of(&invitee.member, Some(&invitee.member))?,
+                invitee,
+                from_generation,
+            },
+            OwnerChange::Remove {
+                member,
+                last_seq,
+                generation,
+                commitment,
+                ..
+            } => OwnerChange::Remove {
+                siblings: self.current_devices_of(&member, Some(&member))?,
+                member,
+                last_seq,
+                generation,
+                commitment,
+            },
+            OwnerChange::HandOver { to, .. } => OwnerChange::HandOver {
+                old_siblings: self.current_devices_of(&person, Some(&me))?,
+                new_devices: self.current_devices_of(&to, None)?,
+                to,
+            },
+            OwnerChange::Claim { .. } => OwnerChange::Claim {
+                siblings: self.current_devices_of(&person, Some(&me))?,
+            },
+            rotate @ OwnerChange::Rotate { .. } => rotate,
+        })
     }
 
     /// Makes another member the channel's owner.
@@ -294,7 +389,8 @@ impl Workspace {
             store.private_members(channel, Ending::Left)?.contains(&self.me())
         };
         if still_in {
-            self.write_private(channel, PrivateOp::Leave)?;
+            let leave = self.leave_op()?;
+            self.write_private(channel, leave)?;
         }
         self.state().store.forget_owed_leave(channel)
     }
@@ -411,13 +507,13 @@ impl Workspace {
     }
 
     /// Whether the channel's next owner op must name its parent: the chain
-    /// holds one that does, or this person has a linked device.
+    /// holds one that does, or someone in the workspace (this person
+    /// included) has linked a device, so the op can list devices and numbered
+    /// ops from a person with a linked device wouldn't count.
     fn owner_op_must_name_parent(&self, channel: &str) -> Result<bool> {
-        let state = self.state();
-        let next = state.store.next_position(channel)?;
-        let epoch = state.mls.epoch()?;
-        Ok(state.store.has_linked_device_at(&self.my_person(), epoch)?
-            || state.store.chain_names_parents_before(channel, next)?)
+        let store = &self.state().store;
+        let next = store.next_position(channel)?;
+        Ok(store.has_devices()? || store.chain_names_parents_before(channel, next)?)
     }
 
     /// `numbered`, the channel's next owner op, in the form to write it in:
@@ -444,14 +540,12 @@ impl Workspace {
         match numbered.owner_change() {
             Some(change) => Ok(PrivateOp::Owner {
                 after: OpRef { device, seq },
-                change,
+                change: self.listing_devices(change)?,
             }),
-            None if matches!(numbered, PrivateOp::OwnerDelete { .. }) => {
-                bail!(
-                    "Deleting others' messages in a private channel isn't available yet while you have a linked device."
-                )
-            }
-            None => Ok(numbered),
+            None => Ok(match numbered {
+                PrivateOp::OwnerDelete { id, .. } => PrivateOp::OwnerDeleteMessage { id },
+                other => other,
+            }),
         }
     }
 

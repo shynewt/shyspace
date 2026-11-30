@@ -21,6 +21,26 @@ pub struct PrivateBody {
     pub op: PrivateOp,
 }
 
+/// Most devices one person's entry in an owner op may list. The admin's app
+/// keeps at most 5 of a person's devices current at once.
+pub const MAX_LISTED_DEVICES: usize = 8;
+
+/// One of a person's devices and a point in its log: for a start, its ops
+/// after `seq` count; for an end, its ops up to and including `seq`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceCut {
+    pub device: PublicKey,
+    pub seq: u64,
+}
+
+/// A first member of a channel started with device cuts: the member's key
+/// device in `invitee`, and their other devices.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FirstMember {
+    pub invitee: Invitee,
+    pub siblings: Vec<DeviceCut>,
+}
+
 /// Someone joining a private channel, and the last op of theirs the owner had
 /// seen: only their later ops can count as theirs in the channel.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -87,6 +107,25 @@ pub enum PrivateOp {
         after: OpRef,
         change: OwnerChange,
     },
+    /// A creation that lists the other devices of the creator and of each
+    /// first member, written when any of them has one.
+    CreateWithDevices {
+        name: String,
+        commitment: Commitment,
+        creator_siblings: Vec<DeviceCut>,
+        members: Vec<FirstMember>,
+    },
+    /// A leave that lists the leaving device's siblings' last ops in the
+    /// channel, written when it has any; its own cut is the leave itself.
+    LeaveWithSiblings {
+        siblings: Vec<DeviceCut>,
+    },
+    /// The owner deletes a message (or the whole channel), judged like
+    /// content: it counts if its author's person owned the channel at that
+    /// point of the author's log.
+    OwnerDeleteMessage {
+        id: EntityId,
+    },
 }
 
 /// An op in someone's log: the device that wrote it and its sequence number.
@@ -99,26 +138,49 @@ pub struct OpRef {
 /// What an [`PrivateOp::Owner`] op changes, as the numbered owner ops do.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum OwnerChange {
+    /// `siblings`: the invitee's other devices, with their start cuts.
     Add {
         invitee: Invitee,
         from_generation: u64,
+        siblings: Vec<DeviceCut>,
     },
+    /// `siblings`: the member's other devices, with their end cuts.
     Remove {
         member: PublicKey,
         last_seq: u64,
         generation: u64,
         commitment: Commitment,
+        siblings: Vec<DeviceCut>,
     },
     Rotate {
         generation: u64,
         commitment: Commitment,
     },
+    /// `old_siblings`: the writing device's siblings, with the end of their
+    /// ownership; `new_devices`: every device of `to`, with its start.
     HandOver {
         to: PublicKey,
+        old_siblings: Vec<DeviceCut>,
+        new_devices: Vec<DeviceCut>,
     },
     /// Takes over a channel whose owner was removed from the workspace (see
-    /// `private/succession.rs`).
-    Claim,
+    /// `private/succession.rs`). `siblings`: the claiming device's
+    /// siblings, with the start of their ownership.
+    Claim {
+        siblings: Vec<DeviceCut>,
+    },
+}
+
+/// The device cuts an owner op lists, beside the numbered op the owner
+/// log's rules judge. Old ops list none.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ListedDevices {
+    /// Each named person's other devices.
+    pub siblings: Vec<(PublicKey, Vec<DeviceCut>)>,
+    /// The old owner's other devices, at the end of their ownership.
+    pub old_owner: Vec<DeviceCut>,
+    /// The new owner's devices, at the start of their ownership.
+    pub new_owner: Vec<DeviceCut>,
 }
 
 impl OwnerChange {
@@ -129,6 +191,7 @@ impl OwnerChange {
             Self::Add {
                 invitee,
                 from_generation,
+                ..
             } => PrivateOp::Add {
                 invitee,
                 from_generation,
@@ -139,6 +202,7 @@ impl OwnerChange {
                 last_seq,
                 generation,
                 commitment,
+                ..
             } => PrivateOp::Remove {
                 member,
                 last_seq,
@@ -154,10 +218,52 @@ impl OwnerChange {
                 commitment,
                 position,
             },
-            Self::HandOver { to } => PrivateOp::HandOver { to, position },
-            Self::Claim => PrivateOp::Succeed { position },
+            Self::HandOver { to, .. } => PrivateOp::HandOver { to, position },
+            Self::Claim { .. } => PrivateOp::Succeed { position },
         }
     }
+
+    /// The device cuts it lists.
+    pub fn listed(&self) -> ListedDevices {
+        let mut listed = ListedDevices::default();
+        match self {
+            Self::Add {
+                invitee, siblings, ..
+            } => listed.siblings.push((invitee.member, siblings.clone())),
+            Self::Remove { member, siblings, .. } => listed.siblings.push((*member, siblings.clone())),
+            Self::Rotate { .. } => {}
+            Self::HandOver {
+                old_siblings,
+                new_devices,
+                ..
+            } => {
+                listed.old_owner = old_siblings.clone();
+                listed.new_owner = new_devices.clone();
+            }
+            Self::Claim { siblings } => listed.new_owner = siblings.clone(),
+        }
+        listed
+    }
+
+    /// Whether every list in it stays within [`MAX_LISTED_DEVICES`] and
+    /// names each device once.
+    pub fn has_bounded_lists(&self) -> bool {
+        let listed = self.listed();
+        listed
+            .siblings
+            .iter()
+            .map(|(_, siblings)| siblings.as_slice())
+            .chain([listed.old_owner.as_slice(), listed.new_owner.as_slice()])
+            .all(is_bounded_list)
+    }
+}
+
+/// Whether `cuts` lists at most [`MAX_LISTED_DEVICES`], each device once.
+pub fn is_bounded_list(cuts: &[DeviceCut]) -> bool {
+    let mut devices: Vec<&[u8; 32]> = cuts.iter().map(|cut| cut.device.as_bytes()).collect();
+    devices.sort_unstable();
+    devices.dedup();
+    cuts.len() <= MAX_LISTED_DEVICES && devices.len() == cuts.len()
 }
 
 impl PrivateBody {
@@ -183,22 +289,48 @@ impl PrivateBody {
             PrivateOp::HandOver { position, .. }
             | PrivateOp::OwnerDelete { position, .. }
             | PrivateOp::Succeed { position } => vec![*position],
-            PrivateOp::Leave | PrivateOp::Content(_) | PrivateOp::Joined => Vec::new(),
+            PrivateOp::Leave
+            | PrivateOp::Content(_)
+            | PrivateOp::Joined
+            | PrivateOp::OwnerDeleteMessage { .. } => Vec::new(),
             PrivateOp::Owner { after, change } => {
                 let mut numbers = vec![after.seq];
                 numbers.extend(match change {
                     OwnerChange::Add {
                         invitee,
                         from_generation,
+                        ..
                     } => vec![invitee.after_seq, *from_generation],
                     OwnerChange::Remove {
                         last_seq, generation, ..
                     } => vec![*last_seq, *generation],
                     OwnerChange::Rotate { generation, .. } => vec![*generation],
-                    OwnerChange::HandOver { .. } | OwnerChange::Claim => Vec::new(),
+                    OwnerChange::HandOver { .. } | OwnerChange::Claim { .. } => Vec::new(),
                 });
+                let listed = change.listed();
+                numbers.extend(
+                    listed
+                        .siblings
+                        .iter()
+                        .flat_map(|(_, siblings)| siblings)
+                        .chain(&listed.old_owner)
+                        .chain(&listed.new_owner)
+                        .map(|cut| cut.seq),
+                );
                 numbers
             }
+            PrivateOp::CreateWithDevices {
+                creator_siblings,
+                members,
+                ..
+            } => creator_siblings
+                .iter()
+                .map(|cut| cut.seq)
+                .chain(members.iter().flat_map(|member| {
+                    std::iter::once(member.invitee.after_seq).chain(member.siblings.iter().map(|cut| cut.seq))
+                }))
+                .collect(),
+            PrivateOp::LeaveWithSiblings { siblings } => siblings.iter().map(|cut| cut.seq).collect(),
         };
         std::iter::once(self.generation)
             .chain(numbers)
@@ -210,14 +342,49 @@ impl PrivateOp {
     /// Where an owner op sits in the channel's owner log.
     pub fn position(&self) -> Option<u64> {
         match self {
-            Self::Create { .. } => Some(1),
+            Self::Create { .. } | Self::CreateWithDevices { .. } => Some(1),
             Self::Add { position, .. }
             | Self::Remove { position, .. }
             | Self::Rotate { position, .. }
             | Self::HandOver { position, .. }
             | Self::OwnerDelete { position, .. }
             | Self::Succeed { position } => Some(*position),
-            Self::Leave | Self::Content(_) | Self::Joined | Self::Owner { .. } => None,
+            Self::Leave
+            | Self::Content(_)
+            | Self::Joined
+            | Self::Owner { .. }
+            | Self::LeaveWithSiblings { .. }
+            | Self::OwnerDeleteMessage { .. } => None,
+        }
+    }
+
+    /// The op the owner log's rules judge for it at `position`, and the
+    /// device cuts it lists: an op naming its parent stands for the numbered
+    /// op of its change, and a creation listing devices for a creation.
+    pub fn as_numbered(&self, position: u64) -> (PrivateOp, ListedDevices) {
+        match self {
+            Self::Owner { change, .. } => (change.at(position), change.listed()),
+            Self::CreateWithDevices {
+                name,
+                commitment,
+                creator_siblings,
+                members,
+            } => (
+                Self::Create {
+                    name: name.clone(),
+                    commitment: *commitment,
+                    members: members.iter().map(|member| member.invitee).collect(),
+                },
+                ListedDevices {
+                    siblings: members
+                        .iter()
+                        .map(|member| (member.invitee.member, member.siblings.clone()))
+                        .collect(),
+                    new_owner: creator_siblings.clone(),
+                    ..ListedDevices::default()
+                },
+            ),
+            _ => (self.clone(), ListedDevices::default()),
         }
     }
 
@@ -232,6 +399,7 @@ impl PrivateOp {
             } => OwnerChange::Add {
                 invitee,
                 from_generation,
+                siblings: Vec::new(),
             },
             Self::Remove {
                 member,
@@ -244,6 +412,7 @@ impl PrivateOp {
                 last_seq,
                 generation,
                 commitment,
+                siblings: Vec::new(),
             },
             Self::Rotate {
                 generation,
@@ -253,8 +422,12 @@ impl PrivateOp {
                 generation,
                 commitment,
             },
-            Self::HandOver { to, .. } => OwnerChange::HandOver { to },
-            Self::Succeed { .. } => OwnerChange::Claim,
+            Self::HandOver { to, .. } => OwnerChange::HandOver {
+                to,
+                old_siblings: Vec::new(),
+                new_devices: Vec::new(),
+            },
+            Self::Succeed { .. } => OwnerChange::Claim { siblings: Vec::new() },
             _ => return None,
         })
     }
@@ -266,7 +439,7 @@ impl PrivateOp {
             Self::HandOver { .. }
                 | Self::Succeed { .. }
                 | Self::Owner {
-                    change: OwnerChange::HandOver { .. } | OwnerChange::Claim,
+                    change: OwnerChange::HandOver { .. } | OwnerChange::Claim { .. },
                     ..
                 }
         )
@@ -275,7 +448,9 @@ impl PrivateOp {
     /// The key generation and commitment it announces, if any.
     pub fn announced_key(&self) -> Option<(u64, Commitment)> {
         match self {
-            Self::Create { commitment, .. } => Some((1, *commitment)),
+            Self::Create { commitment, .. } | Self::CreateWithDevices { commitment, .. } => {
+                Some((1, *commitment))
+            }
             Self::Remove {
                 generation,
                 commitment,
@@ -291,10 +466,27 @@ impl PrivateOp {
         }
     }
 
+    /// Whether it starts the channel.
+    pub fn is_creation(&self) -> bool {
+        matches!(self, Self::Create { .. } | Self::CreateWithDevices { .. })
+    }
+
+    /// Whether it ends its author's time in the channel.
+    pub fn is_leave(&self) -> bool {
+        matches!(self, Self::Leave | Self::LeaveWithSiblings { .. })
+    }
+
     /// Whether it changes the channel's owner log: a creation, a claim, or
     /// an owner op, numbered or in the tree.
     pub fn is_owner_op(&self) -> bool {
-        !matches!(self, Self::Leave | Self::Content(_) | Self::Joined)
+        !matches!(
+            self,
+            Self::Leave
+                | Self::Content(_)
+                | Self::Joined
+                | Self::LeaveWithSiblings { .. }
+                | Self::OwnerDeleteMessage { .. }
+        )
     }
 }
 

@@ -279,10 +279,7 @@ impl Store {
             Verdict::InOwnerTree => self.settle_owner_op(verified, &body, key, context)?,
             Verdict::Void(reason) => {
                 warn!("skipping a private op: {reason}");
-                if reason == LOST_KEY_MEMBERSHIP
-                    && verified.author == context.me
-                    && matches!(body.op, PrivateOp::Leave)
-                {
+                if reason == LOST_KEY_MEMBERSHIP && verified.author == context.me && body.op.is_leave() {
                     self.owe_leave(&body.channel)?;
                 }
                 self.delete_waiting_sealed(&verified.author, verified.seq)?;
@@ -329,7 +326,7 @@ impl Store {
         let author = &verified.author;
         let mut applied = Applied::default();
         match &body.op {
-            PrivateOp::Leave => {
+            PrivateOp::Leave | PrivateOp::LeaveWithSiblings { .. } => {
                 let origin = Origin {
                     author,
                     seq: verified.seq,
@@ -342,10 +339,16 @@ impl Store {
                     Ending::Left,
                     origin,
                 )?;
+                if let PrivateOp::LeaveWithSiblings { siblings } = &body.op {
+                    self.record_closure_cuts(channel, siblings, origin)?;
+                }
                 applied.needs_rebuild = self.has_applied_after(channel, author, verified.seq)?;
                 applied.changes.push(Change::Channels);
             }
             PrivateOp::Content(op) => applied.extend(self.apply_content(verified, op.clone())?),
+            PrivateOp::OwnerDeleteMessage { id } => {
+                applied.extend(self.apply_content(verified, Op::Delete { id: id.clone() })?);
+            }
             PrivateOp::Joined => applied.changes.push(Change::Channels),
             _ => bail!("an owner op applies by its place in the owner tree"),
         }
@@ -411,8 +414,8 @@ impl Store {
 fn may_settle_now(settling: Settling, op: &PrivateOp) -> bool {
     match settling {
         Settling::Nothing => false,
-        Settling::OwnerOps => !matches!(op, PrivateOp::Leave | PrivateOp::Content(_) | PrivateOp::Joined),
-        Settling::Leaves => !matches!(op, PrivateOp::Content(_) | PrivateOp::Joined),
+        Settling::OwnerOps => op.is_owner_op(),
+        Settling::Leaves => op.is_owner_op() || op.is_leave(),
         Settling::Everything => true,
     }
 }

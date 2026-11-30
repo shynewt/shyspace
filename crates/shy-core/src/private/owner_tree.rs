@@ -258,14 +258,6 @@ fn longest_path_down(
     longest
 }
 
-/// `op` as the numbered owner op it is at `position`.
-fn numbered(op: &PrivateOp, position: u64) -> PrivateOp {
-    match op {
-        PrivateOp::Owner { change, .. } => change.at(position),
-        other => other.clone(),
-    }
-}
-
 /// A branch's facts after one kept op. It stays right while that op is
 /// kept: what an op's branch holds depends only on its path, which never
 /// changes.
@@ -353,12 +345,12 @@ impl Store {
                 }
             }
         };
-        let parent = match (verdict, &body.op) {
-            (Verdict::Apply, PrivateOp::Create { .. }) => None,
-            (Verdict::Apply, _) => Some(self.parent_of(body)?),
-            (Verdict::Wait, _) => return Ok(Settled::Waiting),
-            (Verdict::Void(reason), _) => return self.void_owner_op(verified, reason),
-            (Verdict::InOwnerTree, _) => bail!("an owner op judged as needing the tree again"),
+        let parent = match verdict {
+            Verdict::Apply if body.op.is_creation() => None,
+            Verdict::Apply => Some(self.parent_of(body)?),
+            Verdict::Wait => return Ok(Settled::Waiting),
+            Verdict::Void(reason) => return self.void_owner_op(verified, reason),
+            Verdict::InOwnerTree => bail!("an owner op judged as needing the tree again"),
         };
         match self.record_owner_try(channel, verified, body, parent, excludes_me, replaces)? {
             TryKept::NotEarliest => {
@@ -370,10 +362,15 @@ impl Store {
         }
         self.match_the_key_it_announces(channel, &body.op, context)?;
         if let Some(mut log) = replayed {
-            let numbered = numbered(&body.op, log.next_position()?);
-            let effects = owner_effects(&log, verified.author, verified.seq, &numbered, |member| {
-                self.is_linked_device_at(member, verified.epoch)
-            })?;
+            let (numbered, listed) = body.op.as_numbered(log.next_position()?);
+            let effects = owner_effects(
+                &log,
+                verified.author,
+                verified.seq,
+                &numbered,
+                &listed,
+                |member| self.is_linked_device_at(member, verified.epoch),
+            )?;
             log.apply(&verified.author, verified.seq, &effects);
             *self.last_branch.borrow_mut() = Some(LastBranch {
                 channel: channel.to_owned(),
@@ -445,7 +442,7 @@ impl Store {
     /// chosen op before its position, while the chain has only numbered ops.
     fn place_owner_op(&self, verified: &VerifiedOp, body: &PrivateBody) -> Result<Placement> {
         let channel = body.channel.as_str();
-        if let PrivateOp::Create { .. } = &body.op {
+        if body.op.is_creation() {
             return Ok(Placement::Under(None));
         }
         if let PrivateOp::Owner { after, .. } = &body.op {
@@ -558,8 +555,8 @@ impl Store {
         }
         let mut log = OwnerLog::default();
         for (position, (op, stored)) in (1..).zip(path.into_iter().rev()) {
-            let numbered = numbered(&stored.body.op, position);
-            let effects = owner_effects(&log, op.device, op.seq, &numbered, |member| {
+            let (numbered, listed) = stored.body.op.as_numbered(position);
+            let effects = owner_effects(&log, op.device, op.seq, &numbered, &listed, |member| {
                 self.is_linked_device_at(member, stored.epoch)
             })?;
             log.apply(&op.device, op.seq, &effects);
@@ -587,8 +584,8 @@ impl Store {
             });
         }
         let me = self.person_of(&context.me)?;
-        let op = numbered(&body.op, facts.next_position()?);
-        let effects = owner_effects(facts, verified.author, verified.seq, &op, |member| {
+        let (op, listed) = body.op.as_numbered(facts.next_position()?);
+        let effects = owner_effects(facts, verified.author, verified.seq, &op, &listed, |member| {
             self.is_linked_device_at(member, verified.epoch)
         })?;
         let mut is_member = facts.owner_membership(&me)?.is_some();
@@ -619,7 +616,7 @@ impl Store {
         body: &PrivateBody,
         key: &StoredKey,
     ) -> Result<Verdict> {
-        let op = numbered(&body.op, facts.next_position()?);
+        let (op, _) = body.op.as_numbered(facts.next_position()?);
         if facts.next_position()? == 1 {
             let writing = Writing {
                 author: &verified.author,
@@ -629,6 +626,11 @@ impl Store {
         }
         if let PrivateOp::Create { .. } = op {
             return Ok(Verdict::Void("the channel was already started"));
+        }
+        if let PrivateOp::Owner { change, .. } = &body.op
+            && !change.has_bounded_lists()
+        {
+            return Ok(Verdict::Void("a device list too long, or naming a device twice"));
         }
         if facts.generation_commitment(key.generation)? != Some(commitment(&key.key)) {
             return Ok(Verdict::Void("sealed with a key its branch didn't announce"));
@@ -749,7 +751,7 @@ impl Store {
                 generation,
                 commitment,
                 ..
-            } = numbered(&body.op, 0)
+            } = body.op.as_numbered(0).0
             else {
                 continue;
             };
@@ -809,7 +811,7 @@ impl Store {
             .generation_position(channel, self.latest_generation(channel)?)?
             .context("the newest key of a channel's chain has no position")?;
         for (op, body) in self.kept_ops_off_the_chain(channel)? {
-            let PrivateOp::Add { invitee, .. } = numbered(&body.op, 0) else {
+            let PrivateOp::Add { invitee, .. } = body.op.as_numbered(0).0 else {
                 continue;
             };
             if members.contains(&invitee.member) {
@@ -939,7 +941,7 @@ impl Store {
             true => settling.clone(),
             false => self.stored_op(&op.device, op.seq)?,
         };
-        let numbered = numbered(&stored.body.op, position);
+        let (numbered, listed) = stored.body.op.as_numbered(position);
         let origin = Origin {
             author: &op.device,
             seq: op.seq,
@@ -953,6 +955,7 @@ impl Store {
             op.device,
             op.seq,
             &numbered,
+            &listed,
             |member| self.is_linked_device_at(member, verified.epoch),
         )?;
         self.apply_owner_effects(channel, &effects, origin)?;
@@ -976,9 +979,13 @@ impl Store {
             PrivateOp::OwnerDelete { id, .. } => {
                 applied.extend(self.apply_content(&verified, Op::Delete { id: id.clone() })?);
             }
-            PrivateOp::Leave | PrivateOp::Content(_) | PrivateOp::Joined | PrivateOp::Owner { .. } => {
-                bail!("not a numbered owner op")
-            }
+            PrivateOp::Leave
+            | PrivateOp::Content(_)
+            | PrivateOp::Joined
+            | PrivateOp::Owner { .. }
+            | PrivateOp::CreateWithDevices { .. }
+            | PrivateOp::LeaveWithSiblings { .. }
+            | PrivateOp::OwnerDeleteMessage { .. } => bail!("not a numbered owner op"),
         }
         let sealed_with = self
             .commitment_of(channel, stored.body.generation)?

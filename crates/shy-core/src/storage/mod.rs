@@ -4,6 +4,7 @@
 mod apply;
 mod device_actions;
 mod device_changes;
+mod device_cuts;
 mod device_notices;
 mod devices;
 mod epochs;
