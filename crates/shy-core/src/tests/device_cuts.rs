@@ -43,17 +43,37 @@ async fn a_siblings_ops_count_only_after_its_cut_in_the_add() {
     assert!(is_covered(&bob, &channel, &phone, listed + 1, 1));
 }
 
-/// A device linked after its person's add counts from its first op.
+/// A channel made before anyone linked a device (its creation and adds in
+/// the old numbered form, as an earlier version wrote them) takes in a
+/// device its members link later, from its first op, with nobody adding
+/// them again; a rebuild, as an upgrade brings, agrees.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_linked_after_the_add_counts_from_its_first_op() {
     let (root, bucket, admin, bob, carol, dave) = four_members().await;
     let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    bob.add_to_private_channel(&channel, &dave.my_id()).unwrap();
     sync_all(&[&admin, &bob, &carol, &dave]).await;
+    for position in [1, 2] {
+        let op = chosen_op(&bob, &channel, position);
+        let kept = bob.state().store.owner_try(&channel, &op).unwrap().unwrap();
+        assert!(
+            matches!(kept.body.op, PrivateOp::Create { .. } | PrivateOp::Add { .. }),
+            "written in the old form"
+        );
+    }
 
-    let phone = link_device(&admin, &carol, &root.path().join("carols-phone"), &bucket).await;
-    sync_all(&[&admin, &bob, &carol, &dave, &phone]).await;
+    let carols_phone = link_device(&admin, &carol, &root.path().join("carols-phone"), &bucket).await;
+    let daves_phone = link_device(&admin, &dave, &root.path().join("daves-phone"), &bucket).await;
+    sync_all(&[&admin, &bob, &carol, &dave, &carols_phone, &daves_phone]).await;
 
-    assert!(is_covered(&bob, &channel, &phone, 1, 1));
+    for phone in [&carols_phone, &daves_phone] {
+        assert!(is_covered(&bob, &channel, phone, 1, 1));
+    }
+    bob.state().store.owe_view_rebuild().unwrap();
+    bob.finish_view_work().unwrap();
+    for phone in [&carols_phone, &daves_phone] {
+        assert!(is_covered(&bob, &channel, phone, 1, 1), "and after a rebuild");
+    }
 }
 
 /// A device that existed when its person was added, but that the add
