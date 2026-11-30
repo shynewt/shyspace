@@ -167,14 +167,12 @@ fn names_someone_twice_or_the_creator(members: &[Invitee], creator: &PublicKey) 
 
 /// The verdict on an owner op other than a creation or a claim: it counts
 /// only as the chain's next position, written by whoever owns it, and only
-/// if the change is allowed where the chain stands. `is_linked` says
-/// whether a key was a linked device as of the op's epoch.
+/// if the change is allowed where the chain stands.
 pub(crate) fn judge_owner_change(
     facts: &impl OwnerFacts,
     channel: &str,
     writing: Writing<'_>,
     op: &PrivateOp,
-    is_linked: impl Fn(&PublicKey) -> Result<bool>,
 ) -> Result<Verdict> {
     let Some(position) = op.position() else {
         return Ok(Verdict::Void("not a numbered owner op"));
@@ -193,8 +191,6 @@ pub(crate) fn judge_owner_change(
         } => {
             if *from_generation != facts.latest_generation()? {
                 Verdict::Void("an add from another key generation")
-            } else if is_linked(&invitee.member)? {
-                Verdict::Void("an add naming a linked device")
             } else if facts.owner_membership(&invitee.member)?.is_some() {
                 Verdict::Void("they are already in the channel")
             } else {
@@ -266,7 +262,7 @@ pub(crate) fn owner_effects(
     seq: u64,
     op: &PrivateOp,
     listed: &ListedDevices,
-    is_linked: impl Fn(&PublicKey) -> Result<bool>,
+    is_nameable: impl Fn(&PublicKey) -> Result<bool>,
 ) -> Result<Vec<OwnerEffect>> {
     let siblings_of = |person: &PublicKey| -> Vec<DeviceCut> {
         listed
@@ -310,8 +306,8 @@ pub(crate) fn owner_effects(
                 },
             ];
             for invitee in members {
-                // Linked devices have no part in private channels yet.
-                if is_linked(&invitee.member)? {
+                // A key that can't be named as a person adds nobody.
+                if !is_nameable(&invitee.member)? {
                     continue;
                 }
                 effects.push(OwnerEffect::Add {
@@ -325,6 +321,11 @@ pub(crate) fn owner_effects(
             }
             effects
         }
+        PrivateOp::Add {
+            invitee,
+            from_generation,
+            position,
+        } if !is_nameable(&invitee.member)? => vec![OwnerEffect::Position(*position)],
         PrivateOp::Add {
             invitee,
             from_generation,
@@ -597,8 +598,8 @@ mod tests {
         seq: u64,
     }
 
-    fn never_linked(_: &PublicKey) -> Result<bool> {
-        Ok(false)
+    fn always_nameable(_: &PublicKey) -> Result<bool> {
+        Ok(true)
     }
 
     impl Chain {
@@ -636,14 +637,7 @@ mod tests {
         }
 
         fn judge(&self, author: PublicKey, op: &PrivateOp) -> Verdict {
-            judge_owner_change(
-                &self.log,
-                &self.channel,
-                self.next_writing(&author),
-                op,
-                never_linked,
-            )
-            .unwrap()
+            judge_owner_change(&self.log, &self.channel, self.next_writing(&author), op).unwrap()
         }
 
         /// Judges `op` as the owner's next op and applies it if allowed.
@@ -667,7 +661,7 @@ mod tests {
                 seq,
                 op,
                 &ListedDevices::default(),
-                never_linked,
+                always_nameable,
             )
             .unwrap();
             self.log.apply(&author, seq, &effects);

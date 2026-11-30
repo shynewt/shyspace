@@ -585,3 +585,49 @@ async fn a_hand_over_leaving_out_a_device_of_the_new_owner_is_void() {
 
     assert_eq!(super::private_attacks::owner(&dave, &channel), Some(bob.my_id()));
 }
+
+/// Someone whose first device is removed is still in the workspace through
+/// another: their channels keep them, their DMs grant to them, and their
+/// huddles let them in.
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_persons_first_device_keeps_them_in_private_channels_dms_and_huddles() {
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let phone = link_device(&admin, &carol, &root.path().join("carols-phone"), &bucket).await;
+    sync_all(&[&admin, &bob, &carol, &dave, &phone]).await;
+    let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    let dm = bob.open_dm(&[carol.my_id(), dave.my_id()]).unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave, &phone]).await;
+
+    admin.remove_devices(&[carol.my_device_id()]).await.unwrap();
+    for _ in 0..2 {
+        sync_all(&[&admin, &bob, &dave, &phone]).await;
+    }
+
+    assert!(
+        super::private_attacks::members_of(&bob, &channel).contains(&carol.my_id()),
+        "the owner's upkeep keeps her"
+    );
+    let workspace_members = bob.current_members().unwrap();
+    let (allowed, _) = crate::huddle::rules::huddle_members(&bob.state().store, &dm, &workspace_members)
+        .unwrap()
+        .unwrap();
+    assert!(allowed.contains(&carol.me()), "her DM's huddle lets her in");
+    // Dave's first message in the DM makes his key for it, granted to her too.
+    dave.send_message(&dm, "hello", None).unwrap();
+    let wraps = {
+        let state = dave.state();
+        let last = state.store.last_seq(&dave.me()).unwrap();
+        (1..=last)
+            .rev()
+            .find_map(
+                |seq| match state.store.stored_op(&dave.me(), seq).unwrap().body.op {
+                    crate::ops::Op::KeyGrant { wraps } => Some(wraps.len()),
+                    _ => None,
+                },
+            )
+            .unwrap()
+    };
+    assert_eq!(wraps, 3, "Bob, Carol and Dave");
+    // And anyone can still open a DM with her.
+    dave.open_dm(&[carol.my_id()]).unwrap();
+}

@@ -379,7 +379,7 @@ impl Workspace {
     /// they don't get.
     pub(crate) fn tend_private_channels(&self) -> Result<()> {
         let me = self.me();
-        let workspace_members = self.current_members()?;
+        let workspace_people = self.current_people()?;
         let channel_ids = self.state().store.private_channel_ids()?;
         for channel in channel_ids {
             if private_kind(&channel) != Some(PrivateKind::Channel)
@@ -398,7 +398,7 @@ impl Workspace {
                 }
             }
             self.claim_if_successor(&channel)?;
-            if self.ensure_owner(&channel).is_err() || self.pass_on_if_left(&channel, &workspace_members)? {
+            if self.ensure_owner(&channel).is_err() || self.pass_on_if_left(&channel, &workspace_people)? {
                 continue;
             }
             let to_remove: Vec<PublicKey> = {
@@ -408,7 +408,7 @@ impl Workspace {
                     .private_members(&channel, Ending::RemovedByOwner)?
                     .into_iter()
                     .filter(|member| {
-                        *member != me && (!staying.contains(member) || !workspace_members.contains(member))
+                        *member != me && (!staying.contains(member) || !workspace_people.contains(member))
                     })
                     .collect()
             };
@@ -485,7 +485,7 @@ impl Workspace {
 
     /// An owner who left (only a successor can be one) hands the channel to
     /// the earliest member still in it. Returns whether it did.
-    fn pass_on_if_left(&self, channel: &str, workspace_members: &[PublicKey]) -> Result<bool> {
+    fn pass_on_if_left(&self, channel: &str, workspace_people: &[PublicKey]) -> Result<bool> {
         let me = self.me();
         let next_owner = {
             let store = &self.state().store;
@@ -493,9 +493,10 @@ impl Workspace {
             if staying.contains(&me) {
                 return Ok(false);
             }
-            store.members_in_owner_order(channel)?.into_iter().find(|member| {
-                *member != me && staying.contains(member) && workspace_members.contains(member)
-            })
+            store
+                .members_in_owner_order(channel)?
+                .into_iter()
+                .find(|member| *member != me && staying.contains(member) && workspace_people.contains(member))
         };
         let Some(to) = next_owner else {
             return Ok(false);
@@ -644,11 +645,11 @@ impl Workspace {
             store.dm_members(channel)?
         };
         ensure!(members.contains(&me), "you aren't a member of this channel");
-        let workspace_members = self.current_members()?;
+        let workspace_people = self.current_people()?;
         let recipients: Vec<PublicKey> = members
             .iter()
             .copied()
-            .filter(|member| workspace_members.contains(member))
+            .filter(|member| workspace_people.contains(member))
             .collect();
         self.grant(channel, &[(0, new_channel_key())], &recipients, &members)?;
         self.state()
@@ -737,19 +738,19 @@ impl Workspace {
             .collect())
     }
 
-    /// Current workspace members other than you, none of them a linked
-    /// device.
+    /// People in the workspace now other than you, named by person, not by
+    /// a linked device.
     fn members_to_seal_for(&self, member_ids: &[String]) -> Result<Vec<PublicKey>> {
         let me = self.me();
-        let current = self.current_members()?;
+        let current = self.current_people()?;
         let mut members = Vec::new();
         for id in member_ids {
             let member = parse_member_id(id)?;
-            ensure!(current.contains(&member), "{id} isn't a member of this workspace");
             ensure!(
                 self.state().store.person_of(&member)? == member,
                 "that's a linked device: private channels and DMs aren't available on linked devices yet"
             );
+            ensure!(current.contains(&member), "{id} isn't a member of this workspace");
             if member != me && !members.contains(&member) {
                 members.push(member);
             }

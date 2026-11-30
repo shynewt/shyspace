@@ -46,7 +46,7 @@ pub(super) fn keep_by_hand(member: &Workspace, channel: &str, op: OpRef, parent:
         .unwrap();
 }
 
-fn op_of(envelope: &Envelope, author: &Workspace) -> OpRef {
+pub(super) fn op_of(envelope: &Envelope, author: &Workspace) -> OpRef {
     OpRef {
         device: author.me(),
         seq: envelope.seq,

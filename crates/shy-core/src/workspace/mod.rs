@@ -542,6 +542,12 @@ impl Workspace {
         state.mls.members()
     }
 
+    /// The people in the workspace now: those with a current device.
+    pub(crate) fn current_people(&self) -> Result<Vec<PublicKey>> {
+        let devices = self.current_members()?;
+        self.state().store.current_people(&devices)
+    }
+
     /// Stops this workspace's background tasks at once, as `shutdown` does,
     /// without waiting for anything: for when shutting down took too long.
     pub fn stop_background(&self) {

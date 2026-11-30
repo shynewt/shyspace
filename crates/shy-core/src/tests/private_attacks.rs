@@ -1309,12 +1309,13 @@ async fn a_linked_devices_private_op_counts_nowhere() {
         .unwrap();
 
     assert!(!texts(&admin, &channel).contains(&"from a linked device".to_string()));
-    // Named before its link, the key is judged as of that epoch: still
-    // listed, whatever the order and after a rebuild.
+    // Named before it belonged to the workspace, the key is judged as of
+    // that epoch: it can't be named, so it's left out, whatever the order
+    // and after a rebuild.
     admin.state().store.rebuild_views(admin.apply_context()).unwrap();
     for member in [&admin, &carol] {
         assert!(
-            members_of(member, &channel).contains(&phone.my_device_id()),
+            !members_of(member, &channel).contains(&phone.my_device_id()),
             "{:?}",
             members_of(member, &channel)
         );
@@ -1451,9 +1452,11 @@ async fn a_channel_naming_a_key_later_linked_still_rotates_without_it() {
     }
     let phone = link_device(&admin, &bob, &phone_dir, &bucket).await;
     sync_all(&[&admin, &bob, &phone]).await;
+    // A key that hadn't belonged to the workspace by the creation's epoch
+    // can't be named as a person: the entry adds nobody.
     assert!(
-        members_of(&bob, &channel).contains(&phone.my_device_id()),
-        "listed before its link"
+        !members_of(&bob, &channel).contains(&phone.my_device_id()),
+        "named before it belonged"
     );
 
     bob.rotate_private_channel_key(&channel).unwrap();
@@ -1683,7 +1686,7 @@ async fn the_owner_log_machine_reaches_the_tables_facts() {
     let state = gus.state();
     let store = &state.store;
     let chosen = store.chosen_owner_ops(&channel, gus.apply_context()).unwrap();
-    let never_linked = |_: &iroh::PublicKey| Ok(false);
+    let always_nameable = |_: &iroh::PublicKey| Ok(true);
 
     let mut log = OwnerLog::default();
     for (verified, body) in &chosen {
@@ -1696,7 +1699,7 @@ async fn the_owner_log_machine_reaches_the_tables_facts() {
                 commitment: announced,
                 ..
             } => judge_creation(&log, &channel, writing, &body.op, announced).unwrap(),
-            _ => judge_owner_change(&log, &channel, writing, &body.op, never_linked).unwrap(),
+            _ => judge_owner_change(&log, &channel, writing, &body.op).unwrap(),
         };
         assert!(
             matches!(verdict, crate::private::owner_log::Verdict::Apply),
@@ -1709,7 +1712,7 @@ async fn the_owner_log_machine_reaches_the_tables_facts() {
             verified.seq,
             &body.op,
             &crate::private::ops::ListedDevices::default(),
-            never_linked,
+            always_nameable,
         )
         .unwrap();
         log.apply(&verified.author, verified.seq, &effects);
@@ -1945,4 +1948,98 @@ async fn a_device_list_past_its_bound_voids_its_op() {
 
     assert!(!members_of(&carol, &channel).contains(&dave.my_id()));
     assert!(members_of(&bob, &channel).contains(&carol.my_id()));
+}
+
+/// Someone named in an owner's add must be a person who has belonged to
+/// the workspace: an add naming a linked device's key, or a key that never
+/// belonged, takes its place on the chain and adds nobody.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_add_naming_a_linked_device_or_a_stranger_adds_nobody() {
+    use crate::private::ops::{OwnerChange, PrivateOp};
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let phone = link_device(&admin, &carol, &root.path().join("carols-phone"), &bucket).await;
+    sync_all(&[&admin, &bob, &carol, &dave, &phone]).await;
+    let channel = bob.create_private_channel("plans", &[dave.my_id()]).unwrap();
+    sync_all(&[&bob, &dave]).await;
+    let key = newest_key(&dave, &channel);
+    let stranger = iroh::SecretKey::generate().public();
+
+    let mut owner = Forger::new(&bob);
+    for (position, named) in [(2, phone.me()), (3, stranger)] {
+        let parent = super::owner_tree::chosen_op(&dave, &channel, position - 1);
+        let add = owner.seal_private(
+            &key,
+            PrivateOp::Owner {
+                after: parent,
+                change: OwnerChange::Add {
+                    invitee: Invitee {
+                        member: named,
+                        after_seq: 0,
+                    },
+                    from_generation: 1,
+                    siblings: Vec::new(),
+                },
+            },
+        );
+        let add_op = super::owner_tree::op_of(&add, &bob);
+        dave.receive(add).unwrap();
+        assert_eq!(
+            super::owner_tree::chosen_op(&dave, &channel, position),
+            add_op,
+            "it takes its place"
+        );
+        assert!(!members_of(&dave, &channel).contains(&crate::views::member_id(&named)));
+    }
+}
+
+/// A DM's grant must name people who belonged to the workspace as of its
+/// epoch: one naming a device's key from before it was linked, or a key
+/// that never belonged, is ignored.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backdated_dm_grant_naming_a_not_yet_linked_device_is_ignored() {
+    let (root, bucket, admin, bob, carol, _dave) = four_members().await;
+    let before_the_link = carol.state().store.newest_epoch().unwrap();
+    let phone = link_device(&admin, &carol, &root.path().join("carols-phone"), &bucket).await;
+    sync_all(&[&admin, &bob, &carol, &phone]).await;
+    let stranger = iroh::SecretKey::generate().public();
+    let dm_grant = |named: iroh::PublicKey| {
+        let mut members = vec![bob.me(), carol.me(), named];
+        members.sort_unstable_by_key(|member| *member.as_bytes());
+        let channel = dm_id(&bob.inner.config.workspace_id, &members);
+        let granting = Granting {
+            workspace_id: &bob.inner.config.workspace_id,
+            granter: &bob.me(),
+        };
+        let public = bob.state().store.sealing_key_of(&carol.me()).unwrap().unwrap();
+        let grant = GrantBody {
+            channel: channel.clone(),
+            generation: 0,
+            key: new_channel_key(),
+            dm_members: members,
+        };
+        let wrap = wrap_key(granting, &public, &postcard::to_stdvec(&grant).unwrap()).unwrap();
+        (channel, Op::KeyGrant { wraps: vec![wrap] })
+    };
+
+    let now = carol.state().store.newest_epoch().unwrap();
+    let mut granter = Forger::new(&bob).in_epoch(before_the_link);
+    let (backdated, grant) = dm_grant(phone.me());
+    carol.receive(granter.seal(grant)).unwrap();
+    let mut granter = granter.in_epoch(now);
+    let (strangers, grant) = dm_grant(stranger);
+    carol.receive(granter.seal(grant)).unwrap();
+    let (honest, grant) = dm_grant(admin.me());
+    carol.receive(granter.seal(grant)).unwrap();
+
+    let holds = |channel: &str| {
+        !carol
+            .state()
+            .store
+            .channel_keys(Some(channel))
+            .unwrap()
+            .is_empty()
+    };
+    assert!(!holds(&backdated), "a device can't be named from before its link");
+    assert!(!holds(&strangers), "a key that never belonged can't be named");
+    assert!(holds(&honest), "people can");
 }

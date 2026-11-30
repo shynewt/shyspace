@@ -369,7 +369,7 @@ impl Store {
                 verified.seq,
                 &numbered,
                 &listed,
-                |member| self.is_linked_device_at(member, verified.epoch),
+                |member| self.is_nameable_at(member, verified.epoch),
             )?;
             log.apply(&verified.author, verified.seq, &effects);
             *self.last_branch.borrow_mut() = Some(LastBranch {
@@ -557,7 +557,7 @@ impl Store {
         for (position, (op, stored)) in (1..).zip(path.into_iter().rev()) {
             let (numbered, listed) = stored.body.op.as_numbered(position);
             let effects = owner_effects(&log, op.device, op.seq, &numbered, &listed, |member| {
-                self.is_linked_device_at(member, stored.epoch)
+                self.is_nameable_at(member, stored.epoch)
             })?;
             log.apply(&op.device, op.seq, &effects);
         }
@@ -586,7 +586,7 @@ impl Store {
         let me = self.person_of(&context.me)?;
         let (op, listed) = body.op.as_numbered(facts.next_position()?);
         let effects = owner_effects(facts, verified.author, verified.seq, &op, &listed, |member| {
-            self.is_linked_device_at(member, verified.epoch)
+            self.is_nameable_at(member, verified.epoch)
         })?;
         let mut is_member = facts.owner_membership(&me)?.is_some();
         for effect in &effects {
@@ -660,9 +660,7 @@ impl Store {
         {
             return Ok(Verdict::Void("a hand-over leaving out a device of the new owner"));
         }
-        judge_owner_change(facts, &body.channel, writing, &op, |member| {
-            self.is_linked_device_at(member, verified.epoch)
-        })
+        judge_owner_change(facts, &body.channel, writing, &op)
     }
 
     /// Whether an op just kept under `parent` is the chosen chain's next op
@@ -964,7 +962,7 @@ impl Store {
             op.seq,
             &numbered,
             &listed,
-            |member| self.is_linked_device_at(member, verified.epoch),
+            |member| self.is_nameable_at(member, verified.epoch),
         )?;
         self.apply_owner_effects(channel, &effects, origin, verified.epoch)?;
         match &numbered {

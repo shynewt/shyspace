@@ -300,3 +300,25 @@ async fn a_claim_starts_the_claiming_devices_ownership_at_the_claim() {
     assert!(!owned(claim - 1));
     assert!(owned(claim));
 }
+
+/// A successor doesn't take over while the owner still has a device: losing
+/// the first one leaves the owner in the workspace as a person.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_successor_cannot_claim_while_the_owner_still_has_a_device() {
+    let (root, bucket, [admin, bob, carol, dave], channel) = bobs_channel().await;
+    let phone = link_device(&admin, &bob, &root.path().join("bobs-phone"), &bucket).await;
+    sync_all(&[&admin, &bob, &carol, &dave, &phone]).await;
+
+    admin.remove_devices(&[bob.my_device_id()]).await.unwrap();
+    for _ in 0..3 {
+        sync_all(&[&admin, &carol, &dave, &phone]).await;
+    }
+
+    for member in [&carol, &dave] {
+        assert_eq!(
+            owner_seen_by(member, &channel),
+            Some(bob.me()),
+            "Bob still owns it"
+        );
+    }
+}

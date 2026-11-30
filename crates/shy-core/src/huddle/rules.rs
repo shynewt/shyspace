@@ -39,10 +39,12 @@ pub fn huddle_members(
     if store.item_kind(channel)? != Some(ItemKind::Channel) || store.is_deleted(channel)? {
         return Ok(None);
     }
+    // Private members are people: one is here while any device of theirs is.
+    let people = store.current_people(workspace_members)?;
     let still_here = |members: Vec<PublicKey>| -> Vec<PublicKey> {
         members
             .into_iter()
-            .filter(|member| workspace_members.contains(member))
+            .filter(|member| people.contains(member))
             .collect()
     };
     Ok(Some(match private_kind(channel) {

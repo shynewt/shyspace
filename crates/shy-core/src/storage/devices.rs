@@ -41,6 +41,19 @@ impl Store {
         person.map_or(Ok(*device), to_public_key)
     }
 
+    /// The people `current_devices` belong to: a person is current while any
+    /// of their devices is.
+    pub fn current_people(&self, current_devices: &[PublicKey]) -> Result<Vec<PublicKey>> {
+        let mut people = Vec::new();
+        for device in current_devices {
+            let person = self.person_of(device)?;
+            if !people.contains(&person) {
+                people.push(person);
+            }
+        }
+        Ok(people)
+    }
+
     /// The person `device` belongs to, as far as this device knows now.
     pub fn person_of(&self, device: &PublicKey) -> Result<PublicKey> {
         let person: Option<Vec<u8>> = self
@@ -162,6 +175,16 @@ impl Store {
     /// Whether `key` was a device linked to someone else as of `epoch`.
     pub fn is_linked_device_at(&self, key: &PublicKey, epoch: u64) -> Result<bool> {
         Ok(self.person_at(key, epoch)? != *key)
+    }
+
+    /// Whether `key` can be named as a person in an op of `epoch` (an add, a
+    /// creation, a DM's members): it belonged to the workspace in some epoch
+    /// up to then, and wasn't a linked device by then.
+    pub fn is_nameable_at(&self, key: &PublicKey, epoch: u64) -> Result<bool> {
+        Ok(self.exists(
+            "SELECT 1 FROM epoch_members WHERE member = ? AND epoch <= ? LIMIT 1",
+            params![key.as_bytes(), epoch],
+        )? && !self.is_linked_device_at(key, epoch)?)
     }
 
     /// Whether `person` had a device linked to them in `epoch`.

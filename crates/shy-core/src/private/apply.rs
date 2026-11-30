@@ -113,7 +113,10 @@ impl Store {
             // older keys before the ops that announced them. Keys are told
             // apart by commitment, and an unannounced one is never trusted.
             Some(PrivateKind::Channel) if grant.dm_members.is_empty() && grant.generation >= 1 => {}
-            Some(PrivateKind::Dm) if is_valid_dm_grant(&grant, verified, context) => {
+            Some(PrivateKind::Dm)
+                if is_valid_dm_grant(&grant, verified, context)
+                    && self.names_only_people(&grant.dm_members, verified.epoch)? =>
+            {
                 self.record_private_channel(&grant.channel, PrivateKind::Dm, origin)?;
                 self.put_dm_members(&grant.channel, &grant.dm_members)?;
                 if self.show_channel(&grant.channel, "", verified)? {
@@ -415,6 +418,18 @@ fn may_settle_now(settling: Settling, op: &PrivateOp) -> bool {
         Settling::OwnerOps => op.is_owner_op(),
         Settling::Leaves => op.is_owner_op() || op.is_leave(),
         Settling::Everything => true,
+    }
+}
+
+impl Store {
+    /// Whether every key in `members` can be named as a person as of `epoch`.
+    fn names_only_people(&self, members: &[iroh::PublicKey], epoch: u64) -> Result<bool> {
+        for member in members {
+            if !self.is_nameable_at(member, epoch)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 
