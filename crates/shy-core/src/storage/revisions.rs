@@ -118,6 +118,8 @@ impl Store {
             | Op::WorkspaceIcon { .. }
             | Op::WorkspaceLook { .. }
             | Op::DeviceChange { .. }
+            | Op::DeviceKey { .. }
+            | Op::PersonSecrets { .. }
             | Op::File { .. } => {
                 return Ok(false);
             }

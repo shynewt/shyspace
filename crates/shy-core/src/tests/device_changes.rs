@@ -680,8 +680,9 @@ async fn too_many_devices_past_the_daily_limit_costs_no_epoch() {
         )
         .await;
     }
-    admin.sync().await;
-    bob.sync().await;
+    // Bob's device hands the new devices his secrets meanwhile: the admin
+    // must hold all of his log before ops are forged after it.
+    sync_all(&[&admin, &bob]).await;
     let mut bobs = Forger::new(&bob);
     let mut epochs = Vec::new();
     for index in 0..2 {

@@ -177,6 +177,17 @@ impl Workspace {
         Ok(!self.live_removals_naming(device)?.is_empty())
     }
 
+    /// Whether the person's removal of `device` is still waiting for the
+    /// admin's app: a live removal written in the current epoch. Once the
+    /// epoch moves and the device is still there, the request was skipped.
+    pub(crate) fn is_being_removed(&self, device: &iroh::PublicKey) -> Result<bool> {
+        let epoch = self.state().mls.epoch()?;
+        Ok(self
+            .live_removals_naming(device)?
+            .iter()
+            .any(|removal| removal.epoch >= epoch))
+    }
+
     /// The removals naming `device` that can still count: written by one of
     /// the person's devices that is a member now and not frozen. Members
     /// can't see which requests the admin's app skipped, so callers that

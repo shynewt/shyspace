@@ -29,6 +29,7 @@ const CONTENT_KEY_CONTEXT: &str = "shyspace private content v1";
 const HINT_KEY_CONTEXT: &str = "shyspace private hint v1";
 const COMMITMENT_CONTEXT: &str = "shyspace channel key commitment v1";
 const GRANT_INFO_DOMAIN: &str = "shyspace key grant v1";
+const PERSON_SECRETS_INFO_DOMAIN: &str = "shyspace person secrets v1";
 pub(crate) const HPKE: HpkeConfig = HpkeConfig(
     HpkeKemType::DhKem25519,
     HpkeKdfType::HkdfSha256,
@@ -181,37 +182,88 @@ impl Granting<'_> {
 }
 
 pub fn wrap_key(granting: Granting<'_>, recipient_public: &[u8], plaintext: &[u8]) -> Result<Wrap> {
+    hpke_seal(&granting.info(recipient_public)?, recipient_public, plaintext)
+        .context("wrapping a channel key")
+}
+
+/// Fails when the wrap is for someone else, or was made by another granter
+/// or in another workspace. Devices try every wrap, so failing is normal.
+pub fn unwrap_key(granting: Granting<'_>, own: &SealingKeyPair, wrap: &Wrap) -> Result<Zeroizing<Vec<u8>>> {
+    hpke_open(&granting.info(&own.public)?, own, wrap).context("unwrapping a channel key")
+}
+
+/// One of a person's devices handing that person's secrets to a sibling,
+/// in one workspace.
+#[derive(Clone, Copy)]
+pub struct Handing<'a> {
+    pub workspace_id: &'a str,
+    pub writer: &'a PublicKey,
+    pub person: &'a PublicKey,
+}
+
+impl Handing<'_> {
+    fn info(&self, receiver_key: &[u8]) -> Result<Vec<u8>> {
+        Ok(postcard::to_stdvec(&(
+            PERSON_SECRETS_INFO_DOMAIN,
+            self.workspace_id,
+            self.writer.as_bytes(),
+            receiver_key,
+            self.person.as_bytes(),
+        ))?)
+    }
+}
+
+/// Seals a person's secrets to a sibling's device-only key. The wrap opens
+/// only for that key, from that writer, for that person, in that workspace.
+pub fn seal_person_secrets(handing: Handing<'_>, receiver_key: &[u8], plaintext: &[u8]) -> Result<Wrap> {
+    hpke_seal(&handing.info(receiver_key)?, receiver_key, plaintext).context("handing a person's secrets")
+}
+
+pub fn open_person_secrets(
+    handing: Handing<'_>,
+    own: &SealingKeyPair,
+    wrap: &Wrap,
+) -> Result<Zeroizing<Vec<u8>>> {
+    hpke_open(&handing.info(&own.public)?, own, wrap).context("opening a person's secrets")
+}
+
+/// Whether `secret` is the secret half of the sealing key `public`: a probe
+/// sealed to `public` opens with it.
+pub fn is_key_pair(public: &[u8], secret: &[u8]) -> bool {
+    const PROBE_INFO: &[u8] = b"shyspace key pair probe v1";
+    let Ok(probe) = hpke_seal(PROBE_INFO, public, b"probe") else {
+        return false;
+    };
+    let pair = SealingKeyPair {
+        secret: Zeroizing::new(secret.to_vec()),
+        public: public.to_vec(),
+    };
+    hpke_open(PROBE_INFO, &pair, &probe).is_ok_and(|opened| opened.as_slice() == b"probe")
+}
+
+fn hpke_seal(info: &[u8], recipient_public: &[u8], plaintext: &[u8]) -> Result<Wrap> {
     ensure!(
         is_valid_sealing_public_key(recipient_public),
         "malformed sealing key"
     );
     let sealed = RustCrypto::default()
-        .hpke_seal(
-            HPKE,
-            recipient_public,
-            &granting.info(recipient_public)?,
-            &[],
-            plaintext,
-        )
-        .map_err(|error| anyhow!("wrapping a channel key: {error:?}"))?;
+        .hpke_seal(HPKE, recipient_public, info, &[], plaintext)
+        .map_err(|error| anyhow!("sealing with HPKE: {error:?}"))?;
     Ok(Wrap {
         kem_output: sealed.kem_output.as_slice().to_vec(),
         ciphertext: sealed.ciphertext.as_slice().to_vec(),
     })
 }
 
-/// Fails when the wrap is for someone else, or was made by another granter
-/// or in another workspace. Devices try every wrap, so failing is normal.
-pub fn unwrap_key(granting: Granting<'_>, own: &SealingKeyPair, wrap: &Wrap) -> Result<Zeroizing<Vec<u8>>> {
+fn hpke_open(info: &[u8], own: &SealingKeyPair, wrap: &Wrap) -> Result<Zeroizing<Vec<u8>>> {
     let ciphertext = HpkeCiphertext {
         kem_output: wrap.kem_output.clone().into(),
         ciphertext: wrap.ciphertext.clone().into(),
     };
     RustCrypto::default()
-        .hpke_open(HPKE, &ciphertext, &own.secret, &granting.info(&own.public)?, &[])
+        .hpke_open(HPKE, &ciphertext, &own.secret, info, &[])
         .map(Zeroizing::new)
         .map_err(|_| anyhow!("wrap isn't for this key"))
-        .context("unwrapping a channel key")
 }
 
 #[cfg(test)]
@@ -219,6 +271,59 @@ mod tests {
     use iroh::SecretKey;
 
     use super::*;
+
+    /// A person's secrets open only for the device-only key, writer, person
+    /// and workspace they were sealed for.
+    #[test]
+    fn person_secrets_open_only_where_they_were_sealed_for() {
+        let [writer, person, other] = [0, 1, 2].map(|_| SecretKey::generate().public());
+        let receiver = new_sealing_key_pair().unwrap();
+        let elsewhere = new_sealing_key_pair().unwrap();
+        let handing = Handing {
+            workspace_id: "w1",
+            writer: &writer,
+            person: &person,
+        };
+        let wrap = seal_person_secrets(handing, &receiver.public, b"secrets").unwrap();
+        assert_eq!(
+            open_person_secrets(handing, &receiver, &wrap).unwrap().as_slice(),
+            b"secrets"
+        );
+        let moved = [
+            Handing {
+                workspace_id: "w2",
+                ..handing
+            },
+            Handing {
+                writer: &other,
+                ..handing
+            },
+            Handing {
+                person: &other,
+                ..handing
+            },
+        ];
+        for handing in moved {
+            assert!(open_person_secrets(handing, &receiver, &wrap).is_err());
+        }
+        assert!(open_person_secrets(handing, &elsewhere, &wrap).is_err());
+        // A channel key grant's label never opens it either.
+        let granting = Granting {
+            workspace_id: "w1",
+            granter: &writer,
+        };
+        assert!(unwrap_key(granting, &receiver, &wrap).is_err());
+    }
+
+    #[test]
+    fn a_key_pair_check_tells_halves_apart() {
+        let pair = new_sealing_key_pair().unwrap();
+        let other = new_sealing_key_pair().unwrap();
+        assert!(is_key_pair(&pair.public, &pair.secret));
+        assert!(!is_key_pair(&pair.public, &other.secret));
+        assert!(!is_key_pair(&pair.public, &[]));
+        assert!(!is_key_pair(&[1; 32], &pair.secret));
+    }
 
     fn labeled(key: &ChannelKey) -> LabeledKey<'_> {
         LabeledKey {

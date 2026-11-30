@@ -2021,7 +2021,7 @@ async fn the_voucher_can_tell_when_the_device_it_linked_is_added() {
 }
 
 /// The app's set of workspaces on the new device, reaching `bucket`.
-fn app_on_new_device(
+pub(super) fn app_on_new_device(
     root: &std::path::Path,
     bucket: &Bucket,
 ) -> std::sync::Arc<crate::workspaces::Workspaces> {
@@ -2037,7 +2037,7 @@ fn app_on_new_device(
 
 /// The new device's app starts the link and waits for the number while the
 /// person's device opens the request.
-async fn begin_in_app(
+pub(super) async fn begin_in_app(
     device: &std::sync::Arc<crate::workspaces::Workspaces>,
     voucher: &Workspace,
     code: &LinkCode,

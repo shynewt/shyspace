@@ -91,13 +91,9 @@ impl Workspace {
                 info.has_no_activity_seen &= heard_ms.is_none();
             }
         }
-        let epoch = self.state().mls.epoch()?;
         let mine = self.my_member_devices()?;
         for (device, info) in &mut devices {
-            info.is_removing = self
-                .live_removals_naming(device)?
-                .iter()
-                .any(|removal| removal.epoch >= epoch);
+            info.is_removing = self.is_being_removed(device)?;
             let why_not = match info.is_removing {
                 true => Some(ALREADY_REMOVING),
                 false => self.why_not_removable(device, &mine),

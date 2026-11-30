@@ -1601,9 +1601,15 @@ async fn a_store_from_before_kept_ops_recorded_their_keys_still_works() {
                 .store
                 .execute_for_test(&format!("ALTER TABLE {table} DROP COLUMN epoch"));
         }
+        state
+            .store
+            .execute_for_test("ALTER TABLE sealing_secrets DROP COLUMN kind");
+        for table in ["device_keys", "person_publics", "secrets_given"] {
+            state.store.execute_for_test(&format!("DROP TABLE {table}"));
+        }
         state.store.execute_for_test(&format!(
             "PRAGMA user_version = {}",
-            crate::storage::migration_count() - 3
+            crate::storage::migration_count() - 4
         ));
         state
             .store

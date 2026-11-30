@@ -841,11 +841,12 @@ async fn a_linked_device_never_rings_for_a_dm_call() {
     sync_all(&[&ada, &bob, &phone]).await;
 
     ada.join_huddle(&dm, false).unwrap();
-    // DMs are a person's first device's until they go by person: the phone
-    // doesn't have this one.
+    // Until huddles go by person, a linked device takes part in no DM's
+    // huddle, though it holds the DM's key through its person.
     for beacon in ada.take_sent_beacons() {
         assert!(phone.receive_beacon(&beacon, Via::Direct(ada.me())).is_err());
     }
+    assert!(phone.join_huddle(&dm, false).is_err());
 
     assert_eq!(phone_media.rings_playing(), 0);
 }

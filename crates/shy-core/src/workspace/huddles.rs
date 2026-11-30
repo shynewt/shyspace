@@ -301,6 +301,10 @@ impl Workspace {
             .huddle_media
             .clone()
             .context("this build of shyspace can't join huddles: it has no audio")?;
+        ensure!(
+            private_kind(channel).is_none() || self.my_person() == self.me(),
+            "huddles in private channels and DMs aren't available on a linked device yet"
+        );
         let _transition = self.transition();
         self.stop_ring();
         if let Some(ended) = self.end_current() {
@@ -619,6 +623,12 @@ impl Workspace {
         if body.member == self.me() {
             return Ok(());
         }
+        // Until huddles go by person, a linked device takes part in no
+        // private channel's or DM's huddle, though it may hold the key.
+        ensure!(
+            private_kind(&body.channel).is_none() || self.my_person() == self.me(),
+            "huddles in private channels and DMs aren't available on a linked device yet"
+        );
         let members = self.current_members()?;
         let (allowed, visibility) = {
             let state = self.state();

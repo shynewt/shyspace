@@ -29,7 +29,21 @@ const MIGRATIONS: &[&str] = &[
     PRIVATE_OWNER_OPS_ANNOUNCING,
     PRIVATE_APPLIED_KEYS,
     PRIVATE_DEVICE_CUTS,
+    PERSON_SECRETS,
 ];
+
+/// Which secrets are a person's and which a device's own; each device's
+/// device-only key; the sealing keys that once counted as each person's; and
+/// which of a person's secrets each sibling was handed, by which op. The
+/// last three are views, refilled by the rebuild the raised view rules bring.
+const PERSON_SECRETS: &str = r#"
+ALTER TABLE sealing_secrets ADD COLUMN kind TEXT NOT NULL DEFAULT 'person';
+CREATE TABLE device_keys (device BLOB PRIMARY KEY, public BLOB NOT NULL, lamport INTEGER NOT NULL);
+CREATE TABLE person_publics (person BLOB NOT NULL, public BLOB NOT NULL, PRIMARY KEY (person, public));
+CREATE TABLE secrets_given (
+    receiver BLOB NOT NULL, public BLOB NOT NULL, origin_author BLOB NOT NULL, origin_seq INTEGER NOT NULL,
+    PRIMARY KEY (receiver, public, origin_author, origin_seq));
+"#;
 
 /// The epoch of the op that made each ownership, add and closure, so
 /// device rules read it from the row, even while that op applies; and where
@@ -294,7 +308,7 @@ INSERT INTO sidebar_sections (id, name, position) VALUES ('channels', 'Channels'
 /// 2 add the workspace icon and look; rules 3 let any device of a person
 /// edit their content, with equal clocks settled by device key; rules 4 add
 /// device changes.
-pub(crate) const VIEW_RULES: u8 = 8;
+pub(crate) const VIEW_RULES: u8 = 9;
 pub(crate) const VIEW_RULES_META: &str = "view_rules";
 /// The newest op format any version that opened the store reads, as a
 /// little-endian `u32`: a store whose log may hold ops in a format we can't

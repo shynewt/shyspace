@@ -59,6 +59,7 @@ pub use revisions::ItemKind;
 pub(crate) use schema::migration_count;
 pub(crate) use schema::{VIEW_RULES, VIEW_RULES_META};
 pub use sealed::WaitingSealed;
+pub use sealing::SecretKind;
 pub use sections::BUILTIN_SECTION;
 pub use snapshot::{snapshot_database, snapshot_store_without_content};
 pub use threads::Reply;

@@ -57,6 +57,12 @@ pub fn snapshot_store_without_content(source: &Path, key: &str, destination: &Pa
     for table in tables_left_out() {
         copy.execute(&format!("DELETE FROM {table}"), [])?;
     }
+    // A device-only secret stays on its device; a device restored from this
+    // makes and announces its own.
+    copy.execute(
+        "DELETE FROM sealing_secrets WHERE kind = ?",
+        [super::sealing::SecretKind::Device.as_str()],
+    )?;
     // Without its op log, a restored store must read its own back first.
     copy.execute(
         "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
@@ -69,7 +75,10 @@ pub fn snapshot_store_without_content(source: &Path, key: &str, destination: &Pa
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::{Store, TEST_DB_KEY};
+    use crate::{
+        private::crypto::new_sealing_key_pair,
+        storage::{SecretKind, Store, TEST_DB_KEY},
+    };
 
     /// What a snapshot keeps: the keys, the membership and its history,
     /// invites and their pending welcomes, what the admin acted on among
@@ -101,6 +110,24 @@ mod tests {
         "search_docsize",
         "search_idx",
     ];
+
+    #[test]
+    fn a_snapshot_keeps_person_secrets_and_leaves_device_only_ones_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("db");
+        let store = Store::open(&source, TEST_DB_KEY).unwrap();
+        let person = new_sealing_key_pair().unwrap();
+        let device = new_sealing_key_pair().unwrap();
+        store.put_sealing_secret(&person, SecretKind::Person).unwrap();
+        store.put_sealing_secret(&device, SecretKind::Device).unwrap();
+
+        let copy = dir.path().join("copy");
+        snapshot_store_without_content(&source, TEST_DB_KEY, &copy).unwrap();
+
+        let restored = Store::open(&copy, TEST_DB_KEY).unwrap();
+        assert!(restored.has_sealing_secret(&person.public).unwrap());
+        assert!(!restored.has_sealing_secret(&device.public).unwrap());
+    }
 
     #[test]
     fn every_table_is_kept_or_left_out_of_snapshots_and_every_listed_one_exists() {

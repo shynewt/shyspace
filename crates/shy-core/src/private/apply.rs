@@ -114,8 +114,12 @@ impl Store {
             // apart by commitment, and an unannounced one is never trusted.
             Some(PrivateKind::Channel) if grant.dm_members.is_empty() && grant.generation >= 1 => {}
             Some(PrivateKind::Dm)
-                if is_valid_dm_grant(&grant, verified, context)
-                    && self.names_only_people(&grant.dm_members, verified.epoch)? =>
+                if is_valid_dm_grant(
+                    &grant,
+                    &self.person_of(&verified.author)?,
+                    &self.person_of(&context.me)?,
+                    context,
+                ) && self.names_only_people(&grant.dm_members, verified.epoch)? =>
             {
                 self.record_private_channel(&grant.channel, PrivateKind::Dm, origin)?;
                 self.put_dm_members(&grant.channel, &grant.dm_members)?;
@@ -435,14 +439,21 @@ impl Store {
 
 /// A DM's key comes from one of its members, for another, and its id is the
 /// hash of exactly that member list.
-fn is_valid_dm_grant(grant: &GrantBody, verified: &VerifiedOp, context: ApplyContext<'_>) -> bool {
+/// Its members are people: the granter's person and this device's must be
+/// among them.
+fn is_valid_dm_grant(
+    grant: &GrantBody,
+    granter: &iroh::PublicKey,
+    me: &iroh::PublicKey,
+    context: ApplyContext<'_>,
+) -> bool {
     let mut unique = grant.dm_members.clone();
     unique.sort_unstable_by_key(|member| *member.as_bytes());
     unique.dedup();
     grant.generation == 0
         && unique.len() == grant.dm_members.len()
         && (1..=MAX_DM_MEMBERS).contains(&unique.len())
-        && unique.contains(&verified.author)
-        && unique.contains(&context.me)
+        && unique.contains(granter)
+        && unique.contains(me)
         && dm_id(context.workspace_id, &unique) == grant.channel
 }

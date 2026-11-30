@@ -34,8 +34,10 @@ fn is_covered(viewer: &Workspace, channel: &str, device: &Workspace, seq: u64, g
 async fn a_siblings_ops_count_only_after_its_cut_in_the_add() {
     let (root, bucket, admin, bob, carol, dave) = four_members().await;
     let phone = link_device(&admin, &carol, &root.path().join("carols-phone"), &bucket).await;
-    let listed = writes(&phone);
+    writes(&phone);
     sync_all(&[&admin, &bob, &carol, &dave, &phone]).await;
+    // What Bob holds of the phone's log is what his creation lists.
+    let listed = bob.state().store.last_seq(&phone.me()).unwrap();
 
     let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
 

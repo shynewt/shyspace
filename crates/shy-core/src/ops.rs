@@ -172,6 +172,15 @@ pub enum Op {
     DeviceChange {
         change: crate::membership::device_change::DeviceChange,
     },
+    /// The author device's own key for receiving its person's secrets from
+    /// its siblings, never used for anything else. The latest one wins.
+    DeviceKey {
+        public: Vec<u8>,
+    },
+    /// The author's person's secrets, each wrap for one sibling device.
+    PersonSecrets {
+        wraps: Vec<crate::private::person_secrets::SecretsWrap>,
+    },
 }
 
 const MAX_LOOK_NAME_CHARS: usize = 24;
@@ -246,7 +255,9 @@ impl Op {
             | Op::ProfilePicture { .. }
             | Op::WorkspaceIcon { .. }
             | Op::WorkspaceLook { .. }
-            | Op::DeviceChange { .. } => Vec::new(),
+            | Op::DeviceChange { .. }
+            | Op::DeviceKey { .. }
+            | Op::PersonSecrets { .. } => Vec::new(),
         }
     }
 }

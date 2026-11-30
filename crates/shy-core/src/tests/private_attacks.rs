@@ -1270,8 +1270,11 @@ async fn channel_naming_a_device_before_its_link(
             members: invitees,
         },
     ));
+    // Bob's own app wrote them: his device holds them too, so what it writes
+    // next comes after them.
     for envelope in &envelopes {
         admin.receive(envelope.clone()).unwrap();
+        bob.receive(envelope.clone()).unwrap();
     }
     let phone = link_device(admin, bob, &phone_dir, bucket).await;
     assert_eq!(phone.me(), phone_key.public());
@@ -1372,29 +1375,38 @@ async fn an_owner_cannot_hand_a_linked_device_a_channel_key() {
         assert!(refused.contains("linked device"), "{refused}");
     }
     sync_all(&[&admin, &bob, &phone]).await;
-    assert!(phone.state().store.channel_keys(None).unwrap().is_empty());
+    phone.finish_view_work().unwrap();
+    // The phone opens what's granted to its person, and nothing more.
+    let held: Vec<String> = phone
+        .state()
+        .store
+        .channel_keys(None)
+        .unwrap()
+        .into_iter()
+        .map(|key| key.channel)
+        .collect();
+    assert!(held.iter().all(|held| *held == channel), "{held:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_linked_device_holding_a_channel_key_still_cannot_write_there() {
     let (root, bucket, admin, bob) = admin_and_bob().await;
-    let NamedBeforeLink {
-        phone,
-        channel,
-        first,
-        envelopes,
-    } = channel_naming_a_device_before_its_link(root.path(), &bucket, &admin, &bob, &[]).await;
-    sync_all(&[&admin, &bob, &phone]).await;
-    // Listed by the creation, and holding the key as if a forged grant
-    // reached it: only the write guard is left to stop it.
-    let origin = crate::storage::Origin {
-        author: &bob.me(),
-        seq: 1,
-    };
-    phone.state().store.put_channel_key(&first, origin).unwrap();
-    for envelope in envelopes {
-        phone.receive(envelope).unwrap();
+    let channel = bob.create_private_channel("plans", &[admin.my_id()]).unwrap();
+    let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
+    for _ in 0..2 {
+        sync_all(&[&admin, &bob, &phone]).await;
     }
+    phone.finish_view_work().unwrap();
+    // The phone holds the channel's key through its person's secrets: only
+    // the write guard is left to stop it.
+    assert!(
+        !phone
+            .state()
+            .store
+            .channel_keys(Some(&channel))
+            .unwrap()
+            .is_empty()
+    );
 
     let refused = format!(
         "{:#}",

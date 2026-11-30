@@ -326,13 +326,36 @@ async fn join_as(
     joining.await.unwrap().unwrap()
 }
 
+/// Syncs everyone until a round writes nothing new: syncing can make a
+/// device write (its key announced, secrets handed to a sibling), which the
+/// others then need. Two rounds at least, as before devices did that.
 pub async fn sync_all(members: &[&Workspace]) {
-    for _ in 0..2 {
+    let heads = || -> Vec<u64> {
+        members
+            .iter()
+            .map(|member| member.state().store.last_seq(&member.me()).unwrap())
+            .collect()
+    };
+    let mut before = heads();
+    let mut still_writing = Vec::new();
+    for round in 0..5 {
         for member in members {
             member.sync().await;
             assert_eq!(member.status().error, None);
         }
+        let after = heads();
+        if round >= 1 && after == before {
+            return;
+        }
+        still_writing = members
+            .iter()
+            .zip(before.iter().zip(&after))
+            .filter(|(_, (was, is))| was != is)
+            .map(|(member, _)| member.my_device_id())
+            .collect();
+        before = after;
     }
+    panic!("devices were still writing after five rounds of syncing: {still_writing:?}");
 }
 
 pub fn channel_id(workspace: &Workspace, name: &str) -> String {

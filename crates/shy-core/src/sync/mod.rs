@@ -474,15 +474,16 @@ impl Workspace {
             // Not while private state may still hold a removed member's late
             // ops or an owner tree's old branch.
             let is_rebuild_pending = self.state().store.has_view_rebuild_pending();
-            let tended = match is_rebuild_pending {
-                Ok(true) => Ok(()),
-                Ok(false) => self.tend_private_channels(),
-                Err(error) => Err(error),
+            let (tended, handed) = match is_rebuild_pending {
+                Ok(true) => (Ok(()), Ok(())),
+                Ok(false) => (self.tend_private_channels(), self.tend_person_secrets()),
+                Err(error) => (Err(error), Ok(())),
             };
             for result in [
                 shared_forks,
                 pulled,
                 tended,
+                handed,
                 self.push().await,
                 self.relay_live_only_ops().await,
                 // After the push, so a delete is out before its file goes.

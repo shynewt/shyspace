@@ -8,6 +8,7 @@ mod key_matching;
 pub mod ops;
 pub(crate) mod owner_log;
 pub(crate) mod owner_tree;
+pub mod person_secrets;
 mod reads;
 mod rules;
 mod sealing;

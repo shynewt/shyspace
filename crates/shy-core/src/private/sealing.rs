@@ -23,7 +23,9 @@ impl Workspace {
                 Some(pair) => pair.public,
                 None => {
                     let pair = new_sealing_key_pair()?;
-                    state.store.put_sealing_secret(&pair)?;
+                    state
+                        .store
+                        .put_sealing_secret(&pair, crate::storage::SecretKind::Person)?;
                     pair.public
                 }
             };

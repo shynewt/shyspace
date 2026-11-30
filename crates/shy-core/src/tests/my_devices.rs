@@ -16,8 +16,15 @@ fn ids(member: &Workspace) -> Vec<String> {
 async fn your_devices_list_this_one_first_and_show_what_is_known_of_the_others() {
     let (root, bucket, admin, bob) = admin_and_bob().await;
     let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
-    sync_all(&[&admin, &bob, &phone]).await;
+    sync_all(&[&admin, &bob]).await;
+    let on_bob = bob.my_devices().unwrap();
+    let linked = &on_bob[1];
+    assert_eq!(linked.id, member_id(&phone.me()));
+    assert!(linked.linked_ms.is_some());
+    assert!(linked.has_no_activity_seen, "it hasn't written anything yet");
+    assert_eq!(linked.last_active_ms, None);
 
+    sync_all(&[&admin, &bob, &phone]).await;
     let on_phone = phone.my_devices().unwrap();
 
     assert_eq!(ids(&phone), [member_id(&phone.me()), member_id(&bob.me())]);
@@ -25,12 +32,9 @@ async fn your_devices_list_this_one_first_and_show_what_is_known_of_the_others()
     let first = &on_phone[1];
     assert!(first.is_first_device && first.linked_ms.is_none());
     assert!(first.linked_devices.is_empty(), "never this device");
-    let on_bob = bob.my_devices().unwrap();
-    let linked = &on_bob[1];
-    assert_eq!(linked.id, member_id(&phone.me()));
-    assert!(linked.linked_ms.is_some());
-    assert!(linked.has_no_activity_seen, "it hasn't written anything yet");
-    assert_eq!(linked.last_active_ms, None);
+    let linked = &bob.my_devices().unwrap()[1];
+    assert!(!linked.has_no_activity_seen, "it announced its device key");
+    assert_eq!(linked.last_active_ms, None, "but sent no message yet");
 
     let general = channel_id(&admin, "general");
     phone

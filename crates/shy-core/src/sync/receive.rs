@@ -8,7 +8,7 @@ use tracing::warn;
 use super::forks::SecondLook;
 use crate::{
     crypto::{self, EpochKey, NewerFormat, Unreadable},
-    ops::{Envelope, MAX_PAGE_UPDATE_BYTES, MAX_STORED_NUMBER, RuleViolation, VerifiedOp},
+    ops::{Envelope, MAX_PAGE_UPDATE_BYTES, MAX_STORED_NUMBER, Op, RuleViolation, VerifiedOp},
     storage::{Applied, ApplyContext},
     transport::bucket::parse_segment_name,
     views::Change,
@@ -249,6 +249,12 @@ impl Workspace {
         park(state, envelope)
     }
 
+    fn is_a_siblings_device_key(&self, state: &State, verified: &VerifiedOp) -> Result<bool> {
+        Ok(matches!(verified.body.op, Op::DeviceKey { .. })
+            && verified.author != self.me()
+            && state.store.person_of(&verified.author)? == self.my_person())
+    }
+
     fn apply_with_alert(
         &self,
         state: &State,
@@ -266,6 +272,13 @@ impl Workspace {
         let applied = apply_and_record(state, envelope, verified, self.apply_context())?;
         // The op is saved now; what's left only tells the app about it, so a
         // failure here must not count as failing to apply.
+        match self.is_a_siblings_device_key(state, verified) {
+            // Hand the new sibling its person's secrets without waiting for
+            // the next pass.
+            Ok(true) => self.inner.wake.notify_one(),
+            Ok(false) => {}
+            Err(error) => warn!("couldn't tell whether a sibling announced its key: {error:#}"),
+        }
         let mut changes = applied.changes;
         for readable in &applied.readable {
             match self.alert_for(state, readable) {

@@ -89,15 +89,25 @@ impl Store {
             Op::KeyGrant { wraps } => self.apply_key_grant(verified, wraps, context),
             Op::Sealed { payload } => self.apply_sealed(verified, payload, context),
             Op::DeviceChange { change } => self.apply_device_change(verified, change, context),
-            _ => Ok(match self.apply(verified)? {
-                Some(change) => Applied {
-                    changes: vec![change],
-                    readable: vec![verified.clone()],
-                    needs_rebuild: false,
-                },
-                None => Applied::default(),
-            }),
+            Op::PersonSecrets { wraps } => self.apply_person_secrets(verified, wraps, context),
+            Op::SealingKey { public } => {
+                let applied = self.apply_plainly(verified)?;
+                self.reopen_secrets_naming(verified, public, context)?;
+                Ok(applied)
+            }
+            _ => self.apply_plainly(verified),
         }
+    }
+
+    fn apply_plainly(&self, verified: &VerifiedOp) -> Result<Applied> {
+        Ok(match self.apply(verified)? {
+            Some(change) => Applied {
+                changes: vec![change],
+                readable: vec![verified.clone()],
+                needs_rebuild: false,
+            },
+            None => Applied::default(),
+        })
     }
 
     /// Applies an ordinary op (or the content inside a sealed one). Returns
@@ -343,7 +353,18 @@ impl Store {
                     return Ok(None);
                 }
                 self.put_sealing_key(&verified.author, public, lamport)?;
+                self.record_person_public(&verified.author, public)?;
                 return Ok(None);
+            }
+            Op::DeviceKey { public } => {
+                if !is_valid_sealing_public_key(public) {
+                    return Err(rule_violation("malformed device key"));
+                }
+                self.put_device_key(&verified.author, public, lamport)?;
+                return Ok(None);
+            }
+            Op::PersonSecrets { .. } => {
+                return Err(rule_violation("a person's secrets inside another op"));
             }
         }))
     }
