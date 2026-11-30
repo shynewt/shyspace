@@ -254,12 +254,15 @@ impl Store {
             .is_some())
     }
 
-    /// Whether ops of `member`'s after `seq` in `channel` were applied here.
+    /// Whether ops of `member`'s after `seq` in `channel` that a removal or
+    /// leave can undo (content and joins; owner ops count by the tree) were
+    /// applied here.
     pub(crate) fn has_applied_after(&self, channel: &str, member: &PublicKey, seq: u64) -> Result<bool> {
         Ok(self
             .db
             .query_row(
-                "SELECT 1 FROM private_applied WHERE channel = ? AND author = ? AND seq > ?",
+                "SELECT 1 FROM private_applied a WHERE a.channel = ? AND a.author = ? AND a.seq > ?
+                     AND NOT EXISTS (SELECT 1 FROM private_owner_ops o WHERE o.author = a.author AND o.seq = a.seq)",
                 params![channel, member.as_bytes(), seq],
                 |_| Ok(()),
             )

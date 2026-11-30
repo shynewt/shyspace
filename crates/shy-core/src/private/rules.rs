@@ -97,7 +97,8 @@ impl Store {
             let is_on_its_own_message = target_key.is_some_and(|(key, _)| key == sealed_with);
             if !is_on_its_own_message {
                 // The limit must see every earlier op of its author: one may
-                // still wait here, or for the key the chain stopped at.
+                // still wait here, or for the key the chain stopped at. Behind
+                // a reaction to a message that never counts, it waits for good.
                 if self.is_chain_stopped(channel)?
                     || self.has_earlier_waiting_in(channel, &verified.author, verified.seq)?
                 {

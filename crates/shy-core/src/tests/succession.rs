@@ -78,6 +78,17 @@ async fn a_successor_who_had_left_passes_the_channel_on() {
         assert_eq!(owner_seen_by(member, &channel), Some(dave.me()));
     }
     assert_eq!(members_seen_by(&dave, &channel), [dave.me()]);
+    // A rebuild replays the owner logs before the leave: the leave mustn't
+    // ask for another rebuild because of the claim and hand-over after it.
+    for member in [&carol, &dave] {
+        member.state().store.owe_view_rebuild().unwrap();
+        member.finish_view_work().unwrap();
+        assert_eq!(
+            owner_seen_by(member, &channel),
+            Some(dave.me()),
+            "and after a rebuild"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
