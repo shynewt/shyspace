@@ -307,7 +307,10 @@ async fn owner_ops_naming_their_parents_end_the_same_in_any_order_and_twice() {
             change: OwnerChange::HandOver {
                 to: carol.me(),
                 old_siblings: Vec::new(),
-                new_devices: Vec::new(),
+                new_devices: vec![crate::private::ops::DeviceCut {
+                    device: carol.me(),
+                    seq: 0,
+                }],
             },
         },
     );
@@ -703,7 +706,10 @@ async fn a_better_branch_owes_a_rebuild_that_ends_the_tables_on_it() {
     let hand_to_carol = || OwnerChange::HandOver {
         to: carol.me(),
         old_siblings: Vec::new(),
-        new_devices: Vec::new(),
+        new_devices: vec![crate::private::ops::DeviceCut {
+            device: carol.me(),
+            seq: 0,
+        }],
     };
     let mut owner = Forger::new(&bob);
     let first_branch = owner.seal_private(
@@ -790,7 +796,10 @@ async fn an_owner_op_sealed_before_its_parents_epoch_doesnt_count() {
             change: OwnerChange::HandOver {
                 to: carol.me(),
                 old_siblings: Vec::new(),
-                new_devices: Vec::new(),
+                new_devices: vec![crate::private::ops::DeviceCut {
+                    device: carol.me(),
+                    seq: 0,
+                }],
             },
         },
     );
@@ -1025,7 +1034,10 @@ async fn a_fork_hiding_a_key_chooses_once_the_key_arrives() {
                 change: OwnerChange::HandOver {
                     to: carol.me(),
                     old_siblings: Vec::new(),
-                    new_devices: Vec::new(),
+                    new_devices: vec![crate::private::ops::DeviceCut {
+                        device: carol.me(),
+                        seq: 0,
+                    }],
                 },
             },
         };
@@ -1101,7 +1113,10 @@ async fn an_op_hiding_a_key_below_a_fork_stops_the_chain_at_the_fork() {
                 change: OwnerChange::HandOver {
                     to: carol.me(),
                     old_siblings: Vec::new(),
-                    new_devices: Vec::new(),
+                    new_devices: vec![crate::private::ops::DeviceCut {
+                        device: carol.me(),
+                        seq: 0,
+                    }],
                 },
             },
         };
@@ -1130,7 +1145,10 @@ async fn an_op_hiding_a_key_below_a_fork_stops_the_chain_at_the_fork() {
             change: OwnerChange::HandOver {
                 to: carol.me(),
                 old_siblings: Vec::new(),
-                new_devices: Vec::new(),
+                new_devices: vec![crate::private::ops::DeviceCut {
+                    device: carol.me(),
+                    seq: 0,
+                }],
             },
         },
     );
@@ -1336,7 +1354,10 @@ async fn an_owner_op_building_on_one_nobody_can_open_doesnt_block_a_take_over() 
             change: OwnerChange::HandOver {
                 to: dave.me(),
                 old_siblings: Vec::new(),
-                new_devices: Vec::new(),
+                new_devices: vec![crate::private::ops::DeviceCut {
+                    device: dave.me(),
+                    seq: 0,
+                }],
             },
         },
     );
@@ -1388,7 +1409,10 @@ async fn a_hand_over_to_someone_no_longer_in_the_workspace_doesnt_count() {
             change: OwnerChange::HandOver {
                 to: carol.me(),
                 old_siblings: Vec::new(),
-                new_devices: Vec::new(),
+                new_devices: vec![crate::private::ops::DeviceCut {
+                    device: carol.me(),
+                    seq: 0,
+                }],
             },
         },
     ))
@@ -1571,6 +1595,11 @@ async fn a_store_from_before_kept_ops_recorded_their_keys_still_works() {
         }
         for table in ["private_add_cuts", "private_closure_cuts", "private_owner_cuts"] {
             state.store.execute_for_test(&format!("DROP TABLE {table}"));
+        }
+        for table in ["private_owners", "private_adds", "private_closures"] {
+            state
+                .store
+                .execute_for_test(&format!("ALTER TABLE {table} DROP COLUMN epoch"));
         }
         state.store.execute_for_test(&format!(
             "PRAGMA user_version = {}",
@@ -1801,7 +1830,10 @@ async fn a_leave_sealed_with_a_key_that_turned_out_lost_is_written_again() {
             change: OwnerChange::HandOver {
                 to: carol.me(),
                 old_siblings: Vec::new(),
-                new_devices: Vec::new(),
+                new_devices: vec![crate::private::ops::DeviceCut {
+                    device: carol.me(),
+                    seq: 0,
+                }],
             },
         },
     ))
@@ -1881,7 +1913,10 @@ async fn someone_a_branch_removed_stops_writing_until_the_chain_is_clearly_longe
         OwnerChange::HandOver {
             to: bob.me(),
             old_siblings: Vec::new(),
-            new_devices: Vec::new(),
+            new_devices: vec![crate::private::ops::DeviceCut {
+                device: bob.me(),
+                seq: 0,
+            }],
         },
     );
 
@@ -1986,7 +2021,10 @@ async fn a_branch_removal_one_can_read_past_doesnt_stop_writing() {
         OwnerChange::HandOver {
             to: bob.me(),
             old_siblings: Vec::new(),
-            new_devices: Vec::new(),
+            new_devices: vec![crate::private::ops::DeviceCut {
+                device: bob.me(),
+                seq: 0,
+            }],
         },
     );
 

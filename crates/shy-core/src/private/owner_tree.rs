@@ -20,7 +20,7 @@ use super::{
     apply::Settled,
     crypto::{Commitment, commitment},
     ids::{PrivateKind, private_kind},
-    ops::{OpRef, PrivateBody, PrivateOp},
+    ops::{OpRef, OwnerChange, PrivateBody, PrivateOp},
     owner_log::{
         OwnerEffect, OwnerFacts, OwnerLog, Verdict, Writing, judge_creation, judge_owner_change,
         owner_effects,
@@ -652,6 +652,14 @@ impl Store {
         {
             return Ok(Verdict::Void("handed over to someone who isn't in the workspace"));
         }
+        if let PrivateOp::Owner {
+            change: OwnerChange::HandOver { to, new_devices, .. },
+            ..
+        } = &body.op
+            && !self.lists_every_device_of(to, new_devices, verified.epoch)?
+        {
+            return Ok(Verdict::Void("a hand-over leaving out a device of the new owner"));
+        }
         judge_owner_change(facts, &body.channel, writing, &op, |member| {
             self.is_linked_device_at(member, verified.epoch)
         })
@@ -958,7 +966,7 @@ impl Store {
             &listed,
             |member| self.is_linked_device_at(member, verified.epoch),
         )?;
-        self.apply_owner_effects(channel, &effects, origin)?;
+        self.apply_owner_effects(channel, &effects, origin, verified.epoch)?;
         match &numbered {
             PrivateOp::Create { name, .. } => {
                 self.show_channel(channel, name, &verified)?;

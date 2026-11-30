@@ -276,3 +276,27 @@ async fn someone_the_owner_removed_from_the_channel_cannot_take_over() {
 
     assert_eq!(owner_seen_by(&dave, &channel), Some(dave.me()));
 }
+
+/// A successor's claim starts the claiming device's ownership just before
+/// the claim.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claim_starts_the_claiming_devices_ownership_at_the_claim() {
+    let (_root, _bucket, [admin, bob, carol, dave], channel) = bobs_channel().await;
+    admin.remove_member(&bob.my_id()).await.unwrap();
+    for _ in 0..3 {
+        sync_all(&[&admin, &carol, &dave]).await;
+    }
+    assert_eq!(owner_seen_by(&dave, &channel), Some(carol.me()));
+    let claim = {
+        let store = &dave.state().store;
+        let last = store.next_position(&channel).unwrap() - 1;
+        (1..=last)
+            .map(|position| store.position_origin(&channel, position).unwrap().unwrap())
+            .find(|(device, _)| *device == carol.me())
+            .unwrap()
+            .1
+    };
+    let owned = |seq| dave.state().store.owned_when(&channel, &carol.me(), seq).unwrap();
+    assert!(!owned(claim - 1));
+    assert!(owned(claim));
+}

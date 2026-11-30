@@ -51,7 +51,7 @@ pub use page_mentions::PageMentionSpot;
 pub use pending_links::PendingLink;
 pub(crate) use private::ChannelFacts;
 pub use private::{Origin, StoredKey};
-pub use private_members::{Ending, Membership};
+pub use private_members::{Closure, Ending, Membership};
 pub use queries::SearchFilters;
 pub use reading::{PersonalReading, UnreadMention};
 pub use revisions::ItemKind;

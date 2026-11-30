@@ -31,11 +31,16 @@ const MIGRATIONS: &[&str] = &[
     PRIVATE_DEVICE_CUTS,
 ];
 
-/// Where each of a person's other devices starts or ends in a membership,
+/// The epoch of the op that made each ownership, add and closure, so
+/// device rules read it from the row, even while that op applies; and where
+/// each of a person's other devices starts or ends in a membership,
 /// and where each of the owner's devices starts or ends its ownership
 /// (`kind` 0 or 1). Private state, refilled by the rebuild the
 /// raised view rules bring.
 const PRIVATE_DEVICE_CUTS: &str = r#"
+ALTER TABLE private_owners ADD COLUMN epoch INTEGER;
+ALTER TABLE private_adds ADD COLUMN epoch INTEGER;
+ALTER TABLE private_closures ADD COLUMN epoch INTEGER;
 CREATE TABLE private_add_cuts (
     channel TEXT NOT NULL, origin_author BLOB NOT NULL, origin_seq INTEGER NOT NULL,
     member BLOB NOT NULL, device BLOB NOT NULL, seq INTEGER NOT NULL,

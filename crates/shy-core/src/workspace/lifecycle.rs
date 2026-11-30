@@ -739,6 +739,8 @@ impl Workspace {
                 refuse_next_sealed_write: Default::default(),
                 #[cfg(test)]
                 stale_owner_op_form_once: Default::default(),
+                #[cfg(test)]
+                stale_present_once: Default::default(),
                 forget_on_close: super::reading::ForgetOnClose::new(tokio::runtime::Handle::current()),
             }),
         };

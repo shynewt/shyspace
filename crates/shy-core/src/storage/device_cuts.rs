@@ -31,6 +31,16 @@ enum Cut {
     Silent,
 }
 
+/// A person's add to a channel: the op that made it, the key generation it
+/// starts from, and that op's epoch.
+struct AddRow {
+    origin: (PublicKey, u64),
+    from_generation: u64,
+    epoch: u64,
+}
+
+const ROW_WITHOUT_EPOCH: &str = "a private channel's row without its op's epoch";
+
 /// Which side of an ownership a cut is on.
 #[derive(Clone, Copy)]
 pub(crate) enum OwnerCut {
@@ -135,37 +145,31 @@ impl Store {
         seq: u64,
         adds: AddsUpTo,
     ) -> Result<bool> {
-        for (origin, from_generation) in self.adds_of(channel, person, adds)? {
-            let start = match self.start_of(channel, person, device, origin)? {
+        for add in self.adds_of(channel, person, adds)? {
+            let start = match self.start_of(channel, person, device, &add)? {
                 Cut::At(start) => start,
                 Cut::Nothing | Cut::Silent => continue,
             };
             if seq <= start {
                 continue;
             }
-            if !self.is_ended_before(channel, person, device, seq, start, from_generation)? {
+            if !self.is_ended_before(channel, person, device, seq, start, &add)? {
                 return Ok(true);
             }
         }
         Ok(false)
     }
 
-    /// `person`'s adds to `channel` within `adds`: each one's op, and the
-    /// generation it starts from.
-    fn adds_of(
-        &self,
-        channel: &str,
-        person: &PublicKey,
-        adds: AddsUpTo,
-    ) -> Result<Vec<((PublicKey, u64), u64)>> {
+    /// `person`'s adds to `channel` within `adds`.
+    fn adds_of(&self, channel: &str, person: &PublicKey, adds: AddsUpTo) -> Result<Vec<AddRow>> {
         let (query, limit) = match adds {
             AddsUpTo::Generation(generation) => (
-                "SELECT a.origin_author, a.origin_seq, a.from_generation FROM private_adds a
+                "SELECT a.origin_author, a.origin_seq, a.from_generation, a.epoch FROM private_adds a
                  WHERE a.channel = ?1 AND a.member = ?2 AND a.from_generation <= ?3",
                 generation,
             ),
             AddsUpTo::Position(position) => (
-                "SELECT a.origin_author, a.origin_seq, a.from_generation FROM private_adds a
+                "SELECT a.origin_author, a.origin_seq, a.from_generation, a.epoch FROM private_adds a
                      JOIN private_positions p
                          ON p.channel = a.channel AND p.origin_author = a.origin_author AND p.origin_seq = a.origin_seq
                  WHERE a.channel = ?1 AND a.member = ?2 AND p.position <= ?3",
@@ -173,24 +177,24 @@ impl Store {
             ),
         };
         let mut statement = self.db.prepare(query)?;
-        let rows: Vec<(Vec<u8>, u64, u64)> = statement
+        let rows: Vec<(Vec<u8>, u64, u64, Option<u64>)> = statement
             .query_map(params![channel, person.as_bytes(), limit], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
             })?
             .collect::<rusqlite::Result<_>>()?;
         rows.into_iter()
-            .map(|(author, seq, from_generation)| Ok(((read_key(author)?, seq), from_generation)))
+            .map(|(author, seq, from_generation, epoch)| {
+                Ok(AddRow {
+                    origin: (read_key(author)?, seq),
+                    from_generation,
+                    epoch: epoch.context(ROW_WITHOUT_EPOCH)?,
+                })
+            })
             .collect()
     }
 
-    /// Where `device`'s time starts in the add `origin` made for `person`.
-    fn start_of(
-        &self,
-        channel: &str,
-        person: &PublicKey,
-        device: &PublicKey,
-        origin: (PublicKey, u64),
-    ) -> Result<Cut> {
+    /// Where `device`'s time starts in `add`, made for `person`.
+    fn start_of(&self, channel: &str, person: &PublicKey, device: &PublicKey, add: &AddRow) -> Result<Cut> {
         let listed: Option<u64> = self
             .db
             .query_row(
@@ -198,26 +202,25 @@ impl Store {
                  WHERE channel = ? AND origin_author = ? AND origin_seq = ? AND member = ? AND device = ?",
                 params![
                     channel,
-                    origin.0.as_bytes(),
-                    origin.1,
+                    add.origin.0.as_bytes(),
+                    add.origin.1,
                     person.as_bytes(),
                     device.as_bytes()
                 ],
                 |row| row.get(0),
             )
             .optional()?;
-        let epoch = self.op_epoch(origin)?;
-        Ok(match (listed, self.was_member_at(epoch, device)?) {
+        Ok(match (listed, self.was_member_at(add.epoch, device)?) {
             (Some(seq), true) => Cut::At(seq),
             (None, true) => Cut::Nothing,
             // Linked after the add: all it writes comes after.
-            (_, false) if self.device_added_epoch(device)? > epoch => Cut::At(0),
+            (_, false) if self.device_added_epoch(device)? > add.epoch => Cut::At(0),
             (_, false) => Cut::Silent,
         })
     }
 
-    /// Whether a removal or leave of the time that started at `start` (from
-    /// `from_generation`) ended it for `device` before its op `seq`.
+    /// Whether a removal or leave of the time `add` started (at `start` for
+    /// `device`) ended it for `device` before its op `seq`.
     fn is_ended_before(
         &self,
         channel: &str,
@@ -225,22 +228,22 @@ impl Store {
         device: &PublicKey,
         seq: u64,
         start: u64,
-        from_generation: u64,
+        add: &AddRow,
     ) -> Result<bool> {
         let mut statement = self.db.prepare(
-            "SELECT c.origin_author, c.origin_seq, c.is_leave, k.seq FROM private_closures c
+            "SELECT c.is_leave, c.epoch, k.seq FROM private_closures c
                  LEFT JOIN private_closure_cuts k
                      ON k.origin_author = c.origin_author AND k.origin_seq = c.origin_seq AND k.device = ?3
              WHERE c.channel = ?1 AND c.member = ?2 AND c.before_generation > ?4",
         )?;
-        let rows: Vec<(Vec<u8>, u64, bool, Option<u64>)> = statement
+        let rows: Vec<(bool, Option<u64>, Option<u64>)> = statement
             .query_map(
-                params![channel, person.as_bytes(), device.as_bytes(), from_generation],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                params![channel, person.as_bytes(), device.as_bytes(), add.from_generation],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )?
             .collect::<rusqlite::Result<_>>()?;
-        for (author, origin_seq, is_leave, listed) in rows {
-            let epoch = self.op_epoch((read_key(author)?, origin_seq))?;
+        for (is_leave, epoch, listed) in rows {
+            let epoch = epoch.context(ROW_WITHOUT_EPOCH)?;
             let end = match (listed, self.was_member_at(epoch, device)?) {
                 // A removal ends the time even past what the owner had seen.
                 (Some(listed), true) if !is_leave => Cut::At(listed.max(start)),
@@ -252,6 +255,8 @@ impl Store {
             };
             let is_ended = match end {
                 Cut::At(end) => end >= start && seq > end,
+                // The generations already tie this end to this time: a
+                // later add starts from the key the removal made.
                 Cut::Nothing => true,
                 Cut::Silent => false,
             };
@@ -260,17 +265,6 @@ impl Store {
             }
         }
         Ok(false)
-    }
-
-    fn op_epoch(&self, (author, seq): (PublicKey, u64)) -> Result<u64> {
-        self.db
-            .query_row(
-                "SELECT epoch FROM ops WHERE author = ? AND seq = ?",
-                params![author.as_bytes(), seq],
-                |row| row.get(0),
-            )
-            .optional()?
-            .context("a private channel's row made by an op not in the log")
     }
 
     /// The epoch linked device `device` was linked in.
@@ -290,18 +284,18 @@ impl Store {
     /// a later owner took over.
     pub(crate) fn owned_when(&self, channel: &str, device: &PublicKey, seq: u64) -> Result<bool> {
         let person = self.person_of(device)?;
-        for (from_position, origin) in self.ownerships_of(channel, &person)? {
-            let start = match self.owner_cut(channel, from_position, device, OwnerCut::Start, origin)? {
+        for (from_position, started) in self.ownerships_of(channel, &person)? {
+            let start = match self.owner_cut(channel, from_position, device, OwnerCut::Start, started)? {
                 Cut::At(start) => start,
                 Cut::Nothing | Cut::Silent => continue,
             };
             if seq <= start {
                 continue;
             }
-            let Some(ending) = self.ownership_after(channel, from_position)? else {
+            let Some(ended) = self.ownership_after(channel, from_position)? else {
                 return Ok(true);
             };
-            let is_ended = match self.owner_cut(channel, from_position, device, OwnerCut::End, ending)? {
+            let is_ended = match self.owner_cut(channel, from_position, device, OwnerCut::End, ended)? {
                 Cut::At(end) => seq > end,
                 Cut::Nothing => true,
                 Cut::Silent => false,
@@ -314,45 +308,46 @@ impl Store {
     }
 
     /// The ownerships `person` held in `channel`: where each started, and
-    /// the op that started it.
-    fn ownerships_of(&self, channel: &str, person: &PublicKey) -> Result<Vec<(u64, (PublicKey, u64))>> {
-        let mut statement = self.db.prepare(
-            "SELECT from_position, origin_author, origin_seq FROM private_owners WHERE channel = ? AND owner = ?",
-        )?;
-        let rows: Vec<(u64, Vec<u8>, u64)> = statement
+    /// the epoch of the op that started it.
+    fn ownerships_of(&self, channel: &str, person: &PublicKey) -> Result<Vec<(u64, u64)>> {
+        let mut statement = self
+            .db
+            .prepare("SELECT from_position, epoch FROM private_owners WHERE channel = ? AND owner = ?")?;
+        let rows: Vec<(u64, Option<u64>)> = statement
             .query_map(params![channel, person.as_bytes()], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                Ok((row.get(0)?, row.get(1)?))
             })?
             .collect::<rusqlite::Result<_>>()?;
         rows.into_iter()
-            .map(|(from_position, author, seq)| Ok((from_position, (read_key(author)?, seq))))
+            .map(|(from_position, epoch)| Ok((from_position, epoch.context(ROW_WITHOUT_EPOCH)?)))
             .collect()
     }
 
-    /// The op that started the ownership after the one at `from_position`.
-    fn ownership_after(&self, channel: &str, from_position: u64) -> Result<Option<(PublicKey, u64)>> {
-        let row: Option<(Vec<u8>, u64)> = self
+    /// The epoch of the op that started the ownership after the one at
+    /// `from_position`, if one did.
+    fn ownership_after(&self, channel: &str, from_position: u64) -> Result<Option<u64>> {
+        let epoch: Option<Option<u64>> = self
             .db
             .query_row(
-                "SELECT origin_author, origin_seq FROM private_owners WHERE channel = ? AND from_position > ?
+                "SELECT epoch FROM private_owners WHERE channel = ? AND from_position > ?
                  ORDER BY from_position LIMIT 1",
                 params![channel, from_position],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| row.get(0),
             )
             .optional()?;
-        row.map(|(author, seq)| Ok((read_key(author)?, seq))).transpose()
+        epoch.map(|epoch| epoch.context(ROW_WITHOUT_EPOCH)).transpose()
     }
 
     /// Where `device`'s ownership starts or ends in the ownership at
-    /// `from_position`, by the cut `origin` listed or, if it listed none, by
-    /// the device's epochs.
+    /// `from_position`, by the cut an op of `epoch` listed or, if it listed
+    /// none, by the device's epochs.
     fn owner_cut(
         &self,
         channel: &str,
         from_position: u64,
         device: &PublicKey,
         kind: OwnerCut,
-        origin: (PublicKey, u64),
+        epoch: u64,
     ) -> Result<Cut> {
         let listed: Option<u64> = self
             .db
@@ -362,7 +357,6 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?;
-        let epoch = self.op_epoch(origin)?;
         Ok(match (listed, self.was_member_at(epoch, device)?) {
             (Some(seq), true) => Cut::At(seq),
             (None, true) => Cut::Nothing,
@@ -378,5 +372,20 @@ impl Store {
     /// Whether `device` is a linked device, linked after `epoch`.
     fn was_linked_after(&self, device: &PublicKey, epoch: u64) -> Result<bool> {
         Ok(self.person_of(device)? != *device && self.device_added_epoch(device)? > epoch)
+    }
+
+    /// Whether `listed` names every device of `person` current in `epoch`.
+    pub(crate) fn lists_every_device_of(
+        &self,
+        person: &PublicKey,
+        listed: &[DeviceCut],
+        epoch: u64,
+    ) -> Result<bool> {
+        for device in self.devices_of(person)? {
+            if self.was_member_at(epoch, &device)? && !listed.iter().any(|cut| cut.device == device) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }

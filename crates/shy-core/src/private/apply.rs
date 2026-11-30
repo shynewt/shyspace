@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     ops::{MAX_STORED_NUMBER, Op, OpBody, RuleViolation, VerifiedOp, rule_violation},
-    storage::{Applied, ApplyContext, Ending, Origin, Settling, Store, StoredKey, WaitingSealed},
+    storage::{Applied, ApplyContext, Closure, Ending, Origin, Settling, Store, StoredKey, WaitingSealed},
     views::Change,
 };
 
@@ -331,14 +331,12 @@ impl Store {
                     author,
                     seq: verified.seq,
                 };
-                self.record_closure(
-                    channel,
-                    author,
-                    verified.seq,
-                    body.generation + 1,
-                    Ending::Left,
-                    origin,
-                )?;
+                let closure = Closure {
+                    at_seq: verified.seq,
+                    before_generation: body.generation + 1,
+                    ending: Ending::Left,
+                };
+                self.record_closure(channel, author, closure, origin, verified.epoch)?;
                 if let PrivateOp::LeaveWithSiblings { siblings } = &body.op {
                     self.record_closure_cuts(channel, siblings, origin)?;
                 }

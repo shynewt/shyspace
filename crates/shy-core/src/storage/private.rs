@@ -12,7 +12,7 @@ use crate::private::{
     ids::PrivateKind,
     owner_log::{OwnerEffect, OwnerFacts},
 };
-use crate::storage::{Ending, Membership, device_cuts::OwnerCut};
+use crate::storage::{Closure, Ending, Membership, device_cuts::OwnerCut};
 
 /// Private channel state, all re-derived from the log by a rebuild.
 pub(super) const PRIVATE_STATE_TABLES: &[&str] = &[
@@ -115,16 +115,18 @@ impl Store {
         from_position: u64,
         owner: &PublicKey,
         origin: Origin<'_>,
+        epoch: u64,
     ) -> Result<()> {
         self.db.execute(
-            "INSERT INTO private_owners (channel, from_position, owner, origin_author, origin_seq)
-             VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO private_owners (channel, from_position, owner, origin_author, origin_seq, epoch)
+             VALUES (?, ?, ?, ?, ?, ?)",
             params![
                 channel,
                 from_position,
                 owner.as_bytes(),
                 origin.author.as_bytes(),
-                origin.seq
+                origin.seq,
+                epoch
             ],
         )?;
         Ok(())
@@ -413,12 +415,13 @@ impl Store {
     }
 
     /// Records what an owner op changed in `channel`'s chosen chain, as rows
-    /// made by `origin`.
+    /// made by `origin`, an op of `epoch`.
     pub(crate) fn apply_owner_effects(
         &self,
         channel: &str,
         effects: &[OwnerEffect],
         origin: Origin<'_>,
+        epoch: u64,
     ) -> Result<()> {
         for effect in effects {
             match effect {
@@ -428,7 +431,7 @@ impl Store {
                     owner,
                     devices,
                 } => {
-                    self.set_owner_from(channel, *from_position, owner, origin)?;
+                    self.set_owner_from(channel, *from_position, owner, origin, epoch)?;
                     self.record_owner_cuts(channel, *from_position, OwnerCut::Start, devices, origin)?;
                 }
                 OwnerEffect::OwnerUntil {
@@ -449,7 +452,7 @@ impl Store {
                     membership,
                     siblings,
                 } => {
-                    self.record_add(channel, member, *membership, origin)?;
+                    self.record_add(channel, member, *membership, origin, epoch)?;
                     self.record_add_cuts(channel, member, siblings, origin)?;
                 }
                 OwnerEffect::Removal {
@@ -458,14 +461,12 @@ impl Store {
                     before_generation,
                     siblings,
                 } => {
-                    self.record_closure(
-                        channel,
-                        member,
-                        *at_seq,
-                        *before_generation,
-                        Ending::RemovedByOwner,
-                        origin,
-                    )?;
+                    let closure = Closure {
+                        at_seq: *at_seq,
+                        before_generation: *before_generation,
+                        ending: Ending::RemovedByOwner,
+                    };
+                    self.record_closure(channel, member, closure, origin, epoch)?;
                     self.record_closure_cuts(channel, siblings, origin)?;
                 }
             }

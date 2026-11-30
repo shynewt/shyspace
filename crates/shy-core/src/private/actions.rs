@@ -23,7 +23,7 @@ use crate::{
     ops::{EntityId, Op, is_owned_by, normalize_channel_name},
     storage::{Ending, Store, StoredKey},
     views::parse_member_id,
-    workspace::{OpMaker, OwnPrivateOpDidntCount, Workspace},
+    workspace::{EpochMoved, OpMaker, OwnPrivateOpDidntCount, Workspace},
 };
 
 impl Workspace {
@@ -42,8 +42,14 @@ impl Workspace {
     pub fn create_private_channel(&self, name: &str, members: &[String]) -> Result<EntityId> {
         self.ensure_may_use_private()?;
         let name = normalize_channel_name(name)?;
-        let me = self.me();
         let others = self.members_to_seal_for(members)?;
+        retrying_when_the_epoch_moves(|| self.write_creation(&name, &others))
+    }
+
+    /// Writes a new channel's first key and its creation together.
+    fn write_creation(&self, name: &str, others: &[PublicKey]) -> Result<EntityId> {
+        let me = self.me();
+        let present = self.present()?;
         let invitees: Vec<Invitee> = {
             let state = self.state();
             others
@@ -56,13 +62,13 @@ impl Workspace {
                 })
                 .collect::<Result<_>>()?
         };
-        let creator_siblings = self.current_devices_of(&me, Some(&me))?;
+        let creator_siblings = self.current_devices_of(&present, &me, Some(&me))?;
         let members: Vec<FirstMember> = invitees
             .iter()
             .map(|invitee| {
                 Ok(FirstMember {
                     invitee: *invitee,
-                    siblings: self.current_devices_of(&invitee.member, Some(&invitee.member))?,
+                    siblings: self.current_devices_of(&present, &invitee.member, Some(&invitee.member))?,
                 })
             })
             .collect::<Result<_>>()?;
@@ -72,32 +78,35 @@ impl Workspace {
             !creator_siblings.is_empty() || members.iter().any(|member| !member.siblings.is_empty());
         let (channel, creation) = match lists_devices {
             true => (
-                private_channel_id_listing_devices(&me, &announced, &name, &creator_siblings, &members)?,
+                private_channel_id_listing_devices(&me, &announced, name, &creator_siblings, &members)?,
                 PrivateOp::CreateWithDevices {
-                    name,
+                    name: name.to_owned(),
                     commitment: announced,
                     creator_siblings,
                     members,
                 },
             ),
             false => (
-                private_channel_id(&me, &announced, &name, &invitees)?,
+                private_channel_id(&me, &announced, name, &invitees)?,
                 PrivateOp::Create {
-                    name,
+                    name: name.to_owned(),
                     commitment: announced,
                     members: invitees,
                 },
             ),
         };
-        let mut recipients = others;
+        let mut recipients = others.to_vec();
         recipients.push(me);
-        self.grant(&channel, &[(1, key)], &recipients, &[])?;
         let first_key = StoredKey {
             channel: channel.clone(),
             generation: 1,
             key,
         };
-        self.write_sealed(first_key, creation)?;
+        // Written together: a creation that can't be written takes its key
+        // back with it.
+        let mut makers = self.grant_makers(&channel, &[(1, key)], &recipients, &[])?;
+        makers.push(self.sealed_maker(first_key, creation));
+        self.write_together_in(makers, Some(present.epoch))?;
         Ok(channel)
     }
 
@@ -135,7 +144,7 @@ impl Workspace {
             let history: Vec<(u64, ChannelKey)> = keys.iter().map(|key| (key.generation, key.key)).collect();
             // Written together: a refused add takes its grant back with it.
             let mut makers = self.grant_makers(channel, &history, &[member], &[])?;
-            let add = self.owner_op_in_form(
+            let (add, epoch) = self.owner_op_in_form(
                 channel,
                 PrivateOp::Add {
                     invitee: Invitee { member, after_seq },
@@ -145,7 +154,7 @@ impl Workspace {
             )?;
             wrote_named.set(matches!(add, PrivateOp::Owner { .. }));
             makers.push(self.sealed_maker(writing_key, add));
-            self.write_together(makers)
+            self.write_together_in(makers, epoch)
         })
     }
 
@@ -218,28 +227,63 @@ impl Workspace {
                 "hand the channel over before leaving it"
             );
         }
-        let leave = self.leave_op()?;
-        self.write_private(channel, leave)
+        retrying_when_the_epoch_moves(|| self.write_leave(channel))
     }
 
-    /// A leave, listing this device's siblings' last ops when it has any.
-    fn leave_op(&self) -> Result<PrivateOp> {
-        let siblings = self.current_devices_of(&self.my_person(), Some(&self.me()))?;
-        Ok(match siblings.is_empty() {
+    /// Writes a leave, listing this device's siblings' last ops when it has
+    /// any.
+    fn write_leave(&self, channel: &str) -> Result<()> {
+        let present = self.present()?;
+        let siblings = self.current_devices_of(&present, &self.my_person(), Some(&self.me()))?;
+        let leave = match siblings.is_empty() {
             true => PrivateOp::Leave,
             false => PrivateOp::LeaveWithSiblings { siblings },
-        })
+        };
+        let key = self.writing_key(channel)?;
+        self.write_together_in(vec![self.sealed_maker(key, leave)], Some(present.epoch))
     }
 
-    /// `person`'s devices that are workspace members now, but `except`, each
-    /// with the last op of theirs this device holds.
-    fn current_devices_of(&self, person: &PublicKey, except: Option<&PublicKey>) -> Result<Vec<DeviceCut>> {
-        let current = self.current_members()?;
+    /// The workspace's current devices and its epoch, read together, so ops
+    /// listing devices are sealed in the epoch the list is true of.
+    fn present(&self) -> Result<Present> {
+        let state = self.state();
+        let present = Present {
+            devices: state.mls.members()?,
+            epoch: state.mls.epoch()?,
+        };
+        #[cfg(test)]
+        if self
+            .inner
+            .stale_present_once
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            let mut people = Vec::new();
+            for device in present.devices {
+                if state.store.person_of(&device)? == device {
+                    people.push(device);
+                }
+            }
+            return Ok(Present {
+                devices: people,
+                epoch: present.epoch - 1,
+            });
+        }
+        Ok(present)
+    }
+
+    /// `person`'s devices among `present`'s, but `except`, each with the last
+    /// op of theirs this device holds.
+    fn current_devices_of(
+        &self,
+        present: &Present,
+        person: &PublicKey,
+        except: Option<&PublicKey>,
+    ) -> Result<Vec<DeviceCut>> {
         let store = &self.state().store;
         store
             .devices_of(person)?
             .into_iter()
-            .filter(|device| current.contains(device) && Some(device) != except)
+            .filter(|device| present.devices.contains(device) && Some(device) != except)
             .map(|device| {
                 Ok(DeviceCut {
                     device,
@@ -249,8 +293,8 @@ impl Workspace {
             .collect()
     }
 
-    /// `change` with the devices it lists filled in.
-    fn listing_devices(&self, change: OwnerChange) -> Result<OwnerChange> {
+    /// `change` with the devices it lists filled in, from `present`.
+    fn listing_devices(&self, present: &Present, change: OwnerChange) -> Result<OwnerChange> {
         let (me, person) = (self.me(), self.my_person());
         Ok(match change {
             OwnerChange::Add {
@@ -258,7 +302,7 @@ impl Workspace {
                 from_generation,
                 ..
             } => OwnerChange::Add {
-                siblings: self.current_devices_of(&invitee.member, Some(&invitee.member))?,
+                siblings: self.current_devices_of(present, &invitee.member, Some(&invitee.member))?,
                 invitee,
                 from_generation,
             },
@@ -269,19 +313,19 @@ impl Workspace {
                 commitment,
                 ..
             } => OwnerChange::Remove {
-                siblings: self.current_devices_of(&member, Some(&member))?,
+                siblings: self.current_devices_of(present, &member, Some(&member))?,
                 member,
                 last_seq,
                 generation,
                 commitment,
             },
             OwnerChange::HandOver { to, .. } => OwnerChange::HandOver {
-                old_siblings: self.current_devices_of(&person, Some(&me))?,
-                new_devices: self.current_devices_of(&to, None)?,
+                old_siblings: self.current_devices_of(present, &person, Some(&me))?,
+                new_devices: self.current_devices_of(present, &to, None)?,
                 to,
             },
             OwnerChange::Claim { .. } => OwnerChange::Claim {
-                siblings: self.current_devices_of(&person, Some(&me))?,
+                siblings: self.current_devices_of(present, &person, Some(&me))?,
             },
             rotate @ OwnerChange::Rotate { .. } => rotate,
         })
@@ -389,8 +433,7 @@ impl Workspace {
             store.private_members(channel, Ending::Left)?.contains(&self.me())
         };
         if still_in {
-            let leave = self.leave_op()?;
-            self.write_private(channel, leave)?;
+            self.write_leave(channel)?;
         }
         self.state().store.forget_owed_leave(channel)
     }
@@ -480,21 +523,24 @@ impl Workspace {
     fn write_owner_op(&self, channel: &str, make_op: impl Fn(u64) -> PrivateOp) -> Result<()> {
         self.retrying_a_stale_form(channel, |wrote_named| {
             let position = self.state().store.next_position(channel)?;
-            let op = self.owner_op_in_form(channel, make_op(position))?;
+            let (op, epoch) = self.owner_op_in_form(channel, make_op(position))?;
             wrote_named.set(matches!(op, PrivateOp::Owner { .. }));
-            self.write_private(channel, op)
+            let key = self.writing_key(channel)?;
+            self.write_together_in(vec![self.sealed_maker(key, op)], epoch)
         })
     }
 
     /// Runs `write`, an owner op's write, again once if our own op didn't
-    /// count and the form to write it in changed meanwhile: a link can land
-    /// between reading the form and sealing. A second miss is told plainly.
+    /// count and the form to write it in changed meanwhile, or if the epoch
+    /// moved between listing devices and sealing: a link can land between
+    /// reading and sealing. A second miss is told plainly.
     fn retrying_a_stale_form(&self, channel: &str, write: impl Fn(&Cell<bool>) -> Result<()>) -> Result<()> {
         let didnt_count = |error: &anyhow::Error| error.downcast_ref::<OwnPrivateOpDidntCount>().is_some();
         let wrote_named = Cell::new(false);
         match write(&wrote_named) {
-            Err(error) if didnt_count(&error) => {
-                if self.owner_op_must_name_parent(channel)? == wrote_named.get() {
+            Err(error) if didnt_count(&error) || error.is::<EpochMoved>() => {
+                if !error.is::<EpochMoved>() && self.owner_op_must_name_parent(channel)? == wrote_named.get()
+                {
                     return Err(error);
                 }
                 write(&wrote_named).map_err(|error| match didnt_count(&error) {
@@ -520,7 +566,8 @@ impl Workspace {
     /// naming the op it builds on once the chain holds one that does, or
     /// once this person has a linked device (numbered ones from them don't
     /// count).
-    fn owner_op_in_form(&self, channel: &str, numbered: PrivateOp) -> Result<PrivateOp> {
+    /// With the epoch the devices it lists were read in, when it lists any.
+    fn owner_op_in_form(&self, channel: &str, numbered: PrivateOp) -> Result<(PrivateOp, Option<u64>)> {
         let must_name_parent = self.owner_op_must_name_parent(channel)?;
         #[cfg(test)]
         let must_name_parent = must_name_parent
@@ -534,18 +581,25 @@ impl Workspace {
             store.position_origin(channel, next - 1)?
         };
         if !must_name_parent {
-            return Ok(numbered);
+            return Ok((numbered, None));
         }
         let (device, seq) = chain_end.context("a private channel without its creation")?;
         match numbered.owner_change() {
-            Some(change) => Ok(PrivateOp::Owner {
-                after: OpRef { device, seq },
-                change: self.listing_devices(change)?,
-            }),
-            None => Ok(match numbered {
-                PrivateOp::OwnerDelete { id, .. } => PrivateOp::OwnerDeleteMessage { id },
-                other => other,
-            }),
+            Some(change) => {
+                let present = self.present()?;
+                let op = PrivateOp::Owner {
+                    after: OpRef { device, seq },
+                    change: self.listing_devices(&present, change)?,
+                };
+                Ok((op, Some(present.epoch)))
+            }
+            None => Ok((
+                match numbered {
+                    PrivateOp::OwnerDelete { id, .. } => PrivateOp::OwnerDeleteMessage { id },
+                    other => other,
+                },
+                None,
+            )),
         }
     }
 
@@ -721,4 +775,19 @@ fn sending_key(store: &Store, channel: &str) -> Result<StoredKey> {
         .vouched_keys(channel)?
         .pop()
         .context("you aren't a member of this channel")
+}
+
+/// The workspace's current devices, and the epoch they're current in.
+struct Present {
+    devices: Vec<PublicKey>,
+    epoch: u64,
+}
+
+/// Runs `write` again once if the epoch moved between reading what it
+/// lists and sealing; a second move is told plainly.
+fn retrying_when_the_epoch_moves<T>(write: impl Fn() -> Result<T>) -> Result<T> {
+    match write() {
+        Err(error) if error.is::<EpochMoved>() => write(),
+        other => other,
+    }
 }

@@ -36,6 +36,19 @@ impl std::fmt::Display for OwnPrivateOpDidntCount {
 
 impl std::error::Error for OwnPrivateOpDidntCount {}
 
+/// The workspace moved to a new epoch between reading who to list in an op
+/// and sealing it, so nothing was written.
+#[derive(Debug)]
+pub(crate) struct EpochMoved;
+
+impl std::fmt::Display for EpochMoved {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the workspace changed while this was being written; try again")
+    }
+}
+
+impl std::error::Error for EpochMoved {}
+
 impl Workspace {
     /// Seals, stores and applies a local change, then sends it live. The
     /// bucket upload happens on the next sync pass.
@@ -78,6 +91,12 @@ impl Workspace {
     /// next sequence number: all of them or none. They go out live only once
     /// they are all stored.
     pub(crate) fn write_together(&self, makers: Vec<OpMaker<'_>>) -> Result<()> {
+        self.write_together_in(makers, None)
+    }
+
+    /// Like [`Self::write_together`], but only if the ops would be sealed in
+    /// `epoch`, the one their contents were read in; otherwise [`EpochMoved`].
+    pub(crate) fn write_together_in(&self, makers: Vec<OpMaker<'_>>, epoch: Option<u64>) -> Result<()> {
         ensure!(!self.is_reading_only(), super::reading::READING_ONLY);
         let (envelopes, changes) = {
             let state = self.state();
@@ -92,7 +111,11 @@ impl Workspace {
                 !state.has_unsettled_epoch()?,
                 "this device is still finishing a membership change; try again in a moment"
             );
-            let epoch = state.mls.epoch()?;
+            let current_epoch = state.mls.epoch()?;
+            if epoch.is_some_and(|read_in| read_in != current_epoch) {
+                return Err(EpochMoved.into());
+            }
+            let epoch = current_epoch;
             let key = state
                 .store
                 .epoch_key(epoch)?

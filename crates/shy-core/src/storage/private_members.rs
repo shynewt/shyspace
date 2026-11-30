@@ -17,6 +17,16 @@ pub struct Membership {
     pub from_generation: u64,
 }
 
+/// Where an owner's removal or a member's leave ends their times: after
+/// their key device's op `at_seq`, for times that started before key
+/// generation `before_generation`.
+#[derive(Clone, Copy)]
+pub struct Closure {
+    pub at_seq: u64,
+    pub before_generation: u64,
+    pub ending: Ending,
+}
+
 /// How a member's time ended.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Ending {
@@ -31,23 +41,26 @@ const OPEN_ADD: &str = "NOT EXISTS (SELECT 1 FROM private_closures c
       AND a.from_generation < c.before_generation AND c.at_seq >= a.after_seq)";
 
 impl Store {
+    /// Records an add made by `origin`, an op of `epoch`.
     pub(crate) fn record_add(
         &self,
         channel: &str,
         member: &PublicKey,
         membership: Membership,
         origin: Origin<'_>,
+        epoch: u64,
     ) -> Result<()> {
         self.db.execute(
-            "INSERT INTO private_adds (channel, member, after_seq, from_generation, origin_author, origin_seq)
-             VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO private_adds (channel, member, after_seq, from_generation, origin_author, origin_seq, epoch)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
             params![
                 channel,
                 member.as_bytes(),
                 membership.after_seq,
                 membership.from_generation,
                 origin.author.as_bytes(),
-                origin.seq
+                origin.seq,
+                epoch
             ],
         )?;
         Ok(())
@@ -60,23 +73,23 @@ impl Store {
         &self,
         channel: &str,
         member: &PublicKey,
-        at_seq: u64,
-        before_generation: u64,
-        ending: Ending,
+        closure: Closure,
         origin: Origin<'_>,
+        epoch: u64,
     ) -> Result<()> {
         self.db.execute(
             "INSERT INTO private_closures
-                 (channel, member, at_seq, before_generation, is_leave, origin_author, origin_seq)
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+                 (channel, member, at_seq, before_generation, is_leave, origin_author, origin_seq, epoch)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 channel,
                 member.as_bytes(),
-                at_seq,
-                before_generation,
-                ending == Ending::Left,
+                closure.at_seq,
+                closure.before_generation,
+                closure.ending == Ending::Left,
                 origin.author.as_bytes(),
-                origin.seq
+                origin.seq,
+                epoch
             ],
         )?;
         Ok(())

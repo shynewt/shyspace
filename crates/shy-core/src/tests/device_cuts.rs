@@ -315,3 +315,273 @@ async fn a_person_who_had_ten_devices_is_listed_by_their_current_ones() {
         "kept after both removals"
     );
 }
+
+#[derive(Clone, Copy)]
+enum Logs {
+    OldOwnerFirst,
+    NewOwnerFirst,
+}
+
+/// What Carol shows after Bob hands the channel to Dave, Dave deletes
+/// Carol's message and hands it back, and Bob deletes Dave's, Carol getting
+/// their logs in `order`; then again after a rebuild.
+async fn deletes_across_hand_overs(order: Logs) -> [(Vec<String>, bool); 2] {
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let _phone = link_device(&admin, &bob, &root.path().join("bobs-phone"), &bucket).await;
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let channel = bob
+        .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
+        .unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    carol.send_message(&channel, "Carol's message", None).unwrap();
+    dave.send_message(&channel, "Dave's message", None).unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let message_id = |member: &Workspace, text: &str| {
+        member
+            .messages(&channel, None, 10)
+            .unwrap()
+            .into_iter()
+            .find(|message| message.text == text)
+            .unwrap()
+            .id
+    };
+    let seen_from = |author: &Workspace| carol.state().store.last_seq(&author.me()).unwrap() + 1;
+    let (bob_from, dave_from) = (seen_from(&bob), seen_from(&dave));
+
+    bob.hand_over_private_channel(&channel, &dave.my_id()).unwrap();
+    sync_all(&[&bob, &dave]).await;
+    dave.delete_message(&message_id(&dave, "Carol's message"))
+        .unwrap();
+    dave.hand_over_private_channel(&channel, &bob.my_id()).unwrap();
+    sync_all(&[&bob, &dave]).await;
+    bob.delete_message(&message_id(&bob, "Dave's message")).unwrap();
+
+    let log_of = |author: &Workspace, from: u64| {
+        let state = author.state();
+        let last = state.store.last_seq(&author.me()).unwrap();
+        state.store.envelopes_between(&author.me(), from, last).unwrap()
+    };
+    let (bobs, daves) = (log_of(&bob, bob_from), log_of(&dave, dave_from));
+    let logs = match order {
+        Logs::OldOwnerFirst => [bobs, daves],
+        Logs::NewOwnerFirst => [daves, bobs],
+    };
+    for envelope in logs.into_iter().flatten() {
+        carol.receive(envelope).unwrap();
+    }
+    carol.finish_view_work().unwrap();
+    let shown = |carol: &Workspace| {
+        let texts = carol
+            .messages(&channel, None, 10)
+            .unwrap()
+            .into_iter()
+            .map(|message| message.text)
+            .collect();
+        let is_bobs = super::private_attacks::owner(carol, &channel) == Some(bob.my_id());
+        (texts, is_bobs)
+    };
+    let before = shown(&carol);
+    carol.state().store.owe_view_rebuild().unwrap();
+    carol.finish_view_work().unwrap();
+    [before, shown(&carol)]
+}
+
+/// Deletes by successive owners count by ownership whichever log arrives
+/// first, and a rebuild agrees.
+#[tokio::test(flavor = "multi_thread")]
+async fn deletes_across_hand_overs_count_in_any_order() {
+    for order in [Logs::OldOwnerFirst, Logs::NewOwnerFirst] {
+        for (texts, is_bobs) in deletes_across_hand_overs(order).await {
+            assert!(texts.is_empty(), "{texts:?}");
+            assert!(is_bobs, "handed back to Bob");
+        }
+    }
+}
+
+fn owned(viewer: &Workspace, channel: &str, device: &Workspace, seq: u64) -> bool {
+    viewer
+        .state()
+        .store
+        .owned_when(channel, &device.me(), seq)
+        .unwrap()
+}
+
+/// Ownership starts just after the creation for its creator, takes in an
+/// owner device linked later from its first op, and a hand-over ends it
+/// for an owner device it left out from that device's start.
+#[tokio::test(flavor = "multi_thread")]
+async fn ownership_cuts_follow_each_owner_device() {
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob
+        .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
+        .unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let created = chosen_op(&carol, &channel, 1).seq;
+    assert!(
+        !owned(&carol, &channel, &bob, created - 1),
+        "not at the start seq itself"
+    );
+    assert!(owned(&carol, &channel, &bob, created));
+
+    let phone = link_device(&admin, &bob, &root.path().join("bobs-phone"), &bucket).await;
+    let phones = writes(&phone);
+    sync_all(&[&admin, &bob, &carol, &dave, &phone]).await;
+    assert!(owned(&carol, &channel, &phone, phones), "linked after the start");
+
+    let key = newest_key(&carol, &channel);
+    let carols_last = carol.state().store.last_seq(&carol.me()).unwrap();
+    carol
+        .receive(Forger::new(&bob).seal_private(
+            &key,
+            PrivateOp::Owner {
+                after: chosen_op(&carol, &channel, 1),
+                change: OwnerChange::HandOver {
+                    to: carol.me(),
+                    old_siblings: Vec::new(),
+                    new_devices: vec![crate::private::ops::DeviceCut {
+                        device: carol.me(),
+                        seq: carols_last,
+                    }],
+                },
+            },
+        ))
+        .unwrap();
+    assert!(
+        !owned(&carol, &channel, &phone, phones),
+        "left out of the hand-over's end list"
+    );
+}
+
+/// A numbered hand-over (written before anyone linked a device) starts the
+/// new owner's device from its first op; a device linked after an
+/// ownership ended holds none of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ended_ownership_holds_no_device_linked_after_it() {
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob
+        .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
+        .unwrap();
+    bob.hand_over_private_channel(&channel, &carol.my_id()).unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let handed = chosen_op(&dave, &channel, 2);
+    let kept = dave.state().store.owner_try(&channel, &handed).unwrap().unwrap();
+    assert!(
+        matches!(kept.body.op, PrivateOp::HandOver { .. }),
+        "a numbered hand-over"
+    );
+    assert!(owned(&dave, &channel, &carol, 1));
+
+    let phone = link_device(&admin, &bob, &root.path().join("bobs-phone"), &bucket).await;
+    sync_all(&[&admin, &bob, &carol, &dave, &phone]).await;
+    assert!(!owned(&dave, &channel, &phone, 1));
+}
+
+/// A removal ends the time of a device it leaves out from that device's
+/// start, and of one it lists below its start at that start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removal_ends_the_time_of_every_current_device() {
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let phone = link_device(&admin, &carol, &root.path().join("carols-phone"), &bucket).await;
+    writes(&phone);
+    sync_all(&[&admin, &bob, &carol, &dave, &phone]).await;
+    let started = bob.state().store.last_seq(&phone.me()).unwrap();
+    let [left_out, listed_low] = ["plans", "trips"].map(|name| {
+        bob.create_private_channel(name, &[carol.my_id(), dave.my_id()])
+            .unwrap()
+    });
+    let inside = writes(&phone);
+    sync_all(&[&admin, &bob, &carol, &dave, &phone]).await;
+    assert!(is_covered(&dave, &left_out, &phone, inside, 1));
+
+    let mut owner = Forger::new(&bob);
+    for (channel, siblings) in [
+        (&left_out, Vec::new()),
+        (
+            &listed_low,
+            vec![crate::private::ops::DeviceCut {
+                device: phone.me(),
+                seq: started - 1,
+            }],
+        ),
+    ] {
+        let key = newest_key(&dave, channel);
+        let next = crate::private::crypto::new_channel_key();
+        let carols_last = dave.state().store.last_seq(&carol.me()).unwrap();
+        dave.receive(owner.seal_private(
+            &key,
+            PrivateOp::Owner {
+                after: chosen_op(&dave, channel, 1),
+                change: OwnerChange::Remove {
+                    member: carol.me(),
+                    last_seq: carols_last,
+                    generation: 2,
+                    commitment: crate::private::crypto::commitment(&next),
+                    siblings,
+                },
+            },
+        ))
+        .unwrap();
+    }
+
+    assert!(
+        !is_covered(&dave, &left_out, &phone, inside, 1),
+        "left out of the removal"
+    );
+    assert!(
+        !is_covered(&dave, &listed_low, &phone, inside, 1),
+        "listed below its start"
+    );
+}
+
+/// Devices listed in an op are those current in the epoch it's sealed in:
+/// one read before a link landed is read again, so the new device isn't
+/// left out.
+#[tokio::test(flavor = "multi_thread")]
+async fn devices_read_before_a_link_are_read_again() {
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let phone = link_device(&admin, &carol, &root.path().join("carols-phone"), &bucket).await;
+    sync_all(&[&admin, &bob, &carol, &dave, &phone]).await;
+
+    bob.inner
+        .stale_present_once
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    let inside = writes(&phone);
+    sync_all(&[&admin, &bob, &carol, &dave, &phone]).await;
+
+    assert!(is_covered(&bob, &channel, &phone, inside, 1));
+}
+
+/// A hand-over must start every device the new owner has: one leaving a
+/// device out counts for nothing, so no owner is left without rights on a
+/// device of theirs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hand_over_leaving_out_a_device_of_the_new_owner_is_void() {
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let _phone = link_device(&admin, &carol, &root.path().join("carols-phone"), &bucket).await;
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let channel = bob
+        .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
+        .unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+
+    let key = newest_key(&dave, &channel);
+    let carols_last = dave.state().store.last_seq(&carol.me()).unwrap();
+    dave.receive(Forger::new(&bob).seal_private(
+        &key,
+        PrivateOp::Owner {
+            after: chosen_op(&dave, &channel, 1),
+            change: OwnerChange::HandOver {
+                to: carol.me(),
+                old_siblings: Vec::new(),
+                new_devices: vec![crate::private::ops::DeviceCut {
+                    device: carol.me(),
+                    seq: carols_last,
+                }],
+            },
+        },
+    ))
+    .unwrap();
+
+    assert_eq!(super::private_attacks::owner(&dave, &channel), Some(bob.my_id()));
+}
