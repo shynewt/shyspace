@@ -2535,7 +2535,7 @@ async fn one_channels_failed_upkeep_doesnt_stop_the_others() {
         .inner
         .refuse_next_sealed_write
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    carol.tend_private_channels().unwrap();
+    assert!(carol.tend_private_channels().is_err(), "the failure is reported");
     assert_eq!(channels.iter().filter(|channel| is_in(channel)).count(), 1);
     assert_eq!(carol.state().store.owed_leaves().unwrap().len(), 1);
 
@@ -3069,4 +3069,45 @@ async fn one_channels_failed_owner_upkeep_doesnt_stop_the_others() {
         !members_of(&bob, &second).contains(&carol.my_id()),
         "the next channel's upkeep still runs"
     );
+    assert!(bob.status().error.is_some(), "the pass reports the failure");
+    // The failing removal leaves nothing behind, pass after pass.
+    let grants = || {
+        let state = bob.state();
+        (1..=state.store.last_seq(&bob.me()).unwrap())
+            .filter(|seq| {
+                matches!(
+                    state.store.stored_op(&bob.me(), *seq).unwrap().body.op,
+                    crate::ops::Op::KeyGrant { .. }
+                )
+            })
+            .count()
+    };
+    let before = grants();
+    bob.sync().await;
+    bob.sync().await;
+    assert_eq!(grants(), before);
+}
+
+/// A removal's new key and the removal go out together: one refused takes
+/// the other back, so no key is left granted to nobody's purpose.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_removal_leaves_no_key_granted() {
+    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob
+        .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
+        .unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let last_seq = bob.state().store.last_seq(&bob.me()).unwrap();
+
+    bob.inner
+        .refuse_next_sealed_write
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(bob.remove_from_private_channel(&channel, &carol.my_id()).is_err());
+
+    assert_eq!(
+        bob.state().store.last_seq(&bob.me()).unwrap(),
+        last_seq,
+        "nothing was written"
+    );
+    assert!(members_of(&bob, &channel).contains(&carol.my_id()));
 }

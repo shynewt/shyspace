@@ -193,9 +193,11 @@ impl Workspace {
             (recipients, store.latest_generation(channel)? + 1, last_seq)
         };
         let key = new_channel_key();
-        self.grant(channel, &[(generation, key)], &recipients, &[])?;
         let commitment = commitment(&key);
-        self.write_owner_op(channel, |position| match (removing, last_seq) {
+        // Written together: a rotation that doesn't go through leaves no key
+        // granted behind.
+        let grant = || self.grant_makers(channel, &[(generation, key)], &recipients, &[]);
+        let rotation = |position| match (removing, last_seq) {
             (Some(member), Some(last_seq)) => PrivateOp::Remove {
                 member,
                 last_seq,
@@ -208,7 +210,8 @@ impl Workspace {
                 commitment,
                 position,
             },
-        })
+        };
+        self.write_owner_op_with(channel, rotation, grant)
     }
 
     /// Leaves a private channel. Its owner hands it over first, unless
@@ -380,23 +383,25 @@ impl Workspace {
     pub(crate) fn tend_private_channels(&self) -> Result<()> {
         let workspace_people = self.current_people()?;
         let channel_ids = self.state().store.private_channel_ids()?;
+        // One channel's upkeep failing mustn't hold up the rest; the first
+        // failure is reported once all are done, and the next pass tries
+        // again.
+        let mut first_failure = None;
         for channel in channel_ids {
             if private_kind(&channel) != Some(PrivateKind::Channel) {
                 continue;
             }
-            // One channel's upkeep failing mustn't hold up the rest; the next
-            // pass tries it again.
             if let Err(error) = self.tend_channel(&channel, &workspace_people) {
                 warn!("a private channel's upkeep failed: {error:#}");
+                first_failure.get_or_insert(error);
             }
         }
-        Ok(())
+        first_failure.map_or(Ok(()), Err)
     }
 
     /// One private channel's upkeep: this member's own duties there, and an
     /// owner's.
     fn tend_channel(&self, channel: &str, workspace_people: &[PublicKey]) -> Result<()> {
-        let me = self.me();
         if self
             .state()
             .store
@@ -404,11 +409,24 @@ impl Workspace {
         {
             return Ok(());
         }
+        let mut first_failure = None;
         for duty in [Self::confirm_joined, Self::leave_again_if_owed] {
             if let Err(error) = duty(self, channel) {
                 warn!("a private channel's upkeep failed: {error:#}");
+                first_failure.get_or_insert(error);
             }
         }
+        let owned = self.tend_ownership(channel, workspace_people);
+        match first_failure {
+            Some(error) => Err(error),
+            None => owned,
+        }
+    }
+
+    /// An owner's upkeep of `channel`: claiming it as a successor, passing it
+    /// on, removing who left, and rotating after a dropped add.
+    fn tend_ownership(&self, channel: &str, workspace_people: &[PublicKey]) -> Result<()> {
+        let me = self.me();
         self.claim_if_successor(channel)?;
         if self.ensure_owner(channel).is_err() || self.pass_on_if_left(channel, workspace_people)? {
             return Ok(());
@@ -533,12 +551,25 @@ impl Workspace {
 
     /// Writes the channel's next owner op.
     fn write_owner_op(&self, channel: &str, make_op: impl Fn(u64) -> PrivateOp) -> Result<()> {
+        self.write_owner_op_with(channel, make_op, || Ok(Vec::new()))
+    }
+
+    /// Writes the channel's next owner op after the ops `together` makes, in
+    /// one batch: all of them or none.
+    fn write_owner_op_with(
+        &self,
+        channel: &str,
+        make_op: impl Fn(u64) -> PrivateOp,
+        together: impl Fn() -> Result<Vec<OpMaker<'static>>>,
+    ) -> Result<()> {
         self.retrying_a_stale_form(channel, |wrote_named| {
             let position = self.state().store.next_position(channel)?;
             let (op, epoch) = self.owner_op_in_form(channel, make_op(position))?;
             wrote_named.set(matches!(op, PrivateOp::Owner { .. }));
             let key = self.writing_key(channel)?;
-            self.write_together_in(vec![self.sealed_maker(key, op)], epoch)
+            let mut makers = together()?;
+            makers.push(self.sealed_maker(key, op));
+            self.write_together_in(makers, epoch)
         })
     }
 
