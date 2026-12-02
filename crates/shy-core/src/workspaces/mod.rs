@@ -674,12 +674,12 @@ impl Workspaces {
         Ok(workspace)
     }
 
-    /// The workspaces here as the rail shows them, in the person's order.
+    /// The workspaces here as the rail shows them, in the person's order,
+    /// then the one a linking device reads, which has no `workspace.json`
+    /// until it joins.
     pub fn rail(&self) -> Result<Vec<WorkspaceItem>> {
         let muted = self.settings()?.muted;
-        let mut items = Vec::new();
-        for entry in self.list()? {
-            let open = self.find(&entry.workspace_id);
+        let item = |workspace_id: String, name: String, open: Option<Workspace>| {
             // One unreadable icon shows a letter, not a broken rail.
             let icon = open.as_ref().and_then(|workspace| {
                 workspace.workspace_icon_id().unwrap_or_else(|error| {
@@ -687,13 +687,30 @@ impl Workspaces {
                     None
                 })
             });
-            items.push(WorkspaceItem {
-                is_live: open.is_some_and(|workspace| workspace.cadence() == Cadence::Live),
-                is_muted: muted.contains(&entry.workspace_id),
+            WorkspaceItem {
+                is_live: open
+                    .as_ref()
+                    .is_some_and(|workspace| workspace.cadence() == Cadence::Live),
+                is_muted: muted.contains(&workspace_id),
+                is_reading: open.is_some_and(|workspace| workspace.is_reading_only()),
                 icon,
-                workspace_id: entry.workspace_id,
-                name: entry.name,
-            });
+                workspace_id,
+                name,
+            }
+        };
+        let mut items: Vec<WorkspaceItem> = self
+            .list()?
+            .into_iter()
+            .map(|entry| {
+                let open = self.find(&entry.workspace_id);
+                item(entry.workspace_id, entry.name, open)
+            })
+            .collect();
+        for reading in self.open_workspaces() {
+            let workspace_id = reading.workspace_id().to_owned();
+            if reading.is_reading_only() && !items.iter().any(|listed| listed.workspace_id == workspace_id) {
+                items.push(item(workspace_id, reading.name().to_owned(), Some(reading)));
+            }
         }
         Ok(items)
     }

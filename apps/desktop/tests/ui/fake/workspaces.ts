@@ -44,9 +44,15 @@ export class FakeWorkspaces {
   /** Another workspace on this device, joined earlier; returns its id. */
   add(name: string): string {
     const id = workspaceIdFor(name);
-    this.items().push({ workspace_id: id, name, icon: null, is_live: true, is_muted: false });
+    this.items().push({ workspace_id: id, name, icon: null, is_live: true, is_muted: false, is_reading: false });
     this.context.emitFrom(null, { kind: "workspaces" });
     return id;
+  }
+
+  /** The admin's app added this linking device: its workspace is a member's from now on. */
+  finishReading(workspaceId: string): void {
+    const found = this.items().find((item) => item.workspace_id === workspaceId);
+    if (found) found.is_reading = false;
   }
 
   /** What `workspaceId`'s rail icon shows, as its own unread messages would make it. */
@@ -161,6 +167,7 @@ export class FakeWorkspaces {
             icon: null,
             is_live: true,
             is_muted: false,
+            is_reading: session.is_reading_only,
           },
         ]
       : [];

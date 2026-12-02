@@ -84,6 +84,8 @@ export type WorkspaceItem = {
   is_live: boolean;
   /** Muted on this device: no notifications from it. */
   is_muted: boolean;
+  /** A linked device's workspace it only reads until the admin's app adds it: it can't be moved or left, only its link stopped. */
+  is_reading: boolean;
 };
 /** The theme and accent an admin chose as the workspace's default; null for none. Names the app doesn't know mean none. */
 export type WorkspaceLook = {

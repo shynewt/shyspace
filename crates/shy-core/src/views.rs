@@ -396,6 +396,9 @@ pub struct WorkspaceItem {
     pub is_live: bool,
     /// Muted on this device: no notifications from it.
     pub is_muted: bool,
+    /// A linked device's workspace it only reads until the admin's app adds
+    /// it: it can't be moved or left, only its link stopped.
+    pub is_reading: bool,
 }
 
 /// The theme and accent the admin chose for everyone; `None` is the app's

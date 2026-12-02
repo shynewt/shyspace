@@ -53,6 +53,27 @@ test("after the hand-over the workspace opens for reading, and Send waits until 
   await expect(page.getByRole("button", { name: "Send" })).toBeEnabled();
 });
 
+test("a reading workspace's rail icon can't be moved or left until the device is added", async ({ page }) => {
+  await chooseLinking(page);
+  await enterCode(page, LINK_CODE);
+  await expect(page.getByText("On your other device, tap this number")).toBeVisible();
+  await page.evaluate(() => window.fake.devices.handOver());
+  await expect(page.getByLabel("Message #general")).toBeVisible();
+  await page.evaluate(() => window.fake.workspaces.add("Acme"));
+  const reading = page.getByRole("navigation", { name: "Workspaces" }).locator('[aria-current="page"]');
+
+  await reading.click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Mute notifications" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Move down" })).toHaveCount(0);
+  await expect(page.getByRole("menuitem", { name: "Leave workspace…" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  await page.evaluate(() => window.fake.finishLinking());
+  await expect(page.getByText(/This device can read now/)).toHaveCount(0);
+  await reading.click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Leave workspace…" })).toBeVisible();
+});
+
 test("cancelling while waiting goes back to the code, with nothing kept", async ({ page }) => {
   await chooseLinking(page);
   await enterCode(page, LINK_CODE);

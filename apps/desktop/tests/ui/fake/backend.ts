@@ -226,6 +226,7 @@ export class FakeBackend {
   finishLinking(): void {
     if (!this.session) return;
     this.session = { ...this.session, is_reading_only: false };
+    this.workspaces.finishReading(this.session.workspace_id);
     this.notify({ kind: "reading_closed" });
     void emit("change", { workspace_id: null, change: { kind: "workspaces" } });
   }

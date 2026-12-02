@@ -133,7 +133,7 @@ A file can also be shared into a page: then its place is the page and it has no 
 | `views.rs` | read models sent to the UI and agents |
 | `keys.rs` | the device key and where it's kept (keychain, file or the app's own store) |
 | `device_settings.rs` | `workspaces.json`, this device's settings that aren't any one workspace's, shared by the manager and the workspaces it opens |
-| `workspaces/` | the workspaces on a device: their folders, order, selection, live pace, mute and pause, leaving, and what acts across them (the call, rings, away, reminders); `linking` runs this device's link to a person, one at a time: the steps the apps call, the reading workspace shown until the device is added, then the real one in its place |
+| `workspaces/` | the workspaces on a device: their folders, order, selection, live pace, mute and pause, leaving, and what acts across them (the call, rings, away, reminders); `linking` runs this device's link to a person, one at a time: the steps the apps call, the reading workspace shown until the device is added (listed last in the rail, marked as reading, as it has no `workspace.json` yet), then the real one in its place |
 | `config.rs`, `identity.rs` | workspace settings (including the current bucket settings) and the identity key |
 | `tests/` | multi-member scenarios (`collaboration`, `private`), attacks (`hardening`, `private_attacks`) and slow capacity probes (`capacity`, see `development.md`) |
 

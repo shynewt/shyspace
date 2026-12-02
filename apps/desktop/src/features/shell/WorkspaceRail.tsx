@@ -81,7 +81,7 @@ function RailItem({
       icon: <CheckCheck size={14} />,
       onSelect: () => api.markWorkspaceRead(id).catch(reportError),
     },
-    ...(position > 0
+    ...(position > 0 && !workspace.is_reading
       ? [
           {
             label: "Move up",
@@ -90,7 +90,7 @@ function RailItem({
           },
         ]
       : []),
-    ...(position < count - 1
+    ...(position < count - 1 && !workspace.is_reading
       ? [
           {
             label: "Move down",
@@ -99,7 +99,9 @@ function RailItem({
           },
         ]
       : []),
-    { label: "Leave workspace…", icon: <LogOut size={14} />, isDestructive: true, onSelect: onLeave },
+    ...(workspace.is_reading
+      ? []
+      : [{ label: "Leave workspace…", icon: <LogOut size={14} />, isDestructive: true, onSelect: onLeave }]),
   ];
   const state = [
     workspace.is_muted && "muted",

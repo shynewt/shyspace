@@ -2132,6 +2132,43 @@ async fn the_app_picks_a_reading_link_up_after_a_restart() {
     .await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rail_lists_a_reading_workspace_as_reading_until_it_joins() {
+    within(async {
+        let (root, bucket, admin, bob) = admin_and_bob().await;
+        let code = bob.create_test_link_code().unwrap();
+        let rail = |device: &crate::workspaces::Workspaces| -> Vec<(String, bool)> {
+            device
+                .rail()
+                .unwrap()
+                .into_iter()
+                .map(|item| (item.workspace_id, item.is_reading))
+                .collect()
+        };
+        let reading_here = vec![(code.workspace_id.clone(), true)];
+        {
+            let device = app_on_new_device(root.path(), &bucket);
+            let CheckOnNewDevice::Code(shown) = begin_in_app(&device, &bob, &code).await else {
+                panic!("the number to show");
+            };
+            bob.confirm_link(&shown).await.unwrap();
+            drop(device.wait_for_link_handover().await.unwrap());
+            assert_eq!(rail(&device), reading_here, "after the hand-over");
+            drop(device.close_all().await);
+        }
+        let device = app_on_new_device(root.path(), &bucket);
+        drop(device.resume_link().await.unwrap());
+        assert_eq!(rail(&device), reading_here, "after a restart");
+
+        bob.sync().await;
+        admin.sync().await;
+        drop(device.wait_until_linked(Networking::Offline).await.unwrap());
+
+        assert_eq!(rail(&device), [(code.workspace_id.clone(), false)]);
+    })
+    .await;
+}
+
 /// Every step says so when there's no link at it, and picking up with
 /// nothing to pick up is harmless.
 #[tokio::test(flavor = "multi_thread")]
