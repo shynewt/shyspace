@@ -384,11 +384,18 @@ impl Workspaces {
                         let workspace_id = workspace_id.clone();
                         move |joined: Workspace| workspaces.swap_in_joined(id, &workspace_id, joined)
                     };
+                    let let_go = {
+                        let workspaces = workspaces.clone();
+                        let workspace_id = workspace_id.clone();
+                        move || workspaces.close_reading_workspace(&workspace_id)
+                    };
                     let joined = linking
-                        .wait_until_added_registering(reading, &cancel, connect, options, register)
+                        .wait_until_added_registering(reading, &cancel, connect, options, register, let_go)
                         .await;
-                    // Ended another way: the reading workspace goes from the
-                    // open ones; its store goes once the last handle closes.
+                    // A link that failed before it could let go (its store
+                    // out of reach) still takes the reading workspace from
+                    // the open ones; its store goes once the last handle
+                    // closes.
                     workspaces.close_reading_workspace(&workspace_id);
                     match joined {
                         Ok(joined) => (LinkSlot::Idle, StepOutcome::Opened(joined)),

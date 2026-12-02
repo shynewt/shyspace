@@ -1930,6 +1930,32 @@ async fn a_code_that_ran_out_before_the_check_wipes_the_new_devices_stores() {
     assert_enrollment_gone(&dir);
 }
 
+/// After a restart, a link whose request was never opened stops once its
+/// code has run out, instead of waiting for a check that can't come.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restarted_link_whose_code_ran_out_before_the_check_is_wiped() {
+    let (root, bucket, _admin, bob) = admin_and_bob().await;
+    let dir = root.path().join("phone");
+    let code = bob.create_test_link_code().unwrap();
+    drop(begin_linking(&code, &dir, &bucket).await);
+    let Some(ResumedLink::Waiting(mut linking)) = resume(&dir, &bucket).await.unwrap() else {
+        panic!("the link waits for its check");
+    };
+    assert_eq!(
+        linking.check_after_restart().await.unwrap(),
+        CheckAfterRestart::NotYet
+    );
+    linking.age_code(crate::membership::link::LINK_CODE_LIFETIME_MS);
+
+    let Err(error) = linking.check_after_restart().await else {
+        panic!("the code ran out");
+    };
+
+    assert!(format!("{error:#}").contains("run out"), "{error:#}");
+    assert!(!linking_store_of(&dir).exists());
+    assert_enrollment_gone(&dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hand_over_that_never_came_in_time_wipes_the_new_devices_stores() {
     let (root, bucket, _admin, bob) = admin_and_bob().await;
@@ -2353,6 +2379,7 @@ async fn the_joined_workspace_is_in_place_before_reading_closed_is_sent() {
                     }
                     Ok(joined)
                 },
+                || {},
             )
             .await
             .unwrap();
@@ -2363,6 +2390,63 @@ async fn the_joined_workspace_is_in_place_before_reading_closed_is_sent() {
             was_told |= change == crate::views::Change::ReadingClosed;
         }
         assert!(was_told, "told once the joined workspace is in place");
+    })
+    .await;
+}
+
+/// A link that ends without the device being added lets go of the reading
+/// workspace before its other handles are told it closed, so a screen told
+/// to let go can't pick it up again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_links_workspace_is_let_go_before_reading_closed_is_sent() {
+    within(async {
+        let (root, bucket, admin, bob) = admin_and_bob().await;
+        let (_code, linking, reading) = reading_device(&bob, &root.path().join("phone"), &bucket).await;
+        let kept_by_the_app = reading.clone();
+        let mut seen_while_letting_go = kept_by_the_app.subscribe();
+        let mut seen_after = kept_by_the_app.subscribe();
+        // The person stops the link from their other device before it is added.
+        bob.write(Op::DeviceChange {
+            change: DeviceChange::Remove {
+                devices: vec![reading.me()],
+            },
+        })
+        .unwrap();
+        bob.sync().await;
+        admin.sync().await;
+        let has_let_go = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let let_go = {
+            let has_let_go = has_let_go.clone();
+            move || {
+                while let Ok(change) = seen_while_letting_go.try_recv() {
+                    assert_ne!(
+                        change,
+                        crate::views::Change::ReadingClosed,
+                        "not told before it's let go"
+                    );
+                }
+                has_let_go.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        };
+
+        let ended = linking
+            .wait_until_added_registering(
+                reading,
+                &JoinCancel::new(),
+                connector(&bucket),
+                Networking::Offline,
+                Ok,
+                let_go,
+            )
+            .await;
+
+        assert!(ended.is_err());
+        assert!(has_let_go.load(std::sync::atomic::Ordering::SeqCst));
+        let mut was_told = false;
+        while let Ok(change) = seen_after.try_recv() {
+            was_told |= change == crate::views::Change::ReadingClosed;
+        }
+        assert!(was_told, "told once it's let go");
     })
     .await;
 }

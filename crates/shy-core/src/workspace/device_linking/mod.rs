@@ -325,13 +325,17 @@ impl<M: JoinMailbox> DeviceLinking<M> {
     }
 
     /// Where the link stands after a restart, before its hand-over.
-    /// Someone else using the code, or a signed stop, wipes as while
-    /// waiting; storage out of reach keeps the link.
+    /// Someone else using the code, a signed stop, or the code running out
+    /// before the request was opened wipes as while waiting; storage out of
+    /// reach keeps the link.
     pub(crate) async fn check_after_restart(&mut self) -> Result<CheckAfterRestart> {
         match self.check_now().await {
             Ok(Some(CheckOnNewDevice::Code(code))) => Ok(CheckAfterRestart::Code { code }),
             Ok(Some(CheckOnNewDevice::SomeoneElse)) => self.wiped_after(anyhow!(SOMEONE_ELSE), None).await,
             Ok(Some(CheckOnNewDevice::Confirmed)) => Ok(CheckAfterRestart::Confirmed),
+            Ok(None) if self.code.is_expired(now_ms()?) => {
+                self.wiped_after(anyhow!(CODE_RAN_OUT), None).await
+            }
             Ok(None) => Ok(CheckAfterRestart::NotYet),
             Err(error) if error.downcast_ref::<LinkRefused>().is_some() => {
                 self.wiped_after(error, None).await
@@ -461,13 +465,14 @@ impl<M: JoinMailbox> DeviceLinking<M> {
         connect: Connector,
         options: impl Into<WorkspaceOptions>,
     ) -> Result<Workspace> {
-        self.wait_until_added_registering(reading, cancel, connect, options, Ok)
+        self.wait_until_added_registering(reading, cancel, connect, options, Ok, || {})
             .await
     }
 
     /// As `wait_until_added_with`, handing the joined workspace to
-    /// `register` before the reading one is let go and its other handles
-    /// are told ([`crate::views::Change::ReadingClosed`]).
+    /// `register`, and calling `let_go` however the link ends, before the
+    /// reading workspace's other handles are told it closed
+    /// ([`crate::views::Change::ReadingClosed`]).
     pub(crate) async fn wait_until_added_registering(
         mut self,
         reading: Workspace,
@@ -475,24 +480,32 @@ impl<M: JoinMailbox> DeviceLinking<M> {
         connect: Connector,
         options: impl Into<WorkspaceOptions>,
         register: impl FnOnce(Workspace) -> Result<Workspace> + Send,
+        let_go: impl FnOnce() + Send,
     ) -> Result<Workspace> {
         let mut cancelled = cancel.subscribe();
         loop {
             reading.sync().await;
             match self.added_now(&reading).await {
-                Ok(Some(welcome)) => return self.finish(reading, welcome, connect, options, register).await,
+                Ok(Some(welcome)) => {
+                    return self
+                        .finish(reading, welcome, connect, options, register, let_go)
+                        .await;
+                }
                 Ok(None) => {}
                 Err(error) if error.downcast_ref::<LinkRefused>().is_some() => {
+                    let_go();
                     return self.wiped_after(error, Some(reading)).await;
                 }
                 Err(error) => warn!("can't tell yet whether this device was added: {error:#}"),
             }
             if now_ms()? >= self.started_ms + super::linking_store::LINKING_LIFETIME_MS {
+                let_go();
                 return self
                     .wiped_after(anyhow::anyhow!(NOT_ADDED_IN_TIME), Some(reading))
                     .await;
             }
             if is_cancelled_while_waiting(&mut cancelled, ADDED_POLL).await {
+                let_go();
                 return self.wiped_after(anyhow!(STOPPED_HERE), Some(reading)).await;
             }
         }

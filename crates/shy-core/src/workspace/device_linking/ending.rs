@@ -34,6 +34,7 @@ impl<M: JoinMailbox> DeviceLinking<M> {
         connect: Connector,
         options: impl Into<WorkspaceOptions>,
         register: impl FnOnce(Workspace) -> Result<Workspace> + Send,
+        let_go: impl FnOnce() + Send,
     ) -> Result<Workspace> {
         let enrollment = self.take_enrollment().context(LINK_IS_OVER)?;
         let kept = {
@@ -54,6 +55,7 @@ impl<M: JoinMailbox> DeviceLinking<M> {
             return joined;
         }
         let registered = joined.and_then(register);
+        let_go();
         self.close_reading(reading).await?;
         registered
     }
