@@ -135,4 +135,25 @@ class LinkKeeperTest {
         assertEquals(PickedUpLink.Waiting, withTimeout(5_000) { keeper.takeInterruptedLink() })
         assertEquals(1, linking.resumes)
     }
+
+    @Test
+    fun aCallerAlreadyCancelledWhenThePickUpIsDoneDoesNotTakeIt() = runBlocking {
+        val linking = ScriptedLinking(resumed = PickedUpLink.Waiting)
+        val held = CompletableDeferred<Unit>()
+        linking.heldResume = held
+        val keeper = LinkKeeper(linking, appScope)
+        val firstScreen = launch(Dispatchers.Default) { keeper.takeInterruptedLink() }
+        withTimeout(5_000) { while (linking.resumes == 0) delay(10) }
+        firstScreen.cancelAndJoin()
+        held.complete(Unit)
+        withTimeout(5_000) { keeper.interruptedLink() }
+
+        // Off the main thread, a screen can be cancelled just as the finished pick-up comes back.
+        launch(Dispatchers.Default) {
+            cancel()
+            keeper.takeInterruptedLink()
+        }.join()
+
+        assertEquals(PickedUpLink.Waiting, withTimeout(5_000) { keeper.takeInterruptedLink() })
+    }
 }

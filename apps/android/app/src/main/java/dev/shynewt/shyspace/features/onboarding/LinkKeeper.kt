@@ -6,6 +6,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.completeWith
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,6 +45,8 @@ class LinkKeeper(private val linking: PhoneLinking, private val scope: Coroutine
     suspend fun takeInterruptedLink(): PickedUpLink? {
         startPickUp()
         val picked = pickedUp.await()
+        // A finished Deferred returns without checking that the caller is still wanted.
+        currentCoroutineContext().ensureActive()
         return if (hasHandedOutPickUp.compareAndSet(false, true)) picked else null
     }
 
