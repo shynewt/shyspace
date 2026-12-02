@@ -230,7 +230,7 @@ pub(crate) fn judge_owner_change(
             }
         }
         PrivateOp::HandOver { to, .. } => {
-            if to == writing.author || facts.owner_membership(to)?.is_none() {
+            if to == writing.person || facts.owner_membership(to)?.is_none() {
                 Verdict::Void("handed over to someone who isn't in the channel")
             } else {
                 Verdict::Apply
@@ -918,6 +918,31 @@ mod tests {
             chain.judge(ada, &to_self),
             Verdict::Void("handed over to someone who isn't in the channel")
         ));
+    }
+
+    #[test]
+    fn an_owners_other_device_can_t_hand_over_to_their_own_person() {
+        let [ada, adas_phone, bob] = keys();
+        let chain = Chain::created(ada, &[bob]);
+        let from_the_phone = Writing {
+            author: &adas_phone,
+            person: &ada,
+            generation: chain.log.latest_generation().unwrap(),
+        };
+        let hand_over = |to| PrivateOp::HandOver {
+            to,
+            position: chain.next(),
+        };
+
+        let to_self =
+            judge_owner_change(&chain.log, &chain.channel, from_the_phone, &hand_over(ada)).unwrap();
+        let to_bob = judge_owner_change(&chain.log, &chain.channel, from_the_phone, &hand_over(bob)).unwrap();
+
+        assert!(matches!(
+            to_self,
+            Verdict::Void("handed over to someone who isn't in the channel")
+        ));
+        assert!(matches!(to_bob, Verdict::Apply));
     }
 
     #[test]

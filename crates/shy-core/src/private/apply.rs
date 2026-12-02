@@ -4,13 +4,13 @@
 
 use std::collections::BTreeSet;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use tracing::warn;
 
 use super::{
     crypto::{Granting, SealedPayload, Slot, Wrap, commitment, key_hint, open, unwrap_key},
     ids::{MAX_DM_MEMBERS, PrivateKind, dm_id, private_kind},
-    ops::{GrantBody, MAX_WRAPS_PER_GRANT, PrivateBody, PrivateOp},
+    ops::{DeviceCut, GrantBody, MAX_WRAPS_PER_GRANT, PrivateBody, PrivateOp},
     owner_log::Verdict,
     owner_tree::Counted,
     rules::LOST_KEY_MEMBERSHIP,
@@ -338,16 +338,34 @@ impl Store {
                     author,
                     seq: verified.seq,
                 };
+                let siblings: &[DeviceCut] = match &body.op {
+                    PrivateOp::LeaveWithSiblings { siblings } => siblings,
+                    _ => &[],
+                };
+                let person = self.person_at(author, verified.epoch)?;
+                let mut device_ends = siblings.to_vec();
+                let at_seq = match person == *author {
+                    true => verified.seq,
+                    false => {
+                        device_ends.push(DeviceCut {
+                            device: *author,
+                            seq: verified.seq,
+                        });
+                        self.first_devices_end(&person, siblings)?
+                    }
+                };
                 let closure = Closure {
-                    at_seq: verified.seq,
+                    at_seq,
                     before_generation: body.generation + 1,
                     ending: Ending::Left,
                 };
-                self.record_closure(channel, author, closure, origin, verified.epoch)?;
-                if let PrivateOp::LeaveWithSiblings { siblings } = &body.op {
-                    self.record_closure_cuts(channel, siblings, origin)?;
+                self.record_closure(channel, &person, closure, origin, verified.epoch)?;
+                self.record_closure_cuts(channel, &device_ends, origin)?;
+                let mut needs_rebuild = self.has_applied_after(channel, &person, at_seq)?;
+                for end in &device_ends {
+                    needs_rebuild |= self.has_applied_after(channel, &end.device, end.seq)?;
                 }
-                applied.needs_rebuild = self.has_applied_after(channel, author, verified.seq)?;
+                applied.needs_rebuild = needs_rebuild;
                 applied.changes.push(Change::Channels);
             }
             PrivateOp::Content(op) => applied.extend(self.apply_content(verified, op.clone())?),
@@ -427,6 +445,16 @@ fn may_settle_now(settling: Settling, op: &PrivateOp) -> bool {
 
 impl Store {
     /// Whether every key in `members` can be named as a person as of `epoch`.
+    /// Where a leave written by a linked device ends its person's first
+    /// device: its listed cut, or, once removed, the end of its frozen log.
+    fn first_devices_end(&self, person: &iroh::PublicKey, siblings: &[DeviceCut]) -> Result<u64> {
+        if let Some(cut) = siblings.iter().find(|cut| cut.device == *person) {
+            return Ok(cut.seq);
+        }
+        self.frozen_last_seq(person)?
+            .context("a leave left out its person's first device while it was current")
+    }
+
     fn names_only_people(&self, members: &[iroh::PublicKey], epoch: u64) -> Result<bool> {
         for member in members {
             if !self.is_nameable_at(member, epoch)? {

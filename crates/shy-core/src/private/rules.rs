@@ -126,6 +126,11 @@ impl Store {
             PrivateOp::LeaveWithSiblings { siblings } if !is_bounded_list(siblings) => {
                 Ok(Verdict::Void("a device list too long, or naming a device twice"))
             }
+            PrivateOp::Leave | PrivateOp::LeaveWithSiblings { .. }
+                if self.leaves_out_first_device(verified, &body.op)? =>
+            {
+                Ok(Verdict::Void("a leave leaving out its person's first device"))
+            }
             PrivateOp::Leave | PrivateOp::LeaveWithSiblings { .. } | PrivateOp::Joined => Ok(membership),
             PrivateOp::OwnerDeleteMessage { id } => Ok(match membership {
                 Verdict::Apply if id != channel && !is_message_in(id, channel) => {
@@ -201,6 +206,21 @@ impl Store {
     /// An op counts only while its author belongs. One sealed with a key
     /// older than the newest can never come to count: any later add starts at
     /// the newest key.
+    /// Whether a leave from a linked device fails to list its person's first
+    /// device while that device is current: the person's own time ends at
+    /// that device's cut.
+    fn leaves_out_first_device(&self, verified: &VerifiedOp, leave: &PrivateOp) -> Result<bool> {
+        let person = self.person_at(&verified.author, verified.epoch)?;
+        if person == verified.author {
+            return Ok(false);
+        }
+        let is_listed = matches!(
+            leave,
+            PrivateOp::LeaveWithSiblings { siblings } if siblings.iter().any(|cut| cut.device == person)
+        );
+        Ok(!is_listed && self.was_member_at(verified.epoch, &person)?)
+    }
+
     fn judge_membership(&self, verified: &VerifiedOp, channel: &str, generation: u64) -> Result<Verdict> {
         Ok(
             if self.is_covered(channel, &verified.author, verified.seq, generation)? {

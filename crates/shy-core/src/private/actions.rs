@@ -740,7 +740,9 @@ impl Workspace {
     }
 
     /// The key we write a DM with: the newest one this device made, else one
-    /// another device of our person made; made the first time, and again
+    /// a sibling we'd hand secrets to made (never one being removed, which
+    /// may be stolen and have granted it to our person alone); made the
+    /// first time, and again
     /// once someone in the DM has a new person key, as the keys so far were
     /// granted to one a removed device holds. A key someone else made may
     /// have reached only some members. Safe only while every DM grant our
@@ -749,6 +751,7 @@ impl Workspace {
     fn own_dm_key(&self, channel: &str) -> Result<StoredKey> {
         let (me, person) = (self.me(), self.my_person());
         let workspace_people = self.current_people()?;
+        let siblings = self.siblings_to_hand_to()?;
         let members = {
             let store = &self.state().store;
             let members = store.dm_members(channel)?;
@@ -760,7 +763,7 @@ impl Workspace {
                 }
             }
             if !has_new_person_key {
-                for device in std::iter::once(me).chain(store.devices_of(&person)?) {
+                for device in std::iter::once(me).chain(siblings) {
                     if let Some(key) = store.dm_key_granted_by(channel, &device)? {
                         return Ok(key);
                     }

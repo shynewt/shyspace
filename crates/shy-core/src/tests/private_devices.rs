@@ -215,3 +215,51 @@ async fn a_successors_linked_device_claims_for_its_person() {
     settle(&[&admin, &carol, &dave, &phone]).await;
     assert!(members_of(&dave, &channel).contains(&admin.my_id()));
 }
+
+/// A person who leaves from their phone leaves on every device: what their
+/// devices wrote before stays, and what the laptop writes after the phone's
+/// cut of it doesn't count, whichever arrives first, and after a rebuild.
+#[tokio::test(flavor = "multi_thread")]
+async fn leaving_from_a_phone_ends_the_persons_time() {
+    for is_leave_first in [true, false] {
+        let (root, bucket, admin, bob) = admin_and_bob().await;
+        let channel = admin.create_private_channel("plans", &[bob.my_id()]).unwrap();
+        let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
+        let everyone = [&admin, &bob, &phone];
+        settle(&everyone).await;
+        phone
+            .send_message(&channel, "before, from the phone", None)
+            .unwrap();
+        bob.send_message(&channel, "before, from the laptop", None)
+            .unwrap();
+        settle(&everyone).await;
+
+        phone.leave_private_channel(&channel).unwrap();
+        bob.send_message(&channel, "after the phone's cut", None).unwrap();
+        let (first, second) = match is_leave_first {
+            true => (&phone, &bob),
+            false => (&bob, &phone),
+        };
+        first.sync().await;
+        admin.sync().await;
+        second.sync().await;
+        admin.sync().await;
+        admin.finish_view_work().unwrap();
+
+        let expected = ["before, from the laptop", "before, from the phone"];
+        let shown = |member: &Workspace| {
+            let mut shown = texts(member, &channel);
+            shown.sort();
+            shown
+        };
+        assert_eq!(shown(&admin), expected, "leave first: {is_leave_first}");
+        assert!(!members_of(&admin, &channel).contains(&bob.my_id()));
+        rebuild(&admin);
+        assert_eq!(shown(&admin), expected, "after a rebuild");
+        assert!(!members_of(&admin, &channel).contains(&bob.my_id()));
+        settle(&everyone).await;
+        for device in [&bob, &phone] {
+            assert!(!members_of(device, &channel).contains(&bob.my_id()));
+        }
+    }
+}

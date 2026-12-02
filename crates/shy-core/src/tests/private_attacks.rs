@@ -2186,3 +2186,49 @@ async fn another_member_cannot_edit_or_delete_a_persons_message() {
         assert_eq!(texts(member, &channel), ["from the phone"]);
     }
 }
+
+/// A leave from a linked device must list its person's first device while
+/// that device is current; one that leaves it out ends nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_leave_from_a_linked_device_leaving_out_its_first_device_counts_for_nothing() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let channel = admin.create_private_channel("plans", &[bob.my_id()]).unwrap();
+    let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
+    for _ in 0..2 {
+        sync_all(&[&admin, &bob, &phone]).await;
+    }
+    phone.finish_view_work().unwrap();
+
+    let key = newest_key(&phone, &channel);
+    admin
+        .receive(Forger::new(&phone).seal_private(&key, PrivateOp::Leave))
+        .unwrap();
+    admin.finish_view_work().unwrap();
+    assert!(members_of(&admin, &channel).contains(&bob.my_id()));
+}
+
+/// A device its person asked to remove (lost, perhaps stolen) can grant a
+/// DM key to its own person only; the person's other devices don't write
+/// with it, so the DM's other members can read what they write.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dm_key_from_a_device_asked_to_remove_is_not_reused_by_its_siblings() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
+    for _ in 0..2 {
+        sync_all(&[&admin, &bob, &phone]).await;
+    }
+    phone.finish_view_work().unwrap();
+    bob.remove_my_device(&phone.my_device_id()).await.unwrap();
+    let for_bob_only = forged_dm_grant(&phone, &bob, &[&admin, &bob], new_channel_key());
+    let envelope = Forger::new(&phone).seal(for_bob_only);
+    bob.receive(envelope.clone()).unwrap();
+    phone.receive(envelope).unwrap();
+
+    let dm = bob.open_dm(&[admin.my_id()]).unwrap();
+    bob.send_message(&dm, "from the laptop", None).unwrap();
+    for _ in 0..2 {
+        sync_all(&[&admin, &bob]).await;
+    }
+    admin.finish_view_work().unwrap();
+    assert_eq!(texts(&admin, &dm), ["from the laptop"]);
+}
