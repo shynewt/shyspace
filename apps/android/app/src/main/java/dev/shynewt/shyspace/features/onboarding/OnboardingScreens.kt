@@ -13,11 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.foundation.text.input.TextFieldLineLimits
-import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -25,8 +20,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -36,18 +29,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
@@ -59,7 +47,13 @@ import androidx.compose.ui.unit.dp
 import dev.shynewt.shyspace.R
 import dev.shynewt.shyspace.ui.Logo
 import dev.shynewt.shyspace.ui.theme.LocalShyColors
-import kotlinx.coroutines.launch
+import dev.shynewt.shyspace.ui.theme.ShyMotion
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.Animatable
 
 /** Readable line length for a phone held sideways or a tablet. */
 private val CONTENT_WIDTH = 480.dp
@@ -131,9 +125,9 @@ fun WelcomeScreen(onLinkThisPhone: (() -> Unit)?, developerTools: (@Composable (
 }
 
 /**
- * Linking this phone to an account: paste or scan the code, then the other device confirms.
- * [onCodeChange] gets every change to the code field; [onCodeSubmitted] a code handed in at
- * once (pasted, scanned, or typed and Done).
+ * Linking this phone to an account: scan or paste the code, then the other device confirms.
+ * [onCodeChange] gets every change to a typed code; [onCodeSubmitted] a code handed in at once
+ * (scanned, pasted, or typed and Done). [scanner] is the camera.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -144,6 +138,7 @@ fun LinkScreen(
     onCodeSubmitted: (String) -> Unit,
     onStartAgain: () -> Unit,
     onBack: () -> Unit,
+    scanner: Scanner = cameraScanner,
 ) {
     val colors = LocalShyColors.current.palette
     Scaffold(
@@ -151,14 +146,7 @@ fun LinkScreen(
         contentColor = colors.text,
         topBar = {
             TopAppBar(
-                title = {
-                    Text(
-                        stringResource(R.string.link_this_phone),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.semantics { heading() },
-                    )
-                },
+                title = {},
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = stringResource(R.string.back))
@@ -169,89 +157,61 @@ fun LinkScreen(
         },
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding).imePadding(), contentAlignment = Alignment.TopCenter) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-                modifier = Modifier
-                    .widthIn(max = CONTENT_WIDTH)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp, vertical = 16.dp),
-            ) {
-                when (step) {
-                    is LinkStep.EnterCode -> EnterCode(step.problem, isLinkCode, onCodeChange, onCodeSubmitted)
-                    LinkStep.Waiting -> Waiting()
-                    is LinkStep.Checking -> Checking(step.checkCode)
-                    is LinkStep.Ended -> {
-                        Note(step.reason)
-                        OutlinedButton(onClick = onStartAgain, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.start_again)) }
+            // Each step replaces the last at once and fades in; a step's own changes don't.
+            key(step::class) {
+                FadingIn(
+                    modifier = Modifier
+                        .widthIn(max = CONTENT_WIDTH)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 24.dp, vertical = 8.dp),
+                ) {
+                    when (step) {
+                        is LinkStep.EnterCode -> EnterLinkCode(step.problem, isLinkCode, onCodeChange, onCodeSubmitted, scanner)
+                        is LinkStep.Connecting -> Connecting(step.isTakingLong)
+                        is LinkStep.Checking -> Checking(step.checkCode)
+                        is LinkStep.Ended -> {
+                            Note(step.reason)
+                            Button(onClick = onStartAgain, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.start_again)) }
+                        }
+                        // The workspace opens from here; the screen leaves at once.
+                        is LinkStep.Reading -> Unit
                     }
-                    // The workspace opens from here; the screen leaves at once.
-                    is LinkStep.Reading -> Unit
                 }
             }
         }
     }
 }
 
+/** A column of one step that fades in when it first shows; nothing waits for the one it replaced. */
 @Composable
-private fun EnterCode(problem: String?, isLinkCode: (String) -> Boolean, onCodeChange: (String) -> Unit, onCodeSubmitted: (String) -> Unit) {
-    val colors = LocalShyColors.current.palette
-    // Kept in memory only, never in saved state: a half-typed or refused code mustn't be written
-    // out with the activity's state.
-    val code = remember { TextFieldState() }
-    val clipboard = LocalClipboard.current
-    val scope = rememberCoroutineScope()
-    // There's no Continue button: a whole code is taken as soon as the core reads it as one.
-    LaunchedEffect(code) { snapshotFlow { code.text.toString() }.collect(onCodeChange) }
-    val fill: (String) -> Unit = { handedIn ->
-        code.setTextAndPlaceCursorAtEnd(handedIn.trim())
-        onCodeSubmitted(handedIn)
-    }
-    Text(stringResource(R.string.link_where), style = MaterialTheme.typography.bodyLarge, color = colors.text)
-    Text(stringResource(R.string.link_gets), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        CodeField(code, onDone = { onCodeSubmitted(code.text.toString()) }, modifier = Modifier.weight(1f))
-        OutlinedButton(onClick = {
-            scope.launch {
-                val pasted = clipboard.getClipEntry()?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text ?: return@launch
-                fill(pasted.toString())
-            }
-        }) { Text(stringResource(R.string.paste)) }
-    }
-    ScanCodeButton(isLinkCode = isLinkCode, onCode = fill)
-    problem?.let {
-        Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.dangerText, modifier = Modifier.announcedWhenItAppears())
-    }
+private fun FadingIn(modifier: Modifier, content: @Composable ColumnScope.() -> Unit) {
+    val opacity = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { opacity.animateTo(1f, tween(ShyMotion.baseMillis, easing = ShyMotion.easeOut)) }
+    Column(
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        modifier = modifier.graphicsLayer { alpha = opacity.value },
+        content = content,
+    )
+}
+
+/** A step's title: what to do now, as a heading. */
+@Composable
+internal fun StepTitle(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.headlineSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = LocalShyColors.current.palette.text,
+        modifier = Modifier.semantics { heading() }.announcedWhenItAppears(),
+    )
 }
 
 @Composable
-private fun CodeField(code: TextFieldState, onDone: () -> Unit, modifier: Modifier) {
-    val label = stringResource(R.string.link_code)
-    // A code, not words: no autocorrect, and nothing for the keyboard to learn.
-    KeyboardWithoutLearning {
-        OutlinedTextField(
-            state = code,
-            label = { Text(label) },
-            placeholder = { Text(stringResource(R.string.paste_code)) },
-            lineLimits = TextFieldLineLimits.SingleLine,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false, imeAction = ImeAction.Done),
-            onKeyboardAction = { onDone() },
-            modifier = modifier,
-        )
-    }
-}
-
-@Composable
-private fun Waiting() {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-        Text(
-            stringResource(R.string.link_waiting),
-            style = MaterialTheme.typography.bodyMedium,
-            color = LocalShyColors.current.palette.textMuted,
-            modifier = Modifier.announcedWhenItAppears(),
-        )
-    }
+private fun Connecting(isTakingLong: Boolean) {
+    StepTitle(stringResource(R.string.link_connecting_title))
+    // The wait's line, replaced by what to check once it takes long.
+    WaitingLine(stringResource(if (isTakingLong) R.string.link_taking_long else R.string.link_connecting))
 }
 
 @Composable
@@ -260,12 +220,7 @@ private fun Checking(checkCode: String) {
     // Read out as two groups, as people say it ("482, 917").
     // The core may space the number ("482 917"); group the digits alone.
     val groups = checkCode.filter(Char::isDigit).chunked(3)
-    Text(
-        stringResource(R.string.link_tap_this),
-        style = MaterialTheme.typography.titleMedium,
-        color = colors.text,
-        modifier = Modifier.semantics { heading() }.announcedWhenItAppears(),
-    )
+    StepTitle(stringResource(R.string.link_tap_this))
     Text(
         groups.joinToString(" "),
         style = MaterialTheme.typography.displayMedium,
@@ -279,9 +234,21 @@ private fun Checking(checkCode: String) {
             .semantics { contentDescription = groups.joinToString(", ") }
             .announcedWhenItAppears(),
     )
+    WaitingLine(stringResource(R.string.link_waiting))
+    Text(stringResource(R.string.link_gets), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+}
+
+/** A wait for the other side, with the one spinner the link has; read out when it changes. */
+@Composable
+private fun WaitingLine(text: String) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-        Text(stringResource(R.string.link_waiting), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+        Text(
+            text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = LocalShyColors.current.palette.textMuted,
+            modifier = Modifier.announcedWhenItAppears(),
+        )
     }
 }
 

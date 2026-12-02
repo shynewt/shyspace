@@ -4,6 +4,11 @@ import dev.shynewt.shyspace.ui.Logo
 import dev.shynewt.shyspace.features.onboarding.WelcomeScreen
 import dev.shynewt.shyspace.features.onboarding.LinkStep
 import dev.shynewt.shyspace.features.onboarding.LinkScreen
+import dev.shynewt.shyspace.features.onboarding.Viewfinder
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.RuntimeEnvironment
+import android.content.pm.PackageManager
+import android.Manifest
 import androidx.compose.runtime.Composable
 import com.github.takahirom.roborazzi.captureRoboImage
 import dev.shynewt.shyspace.features.channel.ChannelScreen
@@ -253,9 +258,37 @@ class ScreenImages {
     }
 
     @Test
-    fun linkEnterCode() = capture("link-enter-code") {
-        LinkScreen(isLinkCode = { false }, step = LinkStep.EnterCode(problem = "This code has run out. Show a new one on your other device."), onCodeChange = {}, onCodeSubmitted = {}, onStartAgain = {}, onBack = {})
+    fun linkScan() {
+        setHasCamera(true)
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.CAMERA)
+        capture("link-scan") {
+            LinkScreen(
+                isLinkCode = { false },
+                step = LinkStep.EnterCode(),
+                onCodeChange = {},
+                onCodeSubmitted = {},
+                onStartAgain = {},
+                onBack = {},
+                scanner = { _, _, _, window -> Viewfinder(surfaceRequest = null, modifier = window) },
+            )
+        }
     }
+
+    @Test
+    fun linkPaste() {
+        setHasCamera(false)
+        capture("link-paste") {
+            LinkScreen(isLinkCode = { false }, step = LinkStep.EnterCode(problem = "This code has run out. Show a new one on your other device."), onCodeChange = {}, onCodeSubmitted = {}, onStartAgain = {}, onBack = {})
+        }
+    }
+
+    @Test
+    fun linkTakingLong() = capture("link-taking-long") {
+        LinkScreen(isLinkCode = { false }, step = LinkStep.Connecting(isTakingLong = true), onCodeChange = {}, onCodeSubmitted = {}, onStartAgain = {}, onBack = {})
+    }
+
+    private fun setHasCamera(hasCamera: Boolean) =
+        shadowOf(RuntimeEnvironment.getApplication().packageManager).setSystemFeature(PackageManager.FEATURE_CAMERA, hasCamera)
 
     @Test
     fun linkChecking() = capture("link-checking") {

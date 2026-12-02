@@ -33,6 +33,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import android.content.pm.PackageManager
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -76,7 +78,9 @@ class OnboardingScreensTest {
     /** Every text the code field held, in order. */
     private val changes = mutableListOf<String>()
 
+    /** A phone with no camera opens on pasting, which these tests are about. */
     private fun showLink() {
+        shadowOf(RuntimeEnvironment.getApplication().packageManager).setSystemFeature(PackageManager.FEATURE_CAMERA, false)
         compose.setContent {
             ShyTheme(isDark = false) {
                 LinkScreen(
@@ -95,8 +99,8 @@ class OnboardingScreensTest {
     fun everyChangeToTheFieldIsPassedOnForTheCoreToRead() {
         showLink()
 
-        compose.onNodeWithText("Link code").performTextInput("a")
-        compose.onNodeWithText("Link code").performTextInput("b")
+        compose.onNodeWithText("Or type it here").performTextInput("a")
+        compose.onNodeWithText("Or type it here").performTextInput("b")
         compose.waitForIdle()
 
         assertEquals(listOf("a", "ab"), changes.filter { it.isNotEmpty() })
@@ -107,8 +111,8 @@ class OnboardingScreensTest {
     fun aCodeTypedByHandIsHandedInOnDone() {
         showLink()
 
-        compose.onNodeWithText("Link code").performTextInput("ab")
-        compose.onNodeWithText("Link code").performImeAction()
+        compose.onNodeWithText("Or type it here").performTextInput("ab")
+        compose.onNodeWithText("Or type it here").performImeAction()
 
         assertEquals(listOf("code ab"), asked)
     }
@@ -119,7 +123,7 @@ class OnboardingScreensTest {
             .setPrimaryClip(ClipData.newPlainText("code", "  shy-link-5678 \n"))
         showLink()
 
-        compose.onNodeWithText("Paste").performClick()
+        compose.onNodeWithText("Paste the code").performClick()
         compose.waitForIdle()
 
         assertEquals(listOf("code   shy-link-5678 \n"), asked)
@@ -127,17 +131,18 @@ class OnboardingScreensTest {
 
     @Test
     fun aHalfTypedCodeIsNotKeptInSavedState() {
+        shadowOf(RuntimeEnvironment.getApplication().packageManager).setSystemFeature(PackageManager.FEATURE_CAMERA, false)
         val restoration = StateRestorationTester(compose)
         restoration.setContent {
             ShyTheme(isDark = false) {
                 LinkScreen(step = step, isLinkCode = { false }, onCodeChange = {}, onCodeSubmitted = {}, onStartAgain = {}, onBack = {})
             }
         }
-        compose.onNodeWithText("Link code").performTextInput("shy-li")
+        compose.onNodeWithText("Or type it here").performTextInput("shy-li")
 
         restoration.emulateSavedInstanceStateRestore()
 
-        compose.onNodeWithText("Link code").assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
+        compose.onNodeWithText("Or type it here").assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
     }
 
     @Test
@@ -161,12 +166,25 @@ class OnboardingScreensTest {
     }
 
     @Test
-    fun whileWaitingItSaysSo() {
-        step = LinkStep.Waiting
+    fun whileConnectingItSaysSoAndNothingMore() {
+        step = LinkStep.Connecting()
         showLink()
 
-        compose.onNodeWithText("Waiting for your other device…").assert(isAnnounced)
-        compose.onNodeWithText("Link code").assertDoesNotExist()
+        compose.onNodeWithText("Connecting to your computer").assert(isAnnounced)
+        compose.onNodeWithText("This takes a few seconds.").assertExists()
+        compose.onNodeWithText("Taking a while", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Or type it here").assertDoesNotExist()
+    }
+
+    @Test
+    fun aConnectionTakingLongSaysWhatToCheckAndKeepsTrying() {
+        step = LinkStep.Connecting(isTakingLong = true)
+        showLink()
+
+        compose.onNodeWithText(
+            "Taking a while. Check that this phone is online and Link a device is still open on your computer. Still trying…",
+        ).assert(isAnnounced)
+        compose.onNodeWithText("This takes a few seconds.").assertDoesNotExist()
     }
 
     @Test
@@ -174,10 +192,10 @@ class OnboardingScreensTest {
         step = LinkStep.Checking("482 917")
         showLink()
 
-        compose.onNodeWithText("On your other device, tap this number").assertExists()
         compose.onNodeWithContentDescription("482, 917").assert(isAnnounced)
-        compose.onNodeWithText("On your other device, tap this number").assert(isAnnounced)
-        compose.onNodeWithText("Link code").assertDoesNotExist()
+        compose.onNodeWithText("On your computer, tap this number").assert(isAnnounced)
+        compose.onNodeWithText("Waiting for your computer…").assertExists()
+        compose.onNodeWithText("Or type it here").assertDoesNotExist()
     }
 
     @Test

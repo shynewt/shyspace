@@ -72,7 +72,7 @@ class LinkViewModelTest {
 
         link.codeChanged("shy-link-1234")
 
-        stepWhere { it == LinkStep.Waiting }
+        stepWhere { it == LinkStep.Connecting() }
         withTimeout(5_000) { while (linking.callsSoFar().isEmpty()) delay(10) }
         assertEquals(listOf("begin shy-link-1234"), linking.callsSoFar())
     }
@@ -150,7 +150,7 @@ class LinkViewModelTest {
     @Test
     fun aSecondCodeWhileOneIsUnderWayIsIgnored() = runBlocking {
         link.codeSubmitted("shy-link-1234")
-        stepWhere { it == LinkStep.Waiting }
+        stepWhere { it == LinkStep.Connecting() }
 
         link.codeChanged("shy-link-5678")
         link.codeSubmitted("shy-link-5678")
@@ -165,11 +165,34 @@ class LinkViewModelTest {
         synchronized(linking.rechecks) { linking.rechecks += listOf(RestartCheck.NotYet, RestartCheck.ShowNumber("482917")) }
 
         link.resume()
-        assertEquals(LinkStep.Waiting, link.step.value)
+        assertEquals(LinkStep.Connecting(), link.step.value)
 
         stepWhere { it == LinkStep.Checking("482917") }
         linking.handover.complete("w1")
         stepWhere { it == LinkStep.Reading("w1") }
+        Unit
+    }
+
+    @Test
+    fun anAnswerThatTakesLongSaysSoWhileTheNumberCanStillCome() = runBlocking {
+        val patientLink = mainThread.viewModel { LinkViewModel(linking, takingLongAfterMillis = 50) }
+        patientLink.codeSubmitted("shy-link-1234")
+
+        withTimeout(5_000) { patientLink.step.first { it == LinkStep.Connecting(isTakingLong = true) } }
+        linking.check.complete(LinkCheck.ShowNumber("482917"))
+
+        withTimeout(5_000) { patientLink.step.first { it == LinkStep.Checking("482917") } }
+        Unit
+    }
+
+    @Test
+    fun aResumedLinkThatCantReachItsWorkspaceSaysSoAtOnce() = runBlocking {
+        synchronized(linking.rechecks) { linking.rechecks += listOf(RestartCheck.Unreachable, RestartCheck.ShowNumber("482917")) }
+
+        link.resume()
+
+        stepWhere { it == LinkStep.Connecting(isTakingLong = true) }
+        stepWhere { it == LinkStep.Checking("482917") }
         Unit
     }
 

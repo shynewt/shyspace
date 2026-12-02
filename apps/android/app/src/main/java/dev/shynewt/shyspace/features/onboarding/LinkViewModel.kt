@@ -10,10 +10,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** Linking this phone, from the code to reading: each step of [PhoneLinking] in turn. */
-class LinkViewModel(private val linking: PhoneLinking) : ViewModel() {
+class LinkViewModel(
+    private val linking: PhoneLinking,
+    private val takingLongAfterMillis: Long = TAKING_LONG_MILLIS,
+) : ViewModel() {
     private val mutableStep = MutableStateFlow<LinkStep>(LinkStep.EnterCode())
     val step: StateFlow<LinkStep> = mutableStep.asStateFlow()
     private var hasResumed = false
@@ -43,7 +47,7 @@ class LinkViewModel(private val linking: PhoneLinking) : ViewModel() {
     fun resume() {
         if (hasResumed || mutableStep.value !is LinkStep.EnterCode) return
         hasResumed = true
-        mutableStep.value = LinkStep.Waiting
+        connect()
         viewModelScope.launch { followResumed() }
     }
 
@@ -60,7 +64,7 @@ class LinkViewModel(private val linking: PhoneLinking) : ViewModel() {
      */
     suspend fun stop(): StopOutcome? {
         val step = mutableStep.value
-        if (step !is LinkStep.Waiting && step !is LinkStep.Checking) return null
+        if (step !is LinkStep.Connecting && step !is LinkStep.Checking) return null
         // The screen is closing, so a failure can only go to the log.
         return coreCall({ reason -> Log.w(TAG, "couldn't stop linking: $reason") }) { linking.cancelLink() }
     }
@@ -74,8 +78,19 @@ class LinkViewModel(private val linking: PhoneLinking) : ViewModel() {
     }
 
     private fun begin(code: String) {
-        mutableStep.value = LinkStep.Waiting
+        connect()
         viewModelScope.launch { link(code) }
+    }
+
+    /** Shows the wait for the other device's answer, and after a while that it's taking long. */
+    private fun connect() {
+        val connecting = LinkStep.Connecting()
+        mutableStep.value = connecting
+        viewModelScope.launch {
+            delay(takingLongAfterMillis)
+            // By identity: a later link's wait, equal but new, keeps its own time.
+            mutableStep.update { step -> if (step === connecting) LinkStep.Connecting(isTakingLong = true) else step }
+        }
     }
 
     private suspend fun link(code: String) {
@@ -89,6 +104,9 @@ class LinkViewModel(private val linking: PhoneLinking) : ViewModel() {
     private suspend fun followResumed() {
         var check = coreCall(::end) { linking.recheckLink() } ?: return
         while (check == RestartCheck.NotYet || check == RestartCheck.Unreachable) {
+            if (check == RestartCheck.Unreachable) {
+                mutableStep.update { step -> if (step is LinkStep.Connecting) LinkStep.Connecting(isTakingLong = true) else step }
+            }
             delay(RECHECK_MILLIS)
             check = coreCall(::end) { linking.recheckLink() } ?: return
         }
@@ -110,5 +128,8 @@ class LinkViewModel(private val linking: PhoneLinking) : ViewModel() {
 
         /** How often to ask again while the other device hasn't opened the request. */
         const val RECHECK_MILLIS = 3_000L
+
+        /** How long an answer may take before the screen says it's taking long. */
+        const val TAKING_LONG_MILLIS = 15_000L
     }
 }
