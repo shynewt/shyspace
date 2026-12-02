@@ -10,6 +10,7 @@ use crate::{
         crypto::{Granting, commitment, new_channel_key, wrap_key},
         ids::{dm_id, private_channel_id},
         ops::{GrantBody, Invitee, PrivateOp},
+        person_secrets::PrivateAccess,
     },
     storage::StoredKey,
     transport::bucket::Bucket,
@@ -1132,19 +1133,60 @@ async fn private_channels_created_with_names_that_break_the_rule_are_skipped() {
     }
 }
 
+/// A linked device waiting for its person's secrets refuses every private
+/// action rather than grant a key it couldn't open; once they arrive, it
+/// makes private channels, DMs and Notes as its person.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_linked_device_says_private_channels_come_later() {
+async fn a_linked_device_waits_for_its_secrets_then_acts_as_its_person() {
     let (root, bucket, admin, bob) = admin_and_bob().await;
+    let channel = bob.create_private_channel("plans", &[admin.my_id()]).unwrap();
     let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
-    sync_all(&[&admin, &bob, &phone]).await;
+    phone.sync().await;
+    assert_eq!(phone.private_access().unwrap(), PrivateAccess::AwaitingSecrets);
 
     for refused in [
-        phone.create_private_channel("plans", &[admin.my_id()]).map(drop),
+        phone.create_private_channel("more", &[admin.my_id()]).map(drop),
         phone.open_notes().map(drop),
+        phone.open_dm(&[admin.my_id()]).map(drop),
+        phone.send_message(&channel, "too early", None).map(drop),
+        phone.rotate_private_channel_key(&channel),
+        phone.add_to_private_channel(&channel, &admin.my_id()),
+        phone.remove_from_private_channel(&channel, &admin.my_id()),
+        phone.hand_over_private_channel(&channel, &admin.my_id()),
+        phone.leave_private_channel(&channel),
     ] {
         let refused = format!("{:#}", refused.unwrap_err());
-        assert!(refused.contains("linked device"), "{refused}");
+        assert!(
+            refused.contains("Private channels and DMs arrive shortly."),
+            "{refused}"
+        );
     }
+    for _ in 0..2 {
+        sync_all(&[&admin, &bob, &phone]).await;
+    }
+    phone.finish_view_work().unwrap();
+    assert_eq!(phone.private_access().unwrap(), PrivateAccess::Ready);
+
+    let more = phone.create_private_channel("more", &[admin.my_id()]).unwrap();
+    let notes = phone.open_notes().unwrap();
+    assert_eq!(notes, bob.open_notes().unwrap(), "one Notes for the person");
+    phone.send_message(&notes, "a note from the phone", None).unwrap();
+    for _ in 0..2 {
+        sync_all(&[&admin, &bob, &phone]).await;
+    }
+    bob.finish_view_work().unwrap();
+    bob.send_message(&more, "from the laptop", None).unwrap();
+    sync_all(&[&admin, &bob, &phone]).await;
+    admin.finish_view_work().unwrap();
+    assert_eq!(owner(&admin, &more), Some(bob.my_id()));
+    assert!(texts(&admin, &more).contains(&"from the laptop".to_string()));
+    let members = members_of(&admin, &more);
+    assert!(
+        members.contains(&bob.my_id()) && !members.contains(&phone.my_device_id()),
+        "{members:?}"
+    );
+    assert!(texts(&bob, &notes).contains(&"a note from the phone".to_string()));
+    // Its person's sealing key is the first device's: the phone announces none.
     assert!(admin.state().store.sealing_key_of(&phone.me()).unwrap().is_none());
 }
 
@@ -1172,6 +1214,16 @@ async fn an_add_naming_a_linked_devices_key_adds_nobody() {
         .unwrap();
 
     assert!(!members_of(&admin, &channel).contains(&phone.my_device_id()));
+    // Bob, the person, is in it all the same, on the phone too.
+    phone.finish_view_work().unwrap();
+    assert!(
+        !phone
+            .state()
+            .store
+            .channel_keys(Some(&channel))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1217,12 +1269,12 @@ async fn a_creation_naming_a_linked_device_leaves_it_out() {
 }
 
 /// Bob's channel with Ada (and `readers`) that names the phone's key in its
-/// creation, before the phone is linked to Bob. Ada has applied it; the
-/// envelopes (Bob's grants, then the creation) are returned for the rest.
+/// creation, before the phone is linked to Bob. Ada and Bob have applied
+/// it; the envelopes (Bob's grants, his own too, then the creation) are
+/// returned for the rest.
 struct NamedBeforeLink {
     phone: Workspace,
     channel: String,
-    first: StoredKey,
     envelopes: Vec<Envelope>,
 }
 
@@ -1258,7 +1310,8 @@ async fn channel_naming_a_device_before_its_link(
         key,
     };
     let mut forger = Forger::new(bob);
-    let mut envelopes: Vec<Envelope> = std::iter::once(admin)
+    let mut envelopes: Vec<Envelope> = [admin, bob]
+        .into_iter()
         .chain(readers.iter().copied())
         .map(|reader| forger.seal(forged_grant(bob, reader, &channel, 1, key)))
         .collect();
@@ -1281,13 +1334,14 @@ async fn channel_naming_a_device_before_its_link(
     NamedBeforeLink {
         phone,
         channel,
-        first,
         envelopes,
     }
 }
 
+/// A linked device's private message counts, as its person's. A key named
+/// in a channel before it belonged to the workspace still names no one.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_linked_devices_private_op_counts_nowhere() {
+async fn a_linked_devices_private_message_counts_as_its_persons() {
     let (root, bucket, admin, bob) = admin_and_bob().await;
     let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
     sync_all(&[&admin, &bob, &carol]).await;
@@ -1295,23 +1349,32 @@ async fn a_linked_devices_private_op_counts_nowhere() {
     let NamedBeforeLink {
         phone,
         channel,
-        first,
         envelopes,
     } = channel_naming_a_device_before_its_link(root.path(), &bucket, &admin, &bob, &[&carol]).await;
     sync_all(&[&admin, &bob, &carol, &phone]).await;
     // Carol applies the creation only after she knows the phone is Bob's.
+    // The phone gets Bob's ops too, so nothing of his waits behind them.
     for envelope in envelopes {
-        carol.receive(envelope).unwrap();
+        carol.receive(envelope.clone()).unwrap();
+        phone.receive(envelope).unwrap();
     }
-
-    admin
-        .receive(Forger::new(&phone).seal_private(
-            &first,
-            PrivateOp::Content(message(&phone, &channel, "from a linked device")),
-        ))
+    for _ in 0..2 {
+        sync_all(&[&admin, &bob, &carol, &phone]).await;
+    }
+    phone.finish_view_work().unwrap();
+    phone
+        .send_message(&channel, "from a linked device", None)
         .unwrap();
+    sync_all(&[&admin, &bob, &carol, &phone]).await;
 
-    assert!(!texts(&admin, &channel).contains(&"from a linked device".to_string()));
+    for member in [&admin, &carol] {
+        let written = member.messages(&channel, None, 50).unwrap();
+        let from_phone = written
+            .iter()
+            .find(|message| message.text == "from a linked device")
+            .expect("the phone's message counts");
+        assert_eq!(from_phone.author, bob.my_id(), "under its person's name");
+    }
     // Named before it belonged to the workspace, the key is judged as of
     // that epoch: it can't be named, so it's left out, whatever the order
     // and after a rebuild.
@@ -1323,6 +1386,29 @@ async fn a_linked_devices_private_op_counts_nowhere() {
             members_of(member, &channel)
         );
     }
+}
+
+/// A private op the phone seals in an epoch before it was linked counts
+/// nowhere, though its person is in the channel.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_linked_devices_private_op_from_before_its_link_counts_nowhere() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let channel = bob.create_private_channel("plans", &[admin.my_id()]).unwrap();
+    sync_all(&[&admin, &bob]).await;
+    let (epoch_before, epoch_key) = current_key(&admin);
+    let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
+    for _ in 0..2 {
+        sync_all(&[&admin, &bob, &phone]).await;
+    }
+    phone.finish_view_work().unwrap();
+    let key = newest_key(&phone, &channel);
+
+    let mut forger = Forger::new(&phone).in_epoch_with(epoch_before, epoch_key);
+    let _ =
+        admin.receive(forger.seal_private(&key, PrivateOp::Content(message(&phone, &channel, "backdated"))));
+    admin.state().store.rebuild_views(admin.apply_context()).unwrap();
+
+    assert!(!texts(&admin, &channel).contains(&"backdated".to_string()));
 }
 
 /// The phone's own app skips announcing a sealing key; a changed one
@@ -1355,8 +1441,11 @@ async fn a_sealing_key_announced_by_a_linked_device_is_ignored_everywhere() {
     }
 }
 
+/// Naming a linked device in the app names its person: they get the key
+/// on all their devices. A key the phone announced as a sealing key plays
+/// no part.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_owner_cannot_hand_a_linked_device_a_channel_key() {
+async fn naming_a_linked_device_names_its_person() {
     let (root, bucket, admin, bob) = admin_and_bob().await;
     let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
     let channel = admin.create_private_channel("plans", &[bob.my_id()]).unwrap();
@@ -1364,32 +1453,34 @@ async fn an_owner_cannot_hand_a_linked_device_a_channel_key() {
     announce_sealing_key_from(&phone, &[&admin]);
     let phone_id = phone.my_device_id();
 
-    for refused in [
-        admin
-            .create_private_channel("more", std::slice::from_ref(&phone_id))
-            .map(drop),
-        admin.add_to_private_channel(&channel, &phone_id),
-        admin.open_dm(std::slice::from_ref(&phone_id)).map(drop),
-    ] {
-        let refused = format!("{:#}", refused.unwrap_err());
-        assert!(refused.contains("linked device"), "{refused}");
+    let more = admin
+        .create_private_channel("more", std::slice::from_ref(&phone_id))
+        .unwrap();
+    let dm = admin.open_dm(std::slice::from_ref(&phone_id)).unwrap();
+    assert_eq!(dm, admin.open_dm(&[bob.my_id()]).unwrap(), "the DM with Bob");
+    let already = admin.add_to_private_channel(&channel, &phone_id).unwrap_err();
+    assert!(
+        format!("{already:#}").contains("already in this channel"),
+        "{already:#}"
+    );
+    for _ in 0..2 {
+        sync_all(&[&admin, &bob, &phone]).await;
     }
-    sync_all(&[&admin, &bob, &phone]).await;
+
     phone.finish_view_work().unwrap();
-    // The phone opens what's granted to its person, and nothing more.
-    let held: Vec<String> = phone
-        .state()
-        .store
-        .channel_keys(None)
-        .unwrap()
-        .into_iter()
-        .map(|key| key.channel)
-        .collect();
-    assert!(held.iter().all(|held| *held == channel), "{held:?}");
+    assert!(members_of(&admin, &more).contains(&bob.my_id()));
+    for held in [&channel, &more, &dm] {
+        assert!(
+            !phone.state().store.channel_keys(Some(held)).unwrap().is_empty(),
+            "{held}"
+        );
+    }
 }
 
+/// A linked device writes in its person's channel; once removed, nothing
+/// it writes there counts.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_linked_device_holding_a_channel_key_still_cannot_write_there() {
+async fn a_linked_device_writes_in_its_persons_channel_until_removed() {
     let (root, bucket, admin, bob) = admin_and_bob().await;
     let channel = bob.create_private_channel("plans", &[admin.my_id()]).unwrap();
     let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
@@ -1397,25 +1488,19 @@ async fn a_linked_device_holding_a_channel_key_still_cannot_write_there() {
         sync_all(&[&admin, &bob, &phone]).await;
     }
     phone.finish_view_work().unwrap();
-    // The phone holds the channel's key through its person's secrets: only
-    // the write guard is left to stop it.
-    assert!(
-        !phone
-            .state()
-            .store
-            .channel_keys(Some(&channel))
-            .unwrap()
-            .is_empty()
-    );
 
-    let refused = format!(
-        "{:#}",
-        phone.send_message(&channel, "from the phone", None).unwrap_err()
-    );
-
-    assert!(refused.contains("linked device"), "{refused}");
+    phone.send_message(&channel, "from the phone", None).unwrap();
     sync_all(&[&admin, &bob, &phone]).await;
-    assert!(!texts(&admin, &channel).contains(&"from the phone".to_string()));
+    assert!(texts(&admin, &channel).contains(&"from the phone".to_string()));
+
+    admin.remove_devices(&[phone.my_device_id()]).await.unwrap();
+    sync_all(&[&admin, &bob]).await;
+    let key = newest_key(&phone, &channel);
+    let _ = admin.receive(Forger::new(&phone).seal_private(
+        &key,
+        PrivateOp::Content(message(&phone, &channel, "after its removal")),
+    ));
+    assert!(!texts(&admin, &channel).contains(&"after its removal".to_string()));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1704,6 +1789,7 @@ async fn the_owner_log_machine_reaches_the_tables_facts() {
     for (verified, body) in &chosen {
         let writing = Writing {
             author: &verified.author,
+            person: &verified.author,
             generation: body.generation,
         };
         let verdict = match &body.op {
@@ -1720,6 +1806,7 @@ async fn the_owner_log_machine_reaches_the_tables_facts() {
         );
         let effects = owner_effects(
             &log,
+            verified.author,
             verified.author,
             verified.seq,
             &body.op,
@@ -2063,4 +2150,39 @@ async fn a_backdated_dm_grant_naming_a_not_yet_linked_device_is_ignored() {
     assert!(!holds(&backdated), "a device can't be named from before its link");
     assert!(!holds(&strangers), "a key that never belonged can't be named");
     assert!(holds(&honest), "people can");
+}
+
+/// An edit or delete of a private message counts only from a device of the
+/// person who wrote it: another member's, sealed with the channel's key, is
+/// ignored.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_member_cannot_edit_or_delete_a_persons_message() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let channel = bob.create_private_channel("plans", &[admin.my_id()]).unwrap();
+    let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
+    for _ in 0..2 {
+        sync_all(&[&admin, &bob, &phone]).await;
+    }
+    phone.finish_view_work().unwrap();
+    let from_phone = phone.send_message(&channel, "from the phone", None).unwrap();
+    sync_all(&[&admin, &bob, &phone]).await;
+
+    let key = newest_key(&admin, &channel);
+    let mut forger = Forger::new(&admin);
+    for op in [
+        Op::MessageEdit {
+            id: from_phone.clone(),
+            text: "not hers to edit".to_owned(),
+        },
+        Op::Delete { id: from_phone },
+    ] {
+        let forged = forger.seal_private(&key, PrivateOp::Content(op));
+        bob.receive(forged.clone()).unwrap();
+        phone.receive(forged).unwrap();
+    }
+    bob.finish_view_work().unwrap();
+    phone.finish_view_work().unwrap();
+    for member in [&bob, &phone] {
+        assert_eq!(texts(member, &channel), ["from the phone"]);
+    }
 }

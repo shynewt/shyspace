@@ -31,6 +31,7 @@ mod presence;
 mod previews;
 mod private;
 mod private_attacks;
+mod private_devices;
 mod protection;
 mod reading;
 mod recovery;

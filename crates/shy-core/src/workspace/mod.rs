@@ -39,6 +39,7 @@ pub(crate) use lifecycle::{MLS_FILE, STORE_FILE};
 pub use linking::{LinkCheckShown, LinkCodeRanOut, LinkKeptUnfinished, NewDeviceRefused};
 pub use presence::Heartbeat;
 pub(crate) use presence::NextBeat;
+pub(crate) use reading::READING_ONLY;
 pub use reading::WorkspaceMode;
 pub(crate) use reads::follows_by_default;
 pub use storage::StorageUpdate;

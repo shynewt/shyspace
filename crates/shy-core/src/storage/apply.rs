@@ -348,8 +348,9 @@ impl Store {
                 if !is_valid_sealing_public_key(public) {
                     return Err(rule_violation("malformed sealing key"));
                 }
-                // A linked device takes no channel keys until private
-                // channels and DMs go by person, whatever its app does.
+                // Keys are sealed to people: a linked device's own sealing
+                // key, whatever its app does, would be a second person key
+                // no sibling handed it.
                 if self.is_linked_device_at(&verified.author, verified.epoch)? {
                     return Ok(None);
                 }

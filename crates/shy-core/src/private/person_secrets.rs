@@ -51,6 +51,9 @@ impl Drop for SealedSecret {
     }
 }
 
+/// What a device says while its person's secrets are on their way.
+pub(crate) const SECRETS_AWAITED: &str = "Private channels and DMs arrive shortly.";
+
 /// Whether this device has its person's secrets, as the app tells it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrivateAccess {

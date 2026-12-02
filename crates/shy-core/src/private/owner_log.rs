@@ -56,6 +56,9 @@ pub(crate) trait OwnerFacts {
 #[derive(Clone, Copy)]
 pub(crate) struct Writing<'a> {
     pub author: &'a PublicKey,
+    /// The author's person as of the op's epoch: any of the owner's devices
+    /// may write the owner's ops.
+    pub person: &'a PublicKey,
     pub generation: u64,
 }
 
@@ -126,7 +129,7 @@ pub(crate) fn judge_creation(
         Verdict::Void("a channel must start with the key it announces")
     } else if members.len() > MAX_INITIAL_MEMBERS {
         Verdict::Void("too many first members")
-    } else if names_someone_twice_or_the_creator(members, writing.author) {
+    } else if names_someone_twice_or_the_creator(members, writing.person) {
         Verdict::Void("a member list naming someone twice, or the creator")
     } else if !has_bounded_lists {
         Verdict::Void("a device list too long, or naming a device twice")
@@ -180,7 +183,7 @@ pub(crate) fn judge_owner_change(
     if position != facts.next_position()? {
         return Ok(Verdict::Void("not the next position on its branch"));
     }
-    if facts.owner_at(position)? != Some(*writing.author) {
+    if facts.owner_at(position)? != Some(*writing.person) {
         return Ok(Verdict::Void("only the channel's owner can do that"));
     }
     Ok(match op {
@@ -253,12 +256,45 @@ pub(crate) fn judge_owner_change(
     })
 }
 
+/// The creator's person joining their channel: the writing device from
+/// just before the creation, and the person's other devices from the cuts
+/// the creation lists, their key device's as the add's own start. A key
+/// device the creation doesn't list counts from its first op: nothing can
+/// be sealed with the channel's first key before the creation.
+fn creator_added(author: PublicKey, person: PublicKey, seq: u64, listed: &[DeviceCut]) -> OwnerEffect {
+    let writer = DeviceCut {
+        device: author,
+        seq: seq - 1,
+    };
+    let (after_seq, siblings) = match author == person {
+        true => (writer.seq, listed.to_vec()),
+        false => (
+            listed
+                .iter()
+                .find(|cut| cut.device == person)
+                .map_or(0, |cut| cut.seq),
+            std::iter::once(writer)
+                .chain(listed.iter().copied().filter(|cut| cut.device != person))
+                .collect(),
+        ),
+    };
+    OwnerEffect::Add {
+        member: person,
+        membership: Membership {
+            after_seq,
+            from_generation: 1,
+        },
+        siblings,
+    }
+}
+
 /// What an owner op the rules allowed changes, in order, with the device
 /// cuts it lists. A removal ends the member's latest time even if the owner
 /// hadn't seen that far into their log.
 pub(crate) fn owner_effects(
     facts: &impl OwnerFacts,
     author: PublicKey,
+    person: PublicKey,
     seq: u64,
     op: &PrivateOp,
     listed: &ListedDevices,
@@ -289,21 +325,14 @@ pub(crate) fn owner_effects(
                 OwnerEffect::Position(1),
                 OwnerEffect::OwnerFrom {
                     from_position: 1,
-                    owner: author,
+                    owner: person,
                     devices: writer_and(&listed.new_owner),
                 },
                 OwnerEffect::Generation {
                     generation: 1,
                     commitment: *commitment,
                 },
-                OwnerEffect::Add {
-                    member: author,
-                    membership: Membership {
-                        after_seq: seq - 1,
-                        from_generation: 1,
-                    },
-                    siblings: listed.new_owner.clone(),
-                },
+                creator_added(author, person, seq, &listed.new_owner),
             ];
             for invitee in members {
                 // A key that can't be named as a person adds nobody.
@@ -403,7 +432,7 @@ pub(crate) fn owner_effects(
             OwnerEffect::Position(*position),
             OwnerEffect::OwnerFrom {
                 from_position: position + 1,
-                owner: author,
+                owner: person,
                 devices: writer_and(&listed.new_owner),
             },
         ],
@@ -619,6 +648,7 @@ mod tests {
             };
             let writing = Writing {
                 author: &owner,
+                person: &owner,
                 generation: 1,
             };
             let verdict = judge_creation(&chain.log, &chain.channel, writing, &create, &announced).unwrap();
@@ -632,6 +662,7 @@ mod tests {
         fn next_writing<'a>(&self, author: &'a PublicKey) -> Writing<'a> {
             Writing {
                 author,
+                person: author,
                 generation: self.log.latest_generation().unwrap(),
             }
         }
@@ -657,6 +688,7 @@ mod tests {
         fn apply(&mut self, author: PublicKey, seq: u64, op: &PrivateOp) {
             let effects = owner_effects(
                 &self.log,
+                author,
                 author,
                 seq,
                 op,
@@ -820,6 +852,7 @@ mod tests {
         let (channel, create, announced) = creation(ada, &[]);
         let sealed_as = |generation| Writing {
             author: &ada,
+            person: &ada,
             generation,
         };
         let log = OwnerLog::default();
@@ -964,6 +997,7 @@ mod tests {
             };
             let writing = Writing {
                 author: &ada,
+                person: &ada,
                 generation: 1,
             };
 

@@ -28,7 +28,7 @@ impl Store {
     /// Whether `author`'s person at `epoch` created `id`: the id carries the
     /// start of its creating device's key, and that device's person is the
     /// one its row gave it by then, or the device itself.
-    fn is_owner(&self, id: &str, author: &PublicKey, epoch: u64) -> Result<bool> {
+    pub(crate) fn is_owner(&self, id: &str, author: &PublicKey, epoch: u64) -> Result<bool> {
         let Some(prefix) = owner_prefix_of(id) else {
             return Ok(false);
         };

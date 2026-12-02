@@ -225,21 +225,22 @@ impl Store {
         )
     }
 
-    /// Whether `member` has shown they read `channel` since they were last
-    /// added: an op of theirs counted there, sealed with a key from then on.
-    pub fn has_joined(&self, channel: &str, member: &PublicKey) -> Result<bool> {
-        let Some(membership) = self.owner_membership(channel, member)? else {
+    /// Whether `person` has shown they read `channel` since they were last
+    /// added: an op from any device of theirs counted there, sealed with a
+    /// key from then on.
+    pub fn has_joined(&self, channel: &str, person: &PublicKey) -> Result<bool> {
+        let Some(membership) = self.owner_membership(channel, person)? else {
             return Ok(false);
         };
-        Ok(self
-            .db
-            .query_row(
+        for device in self.devices_of(person)? {
+            if self.exists(
                 "SELECT 1 FROM private_applied WHERE channel = ? AND author = ? AND generation >= ?",
-                params![channel, member.as_bytes(), membership.from_generation],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some())
+                params![channel, device.as_bytes(), membership.from_generation],
+            )? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub fn is_private_applied(&self, author: &PublicKey, seq: u64) -> Result<bool> {

@@ -211,7 +211,8 @@ impl Store {
 
     /// Whether `key` can be named as a person in an op of `epoch` (an add, a
     /// creation, a DM's members): it belonged to the workspace in some epoch
-    /// up to then, and wasn't a linked device by then.
+    /// up to then, and wasn't a linked device by then. Ops name people, so a
+    /// linked device's own key names no one.
     pub fn is_nameable_at(&self, key: &PublicKey, epoch: u64) -> Result<bool> {
         Ok(self.exists(
             "SELECT 1 FROM epoch_members WHERE member = ? AND epoch <= ? LIMIT 1",

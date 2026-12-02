@@ -9,8 +9,8 @@ impl Workspace {
     /// Makes sure others can hand us channel keys: the newest sealing key is
     /// announced, and the first one is made on first start.
     pub(crate) fn announce_sealing_key(&self) -> Result<()> {
-        // A linked device takes no channel keys until private channels and
-        // DMs go by person.
+        // A linked device opens keys with its person's secret, handed to it
+        // by a sibling; a sealing key of its own would be a second person key.
         if self.my_person() != self.me() {
             return Ok(());
         }

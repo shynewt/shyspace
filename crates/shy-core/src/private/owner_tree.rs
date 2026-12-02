@@ -366,6 +366,7 @@ impl Store {
             let effects = owner_effects(
                 &log,
                 verified.author,
+                self.person_at(&verified.author, verified.epoch)?,
                 verified.seq,
                 &numbered,
                 &listed,
@@ -556,7 +557,8 @@ impl Store {
         let mut log = OwnerLog::default();
         for (position, (op, stored)) in (1..).zip(path.into_iter().rev()) {
             let (numbered, listed) = stored.body.op.as_numbered(position);
-            let effects = owner_effects(&log, op.device, op.seq, &numbered, &listed, |member| {
+            let person = self.person_at(&op.device, stored.epoch)?;
+            let effects = owner_effects(&log, op.device, person, op.seq, &numbered, &listed, |member| {
                 self.is_nameable_at(member, stored.epoch)
             })?;
             log.apply(&op.device, op.seq, &effects);
@@ -585,9 +587,16 @@ impl Store {
         }
         let me = self.person_of(&context.me)?;
         let (op, listed) = body.op.as_numbered(facts.next_position()?);
-        let effects = owner_effects(facts, verified.author, verified.seq, &op, &listed, |member| {
-            self.is_nameable_at(member, verified.epoch)
-        })?;
+        let person = self.person_at(&verified.author, verified.epoch)?;
+        let effects = owner_effects(
+            facts,
+            verified.author,
+            person,
+            verified.seq,
+            &op,
+            &listed,
+            |member| self.is_nameable_at(member, verified.epoch),
+        )?;
         let mut is_member = facts.owner_membership(&me)?.is_some();
         for effect in &effects {
             match effect {
@@ -617,9 +626,11 @@ impl Store {
         key: &StoredKey,
     ) -> Result<Verdict> {
         let (op, _) = body.op.as_numbered(facts.next_position()?);
+        let person = self.person_at(&verified.author, verified.epoch)?;
         if facts.next_position()? == 1 {
             let writing = Writing {
                 author: &verified.author,
+                person: &person,
                 generation: key.generation,
             };
             return judge_creation(facts, &body.channel, writing, &body.op, &commitment(&key.key));
@@ -645,6 +656,7 @@ impl Store {
         }
         let writing = Writing {
             author: &verified.author,
+            person: &person,
             generation: key.generation,
         };
         if let PrivateOp::HandOver { to, .. } = &op
@@ -964,6 +976,7 @@ impl Store {
         let effects = owner_effects(
             &self.owner_facts(channel),
             op.device,
+            self.person_at(&op.device, verified.epoch)?,
             op.seq,
             &numbered,
             &listed,

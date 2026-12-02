@@ -405,10 +405,11 @@ async fn after_a_device_removal_every_dm_member_writes_with_a_new_key() {
     assert!(on_tablet.contains(&"after, from Bob".to_owned()));
 }
 
-/// A member who doesn't hold a channel's newest key yet doesn't send there
-/// under an older one; once the key arrives, it does.
+/// A device whose person secret the newest key is sealed to hasn't
+/// arrived yet waits rather than send under an older key; once the secret
+/// arrives, it sends.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_device_missing_the_newest_key_cannot_send_there() {
+async fn a_device_missing_its_persons_new_secret_waits_to_send() {
     let (_root, _bucket, [admin, bob, carol, dave, _tablet, _phone]) = bob_with_two_more_devices().await;
     let channel = carol.create_private_channel("plans", &[bob.my_id()]).unwrap();
     sync_all(&[&admin, &bob, &carol, &dave]).await;
@@ -421,13 +422,34 @@ async fn a_device_missing_the_newest_key_cannot_send_there() {
     sync_all(&[&carol, &bob]).await;
 
     let refused = bob.send_message(&channel, "under the old key", None).unwrap_err();
-    assert_eq!(refused.to_string(), "Waiting for this channel's newest key.");
+    assert_eq!(refused.to_string(), "Private channels and DMs arrive shortly.");
     for pair in &secrets {
         bob.state()
             .store
             .put_sealing_secret(pair, SecretKind::Person)
             .unwrap();
     }
+    bob.state().store.owe_view_rebuild().unwrap();
+    bob.finish_view_work().unwrap();
+    bob.send_message(&channel, "under the new key", None).unwrap();
+}
+
+/// A member who holds their person's secrets but not a channel's newest key
+/// yet doesn't send there under an older one; once the key arrives, it does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_missing_the_newest_key_cannot_send_there() {
+    let (_root, _bucket, [admin, bob, carol, dave, _tablet, _phone]) = bob_with_two_more_devices().await;
+    let channel = carol.create_private_channel("plans", &[bob.my_id()]).unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    carol.rotate_private_channel_key(&channel).unwrap();
+    sync_all(&[&carol, &bob]).await;
+    // The new key's grant hasn't reached this device yet.
+    bob.state()
+        .store
+        .execute_for_test("DELETE FROM private_keys WHERE generation = 2");
+
+    let refused = bob.send_message(&channel, "under the old key", None).unwrap_err();
+    assert_eq!(refused.to_string(), "Waiting for this channel's newest key.");
     bob.state().store.owe_view_rebuild().unwrap();
     bob.finish_view_work().unwrap();
     bob.send_message(&channel, "under the new key", None).unwrap();

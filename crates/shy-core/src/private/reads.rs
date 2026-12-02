@@ -4,7 +4,7 @@ use anyhow::Result;
 
 use super::ids::{PrivateKind, is_message_in, private_channel_of, private_kind};
 use crate::{
-    ops::{Op, is_owned_by},
+    ops::Op,
     storage::{Ending, Store},
     views::{Channel, ChannelKind, PrivateMembers, member_id},
     workspace::Workspace,
@@ -26,13 +26,13 @@ impl Workspace {
             members: members.iter().map(member_id).collect(),
             invited,
             owner: owner.map(|owner| hex::encode(owner.as_bytes())),
-            is_owner: owner == Some(self.me()),
+            is_owner: owner == Some(self.my_person()),
         })
     }
 
     /// Fills in what's particular to a private channel or DM.
     pub(crate) fn describe_private(&self, store: &Store, channel: &mut Channel) -> Result<()> {
-        let me = self.me();
+        let me = self.my_person();
         match private_kind(&channel.id) {
             None => {}
             Some(PrivateKind::Channel) => {
@@ -58,13 +58,9 @@ impl Workspace {
         Ok(())
     }
 
-    /// Whether you may edit message `id`: in a private channel, only from the
-    /// device that wrote it, as its rules still check; elsewhere, from any
-    /// device of the person who wrote it.
+    /// Whether you may edit message `id`: from any device of the person who
+    /// wrote it.
     pub(crate) fn may_edit(&self, store: &Store, epoch: u64, id: &str) -> Result<bool> {
-        if private_channel_of(id).is_some() {
-            return Ok(is_owned_by(id, &self.me()));
-        }
         let edit = Op::MessageEdit {
             id: id.to_owned(),
             text: String::new(),
@@ -75,14 +71,13 @@ impl Workspace {
     /// Whether you may delete `id`: in a private channel, your own messages,
     /// or anything if you own it; elsewhere, what you own or (as admin) all.
     pub(crate) fn may_delete(&self, store: &Store, epoch: u64, id: &str) -> Result<bool> {
-        let me = self.me();
         let Some(channel) = private_channel_of(id) else {
             return self.may(store, epoch, &Op::Delete { id: id.to_owned() });
         };
-        let is_owner =
-            private_kind(channel) == Some(PrivateKind::Channel) && store.current_owner(channel)? == Some(me);
+        let is_owner = private_kind(channel) == Some(PrivateKind::Channel)
+            && store.current_owner(channel)? == Some(self.my_person());
         Ok(if is_message_in(id, channel) {
-            is_owned_by(id, &me) || is_owner
+            store.is_owner(id, &self.me(), epoch)? || is_owner
         } else {
             is_owner
         })

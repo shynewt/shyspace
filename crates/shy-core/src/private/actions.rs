@@ -18,29 +18,30 @@ use super::{
         PrivateOp,
     },
     owner_log::Verdict,
+    person_secrets::{PrivateAccess, SECRETS_AWAITED},
 };
 use crate::{
-    ops::{EntityId, Op, is_owned_by, normalize_channel_name},
+    ops::{EntityId, Op, normalize_channel_name},
     storage::{Ending, Store, StoredKey},
     views::parse_member_id,
-    workspace::{EpochMoved, OpMaker, OwnPrivateOpDidntCount, Workspace},
+    workspace::{EpochMoved, OpMaker, OwnPrivateOpDidntCount, READING_ONLY, Workspace},
 };
 
 impl Workspace {
-    /// Private channels and DMs are each person's first device's until
-    /// they go by person.
-    fn ensure_may_use_private(&self) -> Result<()> {
-        ensure!(
-            self.my_person() == self.me(),
-            "private channels and DMs aren't available on a linked device yet"
-        );
-        Ok(())
+    /// Private actions wait until this device holds its person's current
+    /// secret: a key it granted before then would go to a key it can't open.
+    fn ensure_holds_person_secrets(&self) -> Result<()> {
+        match self.private_access()? {
+            PrivateAccess::Ready => Ok(()),
+            PrivateAccess::AwaitingSecrets => bail!(SECRETS_AWAITED),
+            PrivateAccess::NotAdded => bail!(READING_ONLY),
+        }
     }
 
     /// A private channel only you and `members` (member ids) can read. You
     /// own it: you add and remove people.
     pub fn create_private_channel(&self, name: &str, members: &[String]) -> Result<EntityId> {
-        self.ensure_may_use_private()?;
+        self.ensure_holds_person_secrets()?;
         let name = normalize_channel_name(name)?;
         let others = self.members_to_seal_for(members)?;
         retrying_when_the_epoch_moves(|| self.write_creation(&name, &others))
@@ -62,7 +63,8 @@ impl Workspace {
                 })
                 .collect::<Result<_>>()?
         };
-        let creator_siblings = self.current_devices_of(&present, &me, Some(&me))?;
+        let person = self.my_person();
+        let creator_siblings = self.current_devices_of(&present, &person, Some(&me))?;
         let members: Vec<FirstMember> = invitees
             .iter()
             .map(|invitee| {
@@ -96,7 +98,7 @@ impl Workspace {
             ),
         };
         let mut recipients = others.to_vec();
-        recipients.push(me);
+        recipients.push(person);
         let first_key = StoredKey {
             channel: channel.clone(),
             generation: 1,
@@ -112,7 +114,7 @@ impl Workspace {
 
     /// Adds someone to a private channel you own. They can read its history.
     pub fn add_to_private_channel(&self, channel: &str, member_id: &str) -> Result<()> {
-        self.ensure_may_use_private()?;
+        self.ensure_holds_person_secrets()?;
         self.ensure_owner(channel)?;
         let [member] = self.members_to_seal_for(&[member_id.to_owned()])?[..] else {
             bail!("pick someone other than yourself");
@@ -161,10 +163,10 @@ impl Workspace {
     /// Removes someone from a private channel you own. They keep what they
     /// already read; a new key keeps them out of what comes next.
     pub fn remove_from_private_channel(&self, channel: &str, member_id: &str) -> Result<()> {
-        self.ensure_may_use_private()?;
+        self.ensure_holds_person_secrets()?;
         let member = parse_member_id(member_id)?;
         ensure!(
-            member != self.me(),
+            member != self.my_person(),
             "to leave a channel you own, hand it over first"
         );
         ensure!(
@@ -176,7 +178,7 @@ impl Workspace {
 
     /// Starts a new key for a private channel you own, for its current members.
     pub fn rotate_private_channel_key(&self, channel: &str) -> Result<()> {
-        self.ensure_may_use_private()?;
+        self.ensure_holds_person_secrets()?;
         self.rotate(channel, None)
     }
 
@@ -244,10 +246,10 @@ impl Workspace {
     /// Leaves a private channel. Its owner hands it over first, unless
     /// they're the last one in it.
     pub fn leave_private_channel(&self, channel: &str) -> Result<()> {
-        self.ensure_may_use_private()?;
+        self.ensure_holds_person_secrets()?;
         {
             let store = &self.state().store;
-            let is_owner = store.current_owner(channel)? == Some(self.me());
+            let is_owner = store.current_owner(channel)? == Some(self.my_person());
             let others = store
                 .private_members(channel, Ending::Left)?
                 .len()
@@ -363,19 +365,19 @@ impl Workspace {
 
     /// Makes another member the channel's owner.
     pub fn hand_over_private_channel(&self, channel: &str, member_id: &str) -> Result<()> {
-        self.ensure_may_use_private()?;
+        self.ensure_holds_person_secrets()?;
         self.ensure_owner(channel)?;
         let to = parse_member_id(member_id)?;
-        ensure!(to != self.me(), "you already own this channel");
+        ensure!(to != self.my_person(), "you already own this channel");
         self.write_owner_op(channel, |position| PrivateOp::HandOver { to, position })
     }
 
     /// The DM with exactly these members (member ids) and you. Opening it
     /// again finds the same one.
     pub fn open_dm(&self, members: &[String]) -> Result<EntityId> {
-        self.ensure_may_use_private()?;
+        self.ensure_holds_person_secrets()?;
         let mut everyone = self.members_to_seal_for(members)?;
-        everyone.push(self.me());
+        everyone.push(self.my_person());
         everyone.sort_unstable_by_key(|member| *member.as_bytes());
         ensure!(
             (2..=MAX_DM_MEMBERS).contains(&everyone.len()),
@@ -391,10 +393,11 @@ impl Workspace {
     }
 
     /// Your notes to yourself: a DM whose only member is you, made the first
-    /// time. Its key is granted to you alone, so only you can read or write it.
+    /// time and shared by all your devices. Its key is granted to you alone,
+    /// so only you can read or write it.
     pub fn open_notes(&self) -> Result<EntityId> {
-        self.ensure_may_use_private()?;
-        let me = self.me();
+        self.ensure_holds_person_secrets()?;
+        let me = self.my_person();
         let channel = dm_id(&self.inner.config.workspace_id, &[me]);
         if !self.state().store.channel_keys(Some(&channel))?.is_empty() {
             return Ok(channel);
@@ -453,7 +456,7 @@ impl Workspace {
     /// An owner's upkeep of `channel`: claiming it as a successor, passing it
     /// on, removing who left, and rotating after a dropped add.
     fn tend_ownership(&self, channel: &str, workspace_people: &[PublicKey]) -> Result<()> {
-        let me = self.me();
+        let me = self.my_person();
         self.claim_if_successor(channel)?;
         if self.ensure_owner(channel).is_err() || self.pass_on_if_left(channel, workspace_people)? {
             return Ok(());
@@ -515,7 +518,9 @@ impl Workspace {
             if !store.owed_leaves()?.iter().any(|owed| owed == channel) {
                 return Ok(());
             }
-            store.private_members(channel, Ending::Left)?.contains(&self.me())
+            store
+                .private_members(channel, Ending::Left)?
+                .contains(&self.my_person())
         };
         if still_in {
             self.write_leave(channel)?;
@@ -528,19 +533,19 @@ impl Workspace {
     /// ours there already shows it. Only our own reading triggers it: an add,
     /// or a re-add after a removal, alone never does.
     fn confirm_joined(&self, channel: &str) -> Result<()> {
-        let me = self.me();
+        let (me, person) = (self.me(), self.my_person());
         let should_write = {
             let store = &self.state().store;
             match (
-                store.owner_membership(channel, &me)?,
+                store.owner_membership(channel, &person)?,
                 sending_key(store, channel).ok(),
             ) {
                 (Some(membership), Some(key)) => {
                     key.generation >= membership.from_generation
-                        && store.private_members(channel, Ending::Left)?.contains(&me)
-                        && !store.has_joined(channel, &me)?
+                        && store.private_members(channel, Ending::Left)?.contains(&person)
+                        && !store.has_joined(channel, &person)?
                         && store.is_covered(channel, &me, store.next_seq(&me)?, key.generation)?
-                        && store.has_read_since_added(channel, &me)?
+                        && store.has_read_since_added(channel, &person)?
                 }
                 _ => false,
             }
@@ -571,7 +576,7 @@ impl Workspace {
     /// An owner who left (only a successor can be one) hands the channel to
     /// the earliest member still in it. Returns whether it did.
     fn pass_on_if_left(&self, channel: &str, workspace_people: &[PublicKey]) -> Result<bool> {
-        let me = self.me();
+        let me = self.my_person();
         let next_owner = {
             let store = &self.state().store;
             let staying = store.private_members(channel, Ending::Left)?;
@@ -594,7 +599,7 @@ impl Workspace {
     /// the channel) is the owner's to make.
     pub(crate) fn write_private_op(&self, channel: &str, op: Op) -> Result<()> {
         match op {
-            Op::Delete { id } if !is_owned_by(&id, &self.me()) => {
+            Op::Delete { id } if !self.is_my_persons(&id)? => {
                 self.ensure_owner(channel)?;
                 self.write_owner_op(channel, |position| PrivateOp::OwnerDelete {
                     id: id.clone(),
@@ -716,6 +721,7 @@ impl Workspace {
     }
 
     fn writing_key(&self, channel: &str) -> Result<StoredKey> {
+        self.ensure_holds_person_secrets()?;
         match private_kind(channel) {
             Some(PrivateKind::Dm) => self.own_dm_key(channel),
             _ => {
@@ -733,14 +739,15 @@ impl Workspace {
         }
     }
 
-    /// The key we write a DM with: the newest one we made ourselves, made
-    /// the first time, and again once someone in the DM has a new person
-    /// key, as the keys so far were granted to one a removed device holds.
-    /// A key someone else made may have reached only some members. Safe
-    /// only while every DM grant this device writes goes to all of the DM's
-    /// current members at once, as here and in `open_dm`.
+    /// The key we write a DM with: the newest one this device made, else one
+    /// another device of our person made; made the first time, and again
+    /// once someone in the DM has a new person key, as the keys so far were
+    /// granted to one a removed device holds. A key someone else made may
+    /// have reached only some members. Safe only while every DM grant our
+    /// devices write goes to all of the DM's current members at once, as
+    /// here and in `open_dm`.
     fn own_dm_key(&self, channel: &str) -> Result<StoredKey> {
-        let me = self.me();
+        let (me, person) = (self.me(), self.my_person());
         let workspace_people = self.current_people()?;
         let members = {
             let store = &self.state().store;
@@ -752,14 +759,16 @@ impl Workspace {
                         counted.is_person_key && !store.is_rekeyed_for(channel, &counted.public)?;
                 }
             }
-            if let Some(key) = store.dm_key_granted_by(channel, &me)?
-                && !has_new_person_key
-            {
-                return Ok(key);
+            if !has_new_person_key {
+                for device in std::iter::once(me).chain(store.devices_of(&person)?) {
+                    if let Some(key) = store.dm_key_granted_by(channel, &device)? {
+                        return Ok(key);
+                    }
+                }
             }
             members
         };
-        ensure!(members.contains(&me), "you aren't a member of this channel");
+        ensure!(members.contains(&person), "you aren't a member of this channel");
         let recipients: Vec<PublicKey> = members
             .iter()
             .copied()
@@ -826,9 +835,9 @@ impl Workspace {
         let mut wraps = Vec::new();
         let mut sealed_to = Vec::new();
         for recipient in recipients {
-            // A linked device can't hold a sealing key until private channels
-            // go by person; one an add named before its link stays listed,
-            // and gets no key, rather than stopping every rotation.
+            // Keys go to people. A device an add named before its link
+            // stays listed, and gets no key of its own, rather than stopping
+            // every rotation: it reads with its person's.
             if self.state().store.person_of(recipient)? != *recipient {
                 continue;
             }
@@ -867,18 +876,14 @@ impl Workspace {
         Ok(makers)
     }
 
-    /// People in the workspace now other than you, named by person, not by
-    /// a linked device.
+    /// People in the workspace now other than you; an id of one of a
+    /// person's devices names that person.
     fn members_to_seal_for(&self, member_ids: &[String]) -> Result<Vec<PublicKey>> {
-        let me = self.me();
+        let me = self.my_person();
         let current = self.current_people()?;
         let mut members = Vec::new();
         for id in member_ids {
-            let member = parse_member_id(id)?;
-            ensure!(
-                self.state().store.person_of(&member)? == member,
-                "that's a linked device: private channels and DMs aren't available on linked devices yet"
-            );
+            let member = self.state().store.person_of(&parse_member_id(id)?)?;
             ensure!(current.contains(&member), "{id} isn't a member of this workspace");
             if member != me && !members.contains(&member) {
                 members.push(member);
@@ -887,13 +892,20 @@ impl Workspace {
         Ok(members)
     }
 
+    /// Whether `id` is content our person created, on any of their devices.
+    fn is_my_persons(&self, id: &str) -> Result<bool> {
+        let state = self.state();
+        let epoch = state.mls.epoch()?;
+        state.store.is_owner(id, &self.me(), epoch)
+    }
+
     fn ensure_owner(&self, channel: &str) -> Result<()> {
         ensure!(
             private_kind(channel) == Some(PrivateKind::Channel),
             "only private channels have owners"
         );
         ensure!(
-            self.state().store.current_owner(channel)? == Some(self.me()),
+            self.state().store.current_owner(channel)? == Some(self.my_person()),
             "only the channel's owner can do that"
         );
         Ok(())

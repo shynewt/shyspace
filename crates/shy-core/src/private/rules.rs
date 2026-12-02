@@ -8,7 +8,6 @@
 //! leaves arrive; content that turns out not to count is undone by a rebuild.
 
 use anyhow::Result;
-use iroh::PublicKey;
 
 use super::{
     crypto::commitment,
@@ -47,11 +46,6 @@ impl Store {
     ) -> Result<Verdict> {
         if body.channel != key.channel || body.generation != key.generation {
             return Ok(Verdict::Void("sealed for another channel or key"));
-        }
-        // Until private channels and DMs go by person, linked devices have
-        // no part in them.
-        if self.is_linked_device_at(&verified.author, verified.epoch)? {
-            return Ok(Verdict::Void("written by a linked device"));
         }
         match private_kind(&body.channel) {
             Some(PrivateKind::Channel) => self.judge_in_channel(verified, body, key),
@@ -143,7 +137,7 @@ impl Store {
                 other => other,
             }),
             PrivateOp::Content(op) => match membership {
-                Verdict::Apply => Ok(judge_content(channel, &verified.author, op, PrivateKind::Channel)),
+                Verdict::Apply => self.judge_content(channel, verified, op, PrivateKind::Channel),
                 other => Ok(other),
             },
             _ => Ok(Verdict::InOwnerTree),
@@ -194,13 +188,14 @@ impl Store {
         if body.generation != 0 {
             return Ok(Verdict::Void("DM keys have no generations"));
         }
-        if !self.dm_members(&body.channel)?.contains(&verified.author) {
+        let person = self.person_at(&verified.author, verified.epoch)?;
+        if !self.dm_members(&body.channel)?.contains(&person) {
             return Ok(Verdict::Void("written by someone outside the DM"));
         }
-        Ok(match &body.op {
-            PrivateOp::Content(op) => judge_content(&body.channel, &verified.author, op, PrivateKind::Dm),
-            _ => Verdict::Void("DMs have no owners or membership changes"),
-        })
+        match &body.op {
+            PrivateOp::Content(op) => self.judge_content(&body.channel, verified, op, PrivateKind::Dm),
+            _ => Ok(Verdict::Void("DMs have no owners or membership changes")),
+        }
     }
 
     /// An op counts only while its author belongs. One sealed with a key
@@ -221,40 +216,53 @@ impl Store {
 
 /// Content stays inside its channel: it names only the channel and its
 /// messages, and changes only what its author may change.
-fn judge_content(channel: &str, author: &PublicKey, op: &Op, kind: PrivateKind) -> Verdict {
-    let is_inside = match op {
-        Op::Message {
-            id,
-            channel: target,
-            reply_to,
-            ..
-        } => {
-            target == channel
-                && is_message_in(id, channel)
-                && is_owned_by(id, author)
-                && reply_to
-                    .as_deref()
-                    .is_none_or(|parent| is_message_in(parent, channel))
-        }
-        Op::Reaction { message, .. } => is_message_in(message, channel),
-        Op::MessageEdit { id, .. } | Op::FileRename { id, .. } | Op::Delete { id } => {
-            is_message_in(id, channel) && is_owned_by(id, author)
-        }
-        Op::ChannelRename { id, .. } => kind == PrivateKind::Channel && id == channel,
-        Op::File { file } => {
-            file.place == channel
-                && is_message_in(&file.id, channel)
-                && is_owned_by(&file.id, author)
-                && file
-                    .message
-                    .as_deref()
-                    .is_none_or(|message| is_message_in(message, channel) && is_owned_by(message, author))
-        }
-        _ => false,
-    };
-    if is_inside {
-        Verdict::Apply
-    } else {
-        Verdict::Void("content that reaches outside its channel")
+impl Store {
+    /// Whether content stays inside its channel and is the author's to
+    /// write: a new message or file names the writing device; an edit,
+    /// rename or delete takes any device of the person who wrote it.
+    fn judge_content(
+        &self,
+        channel: &str,
+        verified: &VerifiedOp,
+        op: &Op,
+        kind: PrivateKind,
+    ) -> Result<Verdict> {
+        let author = &verified.author;
+        let is_persons = |id: &str| self.is_owner(id, author, verified.epoch);
+        let is_inside = match op {
+            Op::Message {
+                id,
+                channel: target,
+                reply_to,
+                ..
+            } => {
+                target == channel
+                    && is_message_in(id, channel)
+                    && is_owned_by(id, author)
+                    && reply_to
+                        .as_deref()
+                        .is_none_or(|parent| is_message_in(parent, channel))
+            }
+            Op::Reaction { message, .. } => is_message_in(message, channel),
+            Op::MessageEdit { id, .. } | Op::FileRename { id, .. } | Op::Delete { id } => {
+                is_message_in(id, channel) && is_persons(id)?
+            }
+            Op::ChannelRename { id, .. } => kind == PrivateKind::Channel && id == channel,
+            Op::File { file } => {
+                file.place == channel
+                    && is_message_in(&file.id, channel)
+                    && is_owned_by(&file.id, author)
+                    && file
+                        .message
+                        .as_deref()
+                        .is_none_or(|message| is_message_in(message, channel) && is_owned_by(message, author))
+            }
+            _ => false,
+        };
+        Ok(if is_inside {
+            Verdict::Apply
+        } else {
+            Verdict::Void("content that reaches outside its channel")
+        })
     }
 }
