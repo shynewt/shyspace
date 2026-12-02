@@ -172,15 +172,17 @@ impl Workspace {
     }
 
     /// Whether the person still asks to remove `device`: a removal naming it
-    /// by one of their devices that is still a member and not frozen.
-    pub(super) fn has_asked_to_remove(&self, device: &iroh::PublicKey) -> Result<bool> {
+    /// by one of their devices that is still a member and not frozen. The
+    /// admin's app acts on such a request even after other commits moved
+    /// the epoch.
+    pub(crate) fn has_asked_to_remove(&self, device: &iroh::PublicKey) -> Result<bool> {
         Ok(!self.live_removals_naming(device)?.is_empty())
     }
 
-    /// Whether the person's removal of `device` is still waiting for the
-    /// admin's app: a live removal written in the current epoch. Once the
-    /// epoch moves and the device is still there, the request was skipped.
-    pub(crate) fn is_being_removed(&self, device: &iroh::PublicKey) -> Result<bool> {
+    /// Whether to show the person's removal of `device` as under way: a live
+    /// removal written in the current epoch. Once the epoch moves and the
+    /// device is still there, the person may ask again.
+    pub(super) fn is_being_removed(&self, device: &iroh::PublicKey) -> Result<bool> {
         let epoch = self.state().mls.epoch()?;
         Ok(self
             .live_removals_naming(device)?

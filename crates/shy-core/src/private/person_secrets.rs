@@ -291,7 +291,7 @@ impl Workspace {
         let devices = self.state().store.devices_of(&self.my_person())?;
         let mut siblings = Vec::new();
         for device in devices {
-            if device != me && current.contains(&device) && !self.is_being_removed(&device)? {
+            if device != me && current.contains(&device) && !self.has_asked_to_remove(&device)? {
                 siblings.push(device);
             }
         }

@@ -420,3 +420,32 @@ async fn a_device_its_person_asked_to_remove_is_handed_nothing() {
     );
     assert!(phone.state().store.sealing_secrets().unwrap().is_empty());
 }
+
+/// A removal request still counts after an unrelated commit moves the
+/// epoch: the admin's app acts on it later all the same, so until then the
+/// device gets nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_asked_to_remove_is_handed_nothing_after_another_commit() {
+    let (root, bucket, admin, bob, _carol, dave) = four_members().await;
+    let phone = link_device(&admin, &bob, &root.path().join("bobs-phone"), &bucket).await;
+    bob.sync().await;
+    bob.remove_my_device(&phone.my_device_id()).await.unwrap();
+    admin.remove_member(&dave.my_id()).await.unwrap();
+
+    phone.sync().await;
+    bob.sync().await;
+    phone.sync().await;
+
+    assert!(
+        admin.state().mls.is_member(&phone.me()).unwrap(),
+        "not removed yet"
+    );
+    assert!(
+        bob.state()
+            .store
+            .secrets_given_to(&phone.me())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(phone.state().store.sealing_secrets().unwrap().is_empty());
+}
