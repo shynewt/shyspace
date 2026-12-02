@@ -562,3 +562,42 @@ async fn a_device_its_person_asked_to_remove_gets_no_new_person_key() {
         assert!(!given.contains(&new.public));
     }
 }
+
+/// The same after an unrelated commit between the removal request and the
+/// new person key: the admin's app still acts on the request later.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_asked_to_remove_gets_no_new_person_key_after_another_commit() {
+    let (root, bucket, [admin, bob, carol, dave, tablet, phone]) = bob_with_two_more_devices().await;
+    let spare = link_device(&admin, &bob, &root.path().join("bobs-spare"), &bucket).await;
+    sync_all(&[&admin, &bob, &carol, &dave, &tablet, &phone, &spare]).await;
+    admin.remove_devices(&[spare.my_device_id()]).await.unwrap();
+    let (first, second) = if bob.me().as_bytes() < tablet.me().as_bytes() {
+        (&bob, &tablet)
+    } else {
+        (&tablet, &bob)
+    };
+    second
+        .receive_heartbeat(&first.heartbeat(PresenceState::Online).unwrap())
+        .unwrap();
+    second.sync().await;
+    second.remove_my_device(&phone.my_device_id()).await.unwrap();
+    second.sync().await;
+    admin.remove_member(&dave.my_id()).await.unwrap();
+
+    first.sync().await;
+    second.sync().await;
+    first.sync().await;
+    phone.sync().await;
+
+    assert!(
+        admin.state().mls.is_member(&phone.me()).unwrap(),
+        "not removed yet"
+    );
+    let new = counted(first, &bob.me());
+    assert!(new.is_person_key && holds(first, &new.public) && holds(second, &new.public));
+    assert!(!holds(&phone, &new.public));
+    for device in [first, second] {
+        let given = device.state().store.secrets_given_to(&phone.me()).unwrap();
+        assert!(!given.contains(&new.public));
+    }
+}
