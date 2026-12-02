@@ -181,8 +181,19 @@ impl Workspace {
     }
 
     fn rotate(&self, channel: &str, removing: Option<PublicKey>) -> Result<()> {
+        self.rotate_granting_history(channel, removing, &[])
+    }
+
+    /// Rotates `channel`'s key, and grants every earlier key too to
+    /// `history_for`, people whose new person key holds none of them.
+    fn rotate_granting_history(
+        &self,
+        channel: &str,
+        removing: Option<PublicKey>,
+        history_for: &[PublicKey],
+    ) -> Result<()> {
         self.ensure_owner(channel)?;
-        let (recipients, generation, last_seq) = {
+        let (recipients, generation, last_seq, history) = {
             let store = &self.state().store;
             let recipients: Vec<PublicKey> = store
                 .private_members(channel, Ending::Left)?
@@ -190,13 +201,29 @@ impl Workspace {
                 .filter(|member| Some(*member) != removing)
                 .collect();
             let last_seq = removing.map(|member| store.last_seq(&member)).transpose()?;
-            (recipients, store.latest_generation(channel)? + 1, last_seq)
+            let history: Vec<(u64, ChannelKey)> = store
+                .vouched_keys(channel)?
+                .into_iter()
+                .map(|key| (key.generation, key.key))
+                .collect();
+            (
+                recipients,
+                store.latest_generation(channel)? + 1,
+                last_seq,
+                history,
+            )
         };
         let key = new_channel_key();
         let commitment = commitment(&key);
         // Written together: a rotation that doesn't go through leaves no key
         // granted behind.
-        let grant = || self.grant_makers(channel, &[(generation, key)], &recipients, &[]);
+        let grant = || {
+            let mut makers = self.grant_makers(channel, &[(generation, key)], &recipients, &[])?;
+            if !history_for.is_empty() {
+                makers.extend(self.grant_makers(channel, &history, history_for, &[])?);
+            }
+            Ok(makers)
+        };
         let rotation = |position| match (removing, last_seq) {
             (Some(member), Some(last_seq)) => PrivateOp::Remove {
                 member,
@@ -448,7 +475,36 @@ impl Workspace {
         if self.state().store.owes_a_rotation_for_a_dropped_add(channel)? {
             self.rotate(channel, None)?;
         }
+        let with_new_keys = self.people_with_a_new_person_key(channel, workspace_people)?;
+        if !with_new_keys.is_empty() {
+            self.rotate_granting_history(channel, None, &with_new_keys)?;
+        }
         Ok(())
+    }
+
+    /// The people in `channel` whose person key, made after one of their
+    /// devices was removed, this device hasn't granted the channel's newest
+    /// key to: the keys so far were granted to a key the removed device
+    /// holds.
+    fn people_with_a_new_person_key(
+        &self,
+        channel: &str,
+        workspace_people: &[PublicKey],
+    ) -> Result<Vec<PublicKey>> {
+        let store = &self.state().store;
+        let mut people = Vec::new();
+        for member in store.private_members(channel, Ending::Left)? {
+            if !workspace_people.contains(&member) {
+                continue;
+            }
+            if let Some(counted) = store.counted_person_key(&member)?
+                && counted.is_person_key
+                && !store.is_rekeyed_for(channel, &counted.public)?
+            {
+                people.push(member);
+            }
+        }
+        Ok(people)
     }
 
     /// Writes a leave again under a chain key if one we wrote turned out
@@ -668,26 +724,42 @@ impl Workspace {
                     !store.may_have_been_removed(channel, &self.my_person())?,
                     "You may have been removed from this channel."
                 );
+                ensure!(
+                    store.holds_newest_key(channel)?,
+                    "Waiting for this channel's newest key."
+                );
                 sending_key(store, channel)
             }
         }
     }
 
-    /// The key we write a DM with: one we made ourselves, made the first
-    /// time. A key someone else made may have reached only some members.
-    /// Safe only while every DM grant this device writes goes to all of the
-    /// DM's current members at once, as here and in `open_dm`.
+    /// The key we write a DM with: the newest one we made ourselves, made
+    /// the first time, and again once someone in the DM has a new person
+    /// key, as the keys so far were granted to one a removed device holds.
+    /// A key someone else made may have reached only some members. Safe
+    /// only while every DM grant this device writes goes to all of the DM's
+    /// current members at once, as here and in `open_dm`.
     fn own_dm_key(&self, channel: &str) -> Result<StoredKey> {
         let me = self.me();
+        let workspace_people = self.current_people()?;
         let members = {
             let store = &self.state().store;
-            if let Some(key) = store.dm_key_granted_by(channel, &me)? {
+            let members = store.dm_members(channel)?;
+            let mut has_new_person_key = false;
+            for member in members.iter().filter(|member| workspace_people.contains(member)) {
+                if let Some(counted) = store.counted_person_key(member)? {
+                    has_new_person_key |=
+                        counted.is_person_key && !store.is_rekeyed_for(channel, &counted.public)?;
+                }
+            }
+            if let Some(key) = store.dm_key_granted_by(channel, &me)?
+                && !has_new_person_key
+            {
                 return Ok(key);
             }
-            store.dm_members(channel)?
+            members
         };
         ensure!(members.contains(&me), "you aren't a member of this channel");
-        let workspace_people = self.current_people()?;
         let recipients: Vec<PublicKey> = members
             .iter()
             .copied()
@@ -735,7 +807,10 @@ impl Workspace {
     }
 
     /// The grants that wrap each key for each recipient, in as many ops as
-    /// it takes, to be written together with what they belong to.
+    /// it takes, to be written together with what they belong to. Each
+    /// recipient's key is sealed to the key counted as their person's; the
+    /// first grant also notes, on this device only, that `channel`'s newest
+    /// key reached each of those keys, as every caller grants it.
     fn grant_makers(
         &self,
         channel: &str,
@@ -749,6 +824,7 @@ impl Workspace {
             granter: &me,
         };
         let mut wraps = Vec::new();
+        let mut sealed_to = Vec::new();
         for recipient in recipients {
             // A linked device can't hold a sealing key until private channels
             // go by person; one an add named before its link stays listed,
@@ -759,8 +835,9 @@ impl Workspace {
             let public = self
                 .state()
                 .store
-                .sealing_key_of(recipient)?
-                .context("someone hasn't updated shyspace yet, so they can't join private channels")?;
+                .counted_person_key(recipient)?
+                .context("someone hasn't updated shyspace yet, so they can't join private channels")?
+                .public;
             for (generation, key) in keys {
                 let grant = GrantBody {
                     channel: channel.to_owned(),
@@ -770,14 +847,24 @@ impl Workspace {
                 };
                 wraps.push(wrap_key(granting, &public, &postcard::to_stdvec(&grant)?)?);
             }
+            sealed_to.push(public);
         }
-        Ok(wraps
-            .chunks(MAX_WRAPS_PER_GRANT)
-            .map(|chunk| {
-                let wraps = chunk.to_vec();
-                Box::new(move |_: &Store, _: u64| Ok(Op::KeyGrant { wraps })) as OpMaker<'static>
-            })
-            .collect())
+        let mut makers: Vec<OpMaker<'static>> = Vec::new();
+        for (index, chunk) in wraps.chunks(MAX_WRAPS_PER_GRANT).enumerate() {
+            let wraps = chunk.to_vec();
+            let noted = match index {
+                0 => std::mem::take(&mut sealed_to),
+                _ => Vec::new(),
+            };
+            let channel = channel.to_owned();
+            makers.push(Box::new(move |store: &Store, _: u64| {
+                for public in &noted {
+                    store.record_rekeyed_for(&channel, public)?;
+                }
+                Ok(Op::KeyGrant { wraps })
+            }));
+        }
+        Ok(makers)
     }
 
     /// People in the workspace now other than you, named by person, not by

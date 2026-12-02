@@ -181,6 +181,12 @@ pub enum Op {
     PersonSecrets {
         wraps: Vec<crate::private::person_secrets::SecretsWrap>,
     },
+    /// A new key for the author's person, made after one of their devices
+    /// was removed, with its secret wrapped to each remaining sibling.
+    PersonKey {
+        public: Vec<u8>,
+        wraps: Vec<crate::private::person_secrets::SecretsWrap>,
+    },
 }
 
 const MAX_LOOK_NAME_CHARS: usize = 24;
@@ -257,7 +263,8 @@ impl Op {
             | Op::WorkspaceLook { .. }
             | Op::DeviceChange { .. }
             | Op::DeviceKey { .. }
-            | Op::PersonSecrets { .. } => Vec::new(),
+            | Op::PersonSecrets { .. }
+            | Op::PersonKey { .. } => Vec::new(),
         }
     }
 }

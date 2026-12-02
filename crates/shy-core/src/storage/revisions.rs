@@ -120,6 +120,7 @@ impl Store {
             | Op::DeviceChange { .. }
             | Op::DeviceKey { .. }
             | Op::PersonSecrets { .. }
+            | Op::PersonKey { .. }
             | Op::File { .. } => {
                 return Ok(false);
             }

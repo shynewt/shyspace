@@ -24,6 +24,7 @@ const PERSONAL_TABLES: &[&str] = &[
     "pending_links",
     "device_platforms",
     "device_notices",
+    "rekeyed_for",
 ];
 
 /// Everything a snapshot leaves out: what replaying the bucket gives back

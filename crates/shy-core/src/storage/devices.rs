@@ -187,6 +187,28 @@ impl Store {
         Ok(false)
     }
 
+    /// The epochs in which one of `person`'s devices stopped being a member,
+    /// earliest first.
+    pub fn device_removal_epochs(&self, person: &PublicKey) -> Result<Vec<u64>> {
+        let latest: Option<u64> = self
+            .db
+            .query_row("SELECT MAX(epoch) FROM epoch_members", [], |row| row.get(0))?;
+        let Some(latest) = latest else {
+            return Ok(Vec::new());
+        };
+        let mut removals = Vec::new();
+        for device in self.devices_of(person)? {
+            if let Some(last) = self.last_member_epoch(&device)?
+                && last < latest
+            {
+                removals.push(last + 1);
+            }
+        }
+        removals.sort_unstable();
+        removals.dedup();
+        Ok(removals)
+    }
+
     /// Whether `key` can be named as a person in an op of `epoch` (an add, a
     /// creation, a DM's members): it belonged to the workspace in some epoch
     /// up to then, and wasn't a linked device by then.

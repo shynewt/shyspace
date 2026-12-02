@@ -90,9 +90,10 @@ impl Store {
             Op::Sealed { payload } => self.apply_sealed(verified, payload, context),
             Op::DeviceChange { change } => self.apply_device_change(verified, change, context),
             Op::PersonSecrets { wraps } => self.apply_person_secrets(verified, wraps, context),
+            Op::PersonKey { public, wraps } => self.apply_person_key(verified, public, wraps, context),
             Op::SealingKey { public } => {
                 let applied = self.apply_plainly(verified)?;
-                self.reopen_secrets_naming(verified, public, context)?;
+                self.reopen_secrets_naming(&verified.author, public, context)?;
                 Ok(applied)
             }
             _ => self.apply_plainly(verified),
@@ -363,7 +364,7 @@ impl Store {
                 self.put_device_key(&verified.author, public, lamport)?;
                 return Ok(None);
             }
-            Op::PersonSecrets { .. } => {
+            Op::PersonSecrets { .. } | Op::PersonKey { .. } => {
                 return Err(rule_violation("a person's secrets inside another op"));
             }
         }))

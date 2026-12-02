@@ -66,10 +66,17 @@ pub enum PrivateAccess {
 /// each for a different device, each naming at most so many well-formed
 /// keys, once each, with bounded sealed bytes.
 pub fn is_well_formed(wraps: &[SecretsWrap]) -> bool {
+    !wraps.is_empty() && are_bounded(wraps)
+}
+
+/// Whether `wraps` keep within an op's limits: at most so many, each for a
+/// different device, each naming at most so many well-formed keys, once
+/// each, with bounded sealed bytes.
+pub(super) fn are_bounded(wraps: &[SecretsWrap]) -> bool {
     let mut receivers: Vec<&[u8; 32]> = wraps.iter().map(|wrap| wrap.receiver.as_bytes()).collect();
     receivers.sort_unstable();
     receivers.dedup();
-    (1..=MAX_SECRETS_WRAPS).contains(&wraps.len())
+    wraps.len() <= MAX_SECRETS_WRAPS
         && receivers.len() == wraps.len()
         && wraps.iter().all(|wrap| {
             let mut publics: Vec<&Vec<u8>> = wrap.publics.iter().collect();
@@ -83,6 +90,29 @@ pub fn is_well_formed(wraps: &[SecretsWrap]) -> bool {
                     .all(|public| is_valid_sealing_public_key(public))
                 && wrap.sealed.kem_output.len() + wrap.sealed.ciphertext.len() <= MAX_SEALED_LEN
         })
+}
+
+/// Seals `pairs`, some of a person's secrets, to `receiver`'s device-only
+/// key.
+pub(crate) fn seal_secrets(
+    handing: Handing<'_>,
+    receiver: PublicKey,
+    receiver_key: &[u8],
+    pairs: &[&SealingKeyPair],
+) -> Result<SecretsWrap> {
+    let secrets: Vec<SealedSecret> = pairs
+        .iter()
+        .map(|pair| SealedSecret {
+            public: pair.public.clone(),
+            secret: pair.secret.to_vec(),
+        })
+        .collect();
+    let plaintext = Zeroizing::new(postcard::to_stdvec(&secrets)?);
+    Ok(SecretsWrap {
+        receiver,
+        publics: pairs.iter().map(|pair| pair.public.clone()).collect(),
+        sealed: seal_person_secrets(handing, receiver_key, &plaintext)?,
+    })
 }
 
 impl Store {
@@ -119,16 +149,16 @@ impl Store {
         Ok(Applied::default())
     }
 
-    /// When `verified`, a person's sealing key, belongs to this device's
-    /// person, opens again the wraps handed to this device that name it: they
-    /// may have arrived before it.
+    /// When `public`, a key that counts as `person`'s, is this device's
+    /// person's, opens again the wraps handed to this device that name it:
+    /// they may have arrived before it.
     pub(crate) fn reopen_secrets_naming(
         &self,
-        verified: &VerifiedOp,
+        person: &PublicKey,
         public: &[u8],
         context: ApplyContext<'_>,
     ) -> Result<()> {
-        if self.person_of(&context.me)? != verified.author {
+        if self.person_of(&context.me)? != *person {
             return Ok(());
         }
         for (author, seq) in self.ops_giving(&context.me, public)? {
@@ -148,7 +178,7 @@ impl Store {
     /// Opens `wrap` with this device's device-only keys and keeps each secret
     /// that is the secret half of a key that once counted as `person`'s.
     /// Returns whether it kept a new one.
-    fn take_person_secrets(
+    pub(super) fn take_person_secrets(
         &self,
         writer: &PublicKey,
         person: &PublicKey,
@@ -203,10 +233,12 @@ impl Store {
 
 impl Workspace {
     /// A person's secrets reaching their devices: this device announces its
-    /// device-only key once its person has linked a device, and hands each
+    /// device-only key once its person has linked a device, makes a new
+    /// person key after a device removal when it's its turn, and hands each
     /// sibling the person secrets it hasn't been handed yet.
     pub(crate) fn tend_person_secrets(&self) -> Result<()> {
         self.announce_device_key()?;
+        self.write_person_key_if_owed()?;
         self.hand_secrets_to_siblings()
     }
 
@@ -218,8 +250,8 @@ impl Workspace {
             return Ok(PrivateAccess::NotAdded);
         }
         let person = self.my_person();
-        let holds_it = match state.store.sealing_key_of(&person)? {
-            Some(public) => state.store.has_sealing_secret(&public)?,
+        let holds_it = match state.store.counted_person_key(&person)? {
+            Some(counted) => state.store.has_sealing_secret(&counted.public)?,
             None => false,
         };
         Ok(match holds_it {
@@ -292,19 +324,7 @@ impl Workspace {
                 let missing: Vec<&SealingKeyPair> =
                     held.iter().filter(|pair| !given.contains(&pair.public)).collect();
                 for chunk in missing.chunks(MAX_SECRETS_PER_WRAP) {
-                    let secrets: Vec<SealedSecret> = chunk
-                        .iter()
-                        .map(|pair| SealedSecret {
-                            public: pair.public.clone(),
-                            secret: pair.secret.to_vec(),
-                        })
-                        .collect();
-                    let plaintext = Zeroizing::new(postcard::to_stdvec(&secrets)?);
-                    let wrap = SecretsWrap {
-                        receiver: sibling,
-                        publics: chunk.iter().map(|pair| pair.public.clone()).collect(),
-                        sealed: seal_person_secrets(handing, &receiver_key, &plaintext)?,
-                    };
+                    let wrap = seal_secrets(handing, sibling, &receiver_key, chunk)?;
                     handouts.push(Op::PersonSecrets { wraps: vec![wrap] });
                 }
             }

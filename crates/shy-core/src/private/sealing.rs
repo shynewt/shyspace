@@ -20,6 +20,8 @@ impl Workspace {
                 return Ok(());
             }
             let newest = match state.store.sealing_secrets()?.into_iter().next() {
+                // A sibling's person key is never announced this way.
+                Some(pair) if state.store.is_person_key(&pair.public)? => return Ok(()),
                 Some(pair) => pair.public,
                 None => {
                     let pair = new_sealing_key_pair()?;

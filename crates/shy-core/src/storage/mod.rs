@@ -59,7 +59,7 @@ pub use revisions::ItemKind;
 pub(crate) use schema::migration_count;
 pub(crate) use schema::{VIEW_RULES, VIEW_RULES_META};
 pub use sealed::WaitingSealed;
-pub use sealing::SecretKind;
+pub use sealing::{CountedKey, SecretKind};
 pub use sections::BUILTIN_SECTION;
 pub use snapshot::{snapshot_database, snapshot_store_without_content};
 pub use threads::Reply;
@@ -294,6 +294,25 @@ fn to_public_key(bytes: Vec<u8>) -> Result<PublicKey> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A store that ran the migrations up to person secrets, but not the
+    /// person keys', gets their tables when it opens.
+    #[test]
+    fn a_store_from_before_person_keys_gets_their_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        let store = Store::open(&path, TEST_DB_KEY).unwrap();
+        store.execute_for_test("DROP TABLE person_keys");
+        store.execute_for_test("DROP TABLE rekeyed_for");
+        store.execute_for_test(&format!("PRAGMA user_version = {}", migration_count() - 1));
+        drop(store);
+
+        let store = Store::open(&path, TEST_DB_KEY).unwrap();
+
+        let person = iroh::SecretKey::from_bytes(&[7; 32]).public();
+        assert!(store.counted_person_key(&person).unwrap().is_none());
+        assert!(!store.is_rekeyed_for("channel", b"public").unwrap());
+    }
 
     #[test]
     fn a_failing_step_inside_a_transaction_undoes_only_its_own_writes() {

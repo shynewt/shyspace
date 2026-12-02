@@ -25,6 +25,7 @@ mod notifications;
 mod owner_tree;
 mod page_cursors;
 mod page_mentions;
+mod person_keys;
 mod person_secrets;
 mod presence;
 mod previews;

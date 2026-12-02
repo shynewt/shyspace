@@ -354,13 +354,13 @@ impl Store {
         Ok(keys)
     }
 
-    /// The first DM key we got in a grant signed by `granter`.
+    /// The newest DM key we got in a grant signed by `granter`.
     pub(crate) fn dm_key_granted_by(&self, channel: &str, granter: &PublicKey) -> Result<Option<StoredKey>> {
         let key: Option<Vec<u8>> = self
             .db
             .query_row(
                 "SELECT key FROM private_keys WHERE channel = ? AND generation = 0 AND origin_author = ?
-                 ORDER BY origin_seq LIMIT 1",
+                 ORDER BY origin_seq DESC LIMIT 1",
                 params![channel, granter.as_bytes()],
                 |row| row.get(0),
             )

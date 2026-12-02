@@ -30,6 +30,7 @@ const MIGRATIONS: &[&str] = &[
     PRIVATE_APPLIED_KEYS,
     PRIVATE_DEVICE_CUTS,
     PERSON_SECRETS,
+    PERSON_KEYS,
 ];
 
 /// Which secrets are a person's and which a device's own; each device's
@@ -43,6 +44,16 @@ CREATE TABLE person_publics (person BLOB NOT NULL, public BLOB NOT NULL, PRIMARY
 CREATE TABLE secrets_given (
     receiver BLOB NOT NULL, public BLOB NOT NULL, origin_author BLOB NOT NULL, origin_seq INTEGER NOT NULL,
     PRIMARY KEY (receiver, public, origin_author, origin_seq));
+"#;
+
+/// The person keys written after a device removal, a view; and this
+/// device's own record of the person keys it granted a channel's or DM's
+/// newest key to, which survives rebuilds.
+const PERSON_KEYS: &str = r#"
+CREATE TABLE person_keys (
+    person BLOB NOT NULL, public BLOB NOT NULL, author BLOB NOT NULL, seq INTEGER NOT NULL,
+    epoch INTEGER NOT NULL, PRIMARY KEY (author, seq));
+CREATE TABLE rekeyed_for (channel TEXT NOT NULL, public BLOB NOT NULL, PRIMARY KEY (channel, public));
 "#;
 
 /// The epoch of the op that made each ownership, add and closure, so

@@ -46,6 +46,7 @@ pub(super) const SHARED_VIEW_TABLES: &[&str] = &[
     "device_keys",
     "person_publics",
     "secrets_given",
+    "person_keys",
     "files",
     "profile_pictures",
     "file_names",
