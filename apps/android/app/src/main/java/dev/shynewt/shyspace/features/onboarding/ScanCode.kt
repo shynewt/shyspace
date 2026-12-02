@@ -26,10 +26,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Observer
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.shynewt.shyspace.R
 import dev.shynewt.shyspace.ui.theme.LocalShyColors
 import dev.shynewt.shyspace.ui.theme.ShyTheme
 import java.util.concurrent.Executors
@@ -146,7 +150,11 @@ internal fun Viewfinder(surfaceRequest: SurfaceRequest?, modifier: Modifier) {
     ShyTheme(isDark = true) {
         val colors = LocalShyColors.current.palette
         val shape = MaterialTheme.shapes.large
-        Box(contentAlignment = Alignment.Center, modifier = modifier.clip(shape).background(colors.bg)) {
+        val description = stringResource(R.string.camera_view)
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = modifier.clip(shape).background(colors.bg).semantics { contentDescription = description },
+        ) {
             surfaceRequest?.let { request -> CameraXViewfinder(surfaceRequest = request, modifier = Modifier.fillMaxSize()) }
             Box(modifier = Modifier.fillMaxSize(AIM_FRACTION).border(2.dp, colors.text, shape))
         }

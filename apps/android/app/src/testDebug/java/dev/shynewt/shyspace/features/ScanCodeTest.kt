@@ -9,6 +9,7 @@ import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.camera.core.CameraState
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.hapticfeedback.HapticFeedback
@@ -18,6 +19,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -26,11 +28,14 @@ import androidx.core.app.ActivityOptionsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import dev.shynewt.shyspace.features.onboarding.LinkScreen
 import dev.shynewt.shyspace.features.onboarding.LinkStep
-import dev.shynewt.shyspace.features.onboarding.Scanner
 import dev.shynewt.shyspace.features.onboarding.RepeatedCodes
+import dev.shynewt.shyspace.features.onboarding.Scanner
 import dev.shynewt.shyspace.features.onboarding.codeToHandOn
 import dev.shynewt.shyspace.features.onboarding.isCameraUnusable
 import dev.shynewt.shyspace.ui.theme.ShyTheme
@@ -52,13 +57,16 @@ class ScanCodeTest {
     val compose = createComposeRule()
 
     /** Android's permission dialog, answered at once with [isGranted]; counts how often it was asked. */
-    private class PermissionAnswer(private val isGranted: Boolean) : ActivityResultRegistryOwner {
+    private class PermissionAnswer(private val isGranted: Boolean?) : ActivityResultRegistryOwner {
         var asked = 0
 
         override val activityResultRegistry = object : ActivityResultRegistry() {
             override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?) {
                 asked++
-                dispatchResult(requestCode, isGranted)
+                // Null: Android is still asking.
+                val answer = isGranted ?: return
+                if (answer) shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.CAMERA)
+                dispatchResult(requestCode, answer)
             }
         }
     }
@@ -94,26 +102,37 @@ class ScanCodeTest {
 
     private fun grantCamera() = shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.CAMERA)
 
-    private fun show(answer: PermissionAnswer, scanner: Scanner = idleCamera) {
-        compose.setContent {
-            CompositionLocalProvider(
-                LocalActivityResultRegistryOwner provides answer,
-                LocalHapticFeedback provides vibrations,
-                LocalLifecycleOwner provides screen,
-            ) {
-                ShyTheme(isDark = false) {
-                    LinkScreen(
-                        step = LinkStep.EnterCode(),
-                        isLinkCode = { it.startsWith("shy-link") },
-                        onCodeChange = {},
-                        onCodeSubmitted = { found += it },
-                        onStartAgain = {},
-                        onBack = {},
-                        scanner = scanner,
-                    )
-                }
+    private fun show(answer: PermissionAnswer, step: LinkStep.EnterCode = LinkStep.EnterCode(), scanner: Scanner = idleCamera) {
+        compose.setContent { Screen(answer, scanner, step) }
+    }
+
+    /** The screen, its view models kept by [viewModels] when given, as an app's run keeps them. */
+    @Composable
+    private fun Screen(answer: PermissionAnswer, scanner: Scanner, step: LinkStep.EnterCode, viewModels: ViewModelStoreOwner? = null) {
+        val owner = viewModels ?: checkNotNull(LocalViewModelStoreOwner.current) { "the test activity keeps view models" }
+        CompositionLocalProvider(
+            LocalActivityResultRegistryOwner provides answer,
+            LocalHapticFeedback provides vibrations,
+            LocalLifecycleOwner provides screen,
+            LocalViewModelStoreOwner provides owner,
+        ) {
+            ShyTheme(isDark = false) {
+                LinkScreen(
+                    step = step,
+                    isLinkCode = { it.startsWith("shy-link") },
+                    onCodeChange = {},
+                    onCodeSubmitted = { found += it },
+                    onStartAgain = {},
+                    onBack = {},
+                    scanner = scanner,
+                )
             }
         }
+    }
+
+    /** One run of the app's view models; a new one stands for the app started again by Android. */
+    private class AppRun : ViewModelStoreOwner {
+        override val viewModelStore = ViewModelStore()
     }
 
     @Test
@@ -144,7 +163,7 @@ class ScanCodeTest {
         show(PermissionAnswer(isGranted = true))
 
         compose.onNodeWithContentDescription(
-            "In shyspace on your computer, click your name at the bottom left, then Settings, Devices, and Link a device.",
+            "In shyspace on your computer, click your name at the bottom left, then Settings, Devices, and Link a device. If the sidebar is hidden, show it first.",
         ).assertExists()
     }
 
@@ -271,6 +290,56 @@ class ScanCodeTest {
         assertEquals(true, isCameraUnusable(CameraState.create(CameraState.Type.CLOSED, CameraState.StateError.create(CameraState.ERROR_CAMERA_DISABLED))))
         assertEquals(true, isCameraUnusable(CameraState.create(CameraState.Type.CLOSED, CameraState.StateError.create(CameraState.ERROR_CAMERA_FATAL_ERROR))))
         assertEquals(false, isCameraUnusable(CameraState.create(CameraState.Type.OPENING, CameraState.StateError.create(CameraState.ERROR_OTHER_RECOVERABLE_ERROR))))
+    }
+
+    @Test
+    fun whileAndroidAsksForTheCameraItsDarkWindowSaysWhatItIs() {
+        show(PermissionAnswer(isGranted = null))
+
+        compose.onNodeWithContentDescription("Camera. Hold the code inside the frame.").assertExists()
+    }
+
+    @Test
+    fun aCodeThatWontDoSaysWhyWhileTheCameraGoesOnScanning() {
+        grantCamera()
+
+        show(PermissionAnswer(isGranted = true), step = LinkStep.EnterCode(problem = "This code has run out. Make a new one on your computer."))
+
+        compose.onNodeWithText("This code has run out. Make a new one on your computer.").assert(isAnnounced)
+        compose.onNodeWithText("camera").assertExists()
+    }
+
+    @Test
+    fun aTurnedScreenDoesNotAskForTheCameraAgain() {
+        val answer = PermissionAnswer(isGranted = true)
+        val run = AppRun()
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent { Screen(answer, idleCamera, LinkStep.EnterCode(), viewModels = run) }
+        compose.onNodeWithText("camera").assertExists()
+
+        restoration.emulateSavedInstanceStateRestore()
+
+        compose.onNodeWithText("camera").assertExists()
+        assertEquals(1, answer.asked)
+    }
+
+    @Test
+    fun aScreenBroughtBackAfterCameraAccessWasTakenAwayAsksAgain() {
+        val answer = PermissionAnswer(isGranted = true)
+        var run = AppRun()
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent { Screen(answer, idleCamera, LinkStep.EnterCode(), viewModels = run) }
+        compose.onNodeWithText("camera").assertExists()
+
+        // Taking camera access away in the system's settings ends the app; Android brings the
+        // screen back from its saved state in a new run.
+        shadowOf(RuntimeEnvironment.getApplication()).denyPermissions(Manifest.permission.CAMERA)
+        run = AppRun()
+        restoration.emulateSavedInstanceStateRestore()
+
+        compose.waitForIdle()
+        assertEquals(2, answer.asked)
+        compose.onNodeWithText("camera").assertExists()
     }
 
     private val isAnnounced = SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)

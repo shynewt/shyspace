@@ -17,14 +17,15 @@
     <string name="for_developers">For developers</string>
     <string name="link_scan_title">Scan the code on your computer</string>
     <string name="link_paste_title">Paste the code from your computer</string>
-    <string name="link_where">In shyspace on your computer: &lt;b&gt;your name&lt;/b&gt; (bottom left) › &lt;b&gt;Settings&lt;/b&gt; › &lt;b&gt;Devices&lt;/b&gt; › &lt;b&gt;Link a device&lt;/b&gt;</string>
-    <string name="link_where_spoken">In shyspace on your computer, click your name at the bottom left, then Settings, Devices, and Link a device.</string>
+    <string name="link_where">In shyspace on your computer: &lt;b&gt;your name&lt;/b&gt; (bottom left) › &lt;b&gt;Settings&lt;/b&gt; › &lt;b&gt;Devices&lt;/b&gt; › &lt;b&gt;Link a device&lt;/b&gt;. If the sidebar is hidden, show it first.</string>
+    <string name="link_where_spoken">In shyspace on your computer, click your name at the bottom left, then Settings, Devices, and Link a device. If the sidebar is hidden, show it first.</string>
     <string name="paste_instead">Paste the code instead</string>
     <string name="scan_instead">Scan the code instead</string>
     <string name="paste_code">Paste the code</string>
     <string name="link_code">Or type it here</string>
     <string name="camera_refused">Camera access is off.</string>
     <string name="allow_camera">Allow camera</string>
+    <string name="camera_view">Camera. Hold the code inside the frame.</string>
     <string name="camera_unavailable">The camera is busy or unavailable.</string>
     <string name="link_connecting_title">Connecting to your computer</string>
     <string name="link_connecting">This takes a few seconds.</string>

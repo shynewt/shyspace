@@ -48,10 +48,21 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.shynewt.shyspace.R
 import dev.shynewt.shyspace.ui.theme.LocalShyColors
 import kotlinx.coroutines.launch
+
+/**
+ * Whether the camera was asked for in this run of the app. A turned screen keeps it, so Android
+ * doesn't ask twice; a screen brought back after the app was ended (as taking camera access away
+ * does) asks again rather than wait dark.
+ */
+internal class CameraRequest : ViewModel() {
+    var hasAsked = false
+}
 
 /** How the code comes in: through the camera, or pasted or typed. */
 private enum class CodeWay { Scan, Paste }
@@ -79,7 +90,7 @@ internal fun ColumnScope.EnterLinkCode(
     var way by rememberSaveable { mutableStateOf(if (hasCamera) CodeWay.Scan else CodeWay.Paste) }
     var cameraProblem by rememberSaveable { mutableStateOf(if (hasCamera) null else CameraProblem.Unavailable) }
     var isCameraAllowed by remember { mutableStateOf(isCameraGranted(context)) }
-    var hasAskedForCamera by rememberSaveable { mutableStateOf(false) }
+    val cameraRequest = viewModel { CameraRequest() }
     val askForCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { isGranted ->
         isCameraAllowed = isGranted
         if (isGranted) {
@@ -100,8 +111,8 @@ internal fun ColumnScope.EnterLinkCode(
         onPauseOrDispose {}
     }
     LaunchedEffect(way, isCameraAllowed) {
-        if (way != CodeWay.Scan || isCameraAllowed || hasAskedForCamera) return@LaunchedEffect
-        hasAskedForCamera = true
+        if (way != CodeWay.Scan || isCameraAllowed || cameraRequest.hasAsked) return@LaunchedEffect
+        cameraRequest.hasAsked = true
         askForCamera.launch(Manifest.permission.CAMERA)
     }
     val allowCamera: () -> Unit = {
