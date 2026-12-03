@@ -125,6 +125,129 @@ async fn a_devices_earliest_op_for_a_position_wins_even_when_it_opens_last() {
     assert_eq!(op_at(&carol, &channel, 3), op_of(&ops[2], &bob));
 }
 
+/// Bob's channel with Carol and Dave, its first key, and Bob's rotation
+/// taking position 2, as Carol has it.
+async fn a_rotated_channel() -> ([Workspace; 4], String, StoredKey, Envelope) {
+    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob
+        .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
+        .unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let first = newest_key(&bob, &channel);
+    let rotation = Forger::new(&bob).seal_private(
+        &first,
+        PrivateOp::Rotate {
+            generation: 2,
+            commitment: commitment(&new_channel_key()),
+            position: 2,
+        },
+    );
+    carol.receive(rotation.clone()).unwrap();
+    carol.finish_view_work().unwrap();
+    assert_eq!(op_at(&carol, &channel, 2), op_of(&rotation, &bob));
+    ([admin, bob, carol, dave], channel, first, rotation)
+}
+
+/// `envelope`, given to `member` after `holder` took `position`, counts
+/// for nothing and owes no rebuild.
+fn assert_void_without_rebuild(
+    member: &Workspace,
+    channel: &str,
+    position: u64,
+    holder: (iroh::PublicKey, u64),
+    envelope: Envelope,
+) {
+    member.receive(envelope).unwrap();
+    assert!(
+        !member.state().store.has_view_rebuild_pending().unwrap(),
+        "no rebuild owed"
+    );
+    member.finish_view_work().unwrap();
+    assert_eq!(op_at(member, channel, position), holder);
+}
+
+/// An op for a taken position from another device never replaces the op
+/// there, however early in its own log it comes.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_devices_op_for_a_taken_position_is_void() {
+    let ([_admin, bob, carol, dave], channel, first, rotation) = a_rotated_channel().await;
+    let by_dave = Forger::new(&dave).seal_private(
+        &first,
+        PrivateOp::Rotate {
+            generation: 2,
+            commitment: commitment(&new_channel_key()),
+            position: 2,
+        },
+    );
+    assert!(by_dave.seq < rotation.seq, "earlier in its own log");
+    assert_void_without_rebuild(&carol, &channel, 2, op_of(&rotation, &bob), by_dave);
+}
+
+/// A later op of the device that took a position doesn't replace it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_later_op_of_the_same_device_for_a_taken_position_is_void() {
+    let ([_admin, bob, carol, _dave], channel, first, rotation) = a_rotated_channel().await;
+    let mut forger = Forger::new(&bob);
+    forger.seal_private(&first, PrivateOp::Content(message(&bob, &channel, "skipped")));
+    let later = forger.seal_private(
+        &first,
+        PrivateOp::Rotate {
+            generation: 2,
+            commitment: commitment(&new_channel_key()),
+            position: 2,
+        },
+    );
+    assert!(later.seq > rotation.seq);
+    assert_void_without_rebuild(&carol, &channel, 2, op_of(&rotation, &bob), later);
+}
+
+/// An earlier op of the device that took a position, sealed with the key
+/// that position announced, couldn't have counted there: it is void, and
+/// it owes no rebuild, which would replay it into the same place for good.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_earlier_op_under_a_key_its_position_announced_is_void() {
+    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob
+        .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
+        .unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let first = newest_key(&bob, &channel);
+    let second = next_key(&channel, 2);
+    let mut forger = Forger::new(&bob);
+    let grant = forger.seal(forged_grant(&bob, &carol, &channel, 2, second.key));
+    let early = forger.seal_private(
+        &second,
+        PrivateOp::Rotate {
+            generation: 3,
+            commitment: commitment(&new_channel_key()),
+            position: 2,
+        },
+    );
+    let rotation = forger.seal_private(
+        &first,
+        PrivateOp::Rotate {
+            generation: 2,
+            commitment: commitment(&second.key),
+            position: 2,
+        },
+    );
+    carol.receive(grant).unwrap();
+    carol.receive(early).unwrap();
+    for _ in 0..2 {
+        carol.receive(rotation.clone()).unwrap();
+        assert!(
+            !carol.state().store.has_view_rebuild_pending().unwrap(),
+            "no rebuild owed"
+        );
+        carol.finish_view_work().unwrap();
+        assert_eq!(op_at(&carol, &channel, 2), op_of(&rotation, &bob));
+        assert!(
+            carol.state().store.waiting_in(&channel).unwrap().is_empty(),
+            "settled as void"
+        );
+    }
+}
+
 /// Owner ops listing device cuts give every member the same channel
 /// whatever order they open in, and when each arrives twice.
 #[tokio::test(flavor = "multi_thread")]

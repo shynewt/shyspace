@@ -342,3 +342,61 @@ async fn a_channel_passes_to_someone_whose_first_device_is_gone() {
 
     assert_eq!(owner_seen_by(&carol, &channel), Some(dave.me()));
 }
+
+/// A claim from someone ranked later waits while a claim of an earlier,
+/// removed successor's for the same position is still waiting, even when
+/// it is judged first: the earlier one takes the position.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_earlier_successors_waiting_claim_holds_a_later_ones_back() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+    let dave = join(&admin, &root.path().join("dave"), &bucket, "Dave", false).await;
+    let erin = join(&admin, &root.path().join("erin"), &bucket, "Erin", false).await;
+    sync_all(&[&admin, &bob, &carol, &dave, &erin]).await;
+    // Waiting ops are tried by author, so the one ranked later goes first.
+    let [first, second] = match carol.me().as_bytes() > dave.me().as_bytes() {
+        true => [&carol, &dave],
+        false => [&dave, &carol],
+    };
+    let channel = bob.create_private_channel("plans", &[first.my_id()]).unwrap();
+    bob.add_to_private_channel(&channel, &second.my_id()).unwrap();
+    bob.add_to_private_channel(&channel, &erin.my_id()).unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave, &erin]).await;
+    let key = newest_key(&erin, &channel);
+    let position = next_position(&erin, &channel);
+
+    // Bob's last op reaches only the admin before his removal.
+    let before = bob.state().store.last_seq(&bob.me()).unwrap();
+    bob.send_message(&channel, "last words", None).unwrap();
+    let last_words = written_since(&bob, before);
+    for envelope in &last_words {
+        admin.receive(envelope.clone()).unwrap();
+    }
+    admin.remove_member(&bob.my_id()).await.unwrap();
+    let claim = |member: &Workspace| {
+        let (epoch, epoch_key) = current_key(&admin);
+        Forger::new(member)
+            .in_epoch_with(epoch, epoch_key)
+            .seal_private(&key, PrivateOp::Succeed { position })
+    };
+    let by_first = claim(first);
+    admin.receive(by_first.clone()).unwrap();
+    admin.remove_member(&first.my_id()).await.unwrap();
+    let by_second = claim(second);
+    sync_all(&[&admin, &erin]).await;
+
+    for envelope in [by_second, by_first] {
+        erin.receive(envelope).unwrap();
+    }
+    assert_eq!(
+        next_position(&erin, &channel),
+        position,
+        "both wait for Bob's log"
+    );
+    for envelope in last_words {
+        erin.receive(envelope).unwrap();
+    }
+    erin.finish_view_work().unwrap();
+
+    assert_eq!(owner_seen_by(&erin, &channel), Some(first.me()));
+}
