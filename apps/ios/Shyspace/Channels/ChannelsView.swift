@@ -31,6 +31,13 @@ struct ChannelsView: View {
             }
         }
         .navigationTitle(model.workspace.name())
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink(value: Route.devices(workspaceId: model.workspace.workspaceId())) {
+                    Label("Your devices", systemImage: "laptopcomputer.and.iphone")
+                }
+            }
+        }
         .task { await model.follow() }
     }
 
