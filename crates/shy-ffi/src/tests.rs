@@ -441,3 +441,24 @@ async fn a_workspace_made_here_is_not_reading_only() {
 
     assert!(!acme.is_reading_only());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn your_only_device_is_listed_and_the_core_says_why_it_cant_be_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_in(&dir, &Arc::default());
+    let acme = create_acme(&app).await;
+
+    let devices = acme.my_devices().await.unwrap();
+
+    assert_eq!(devices.len(), 1);
+    assert!(devices[0].is_this_device);
+    assert!(!devices[0].may_remove);
+    let Err(ShyError::Failed { reason }) = acme.remove_my_device(devices[0].id.clone()).await else {
+        panic!("removing your only device must fail");
+    };
+    assert_eq!(Some(reason), devices[0].why_not_removable);
+    let Err(ShyError::Failed { .. }) = acme.remove_my_device_and_its_links(devices[0].id.clone()).await
+    else {
+        panic!("removing your only device with its links must fail");
+    };
+}

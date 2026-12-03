@@ -1,5 +1,6 @@
 package dev.shynewt.shyspace.features.settings
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -34,6 +35,8 @@ fun YouScreen(
     hidesScreenContent: Boolean,
     onHidesScreenContentChange: (Boolean) -> Unit,
     saveFailed: Boolean,
+    /** Opens your devices in the workspace Home shows; null while there's none. */
+    onOpenDevices: (() -> Unit)?,
     bottomBar: @Composable () -> Unit,
 ) {
     val colors = LocalShyColors.current.palette
@@ -57,6 +60,17 @@ fun YouScreen(
         Column(
             modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
         ) {
+            if (onOpenDevices != null) {
+                SectionLabel(stringResource(R.string.devices), modifier = Modifier.padding(start = 16.dp))
+                SegmentedListItem(
+                    shapes = ListItemDefaults.segmentedShapes(index = 0, count = 1),
+                    colors = ListItemDefaults.colors(containerColor = colors.surface),
+                    modifier = Modifier.clickable(onClick = onOpenDevices),
+                    supportingContent = { Text(stringResource(R.string.your_devices_detail)) },
+                ) {
+                    Text(stringResource(R.string.your_devices))
+                }
+            }
             SectionLabel(stringResource(R.string.privacy), modifier = Modifier.padding(start = 16.dp))
             // A setting, not a selection: only the switch shows its state, so the card stays plain.
             SegmentedListItem(

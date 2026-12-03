@@ -115,4 +115,34 @@
         <item quantity="one">%1$d mention</item>
         <item quantity="other">%1$d mentions</item>
     </plurals>
+    <string name="devices">Devices</string>
+    <string name="your_devices">Your devices</string>
+    <string name="your_devices_detail">The phones and computers you use shyspace on</string>
+    <string name="devices_explained">Each device has its own key. Remove one you lost, and it stops getting messages once your workspace confirms.</string>
+    <string name="devices_while_reading">Your devices appear here once this phone is added.</string>
+    <string name="this_phone">This phone</string>
+    <string name="first_device">%1$s, your first device</string>
+    <string name="linked_device">%1$s, linked %2$s</string>
+    <string name="platform_unknown">Device</string>
+    <string name="platform_android">Android</string>
+    <string name="platform_ios">iPhone</string>
+    <string name="platform_mac">Mac</string>
+    <string name="platform_linux">Linux</string>
+    <string name="platform_windows">Windows</string>
+    <string name="device_linking">Linking… It can send once your workspace adds it.</string>
+    <string name="device_removing">Removing… finishes when your workspace confirms. Until then it can still read and send.</string>
+    <string name="device_active_now">Active now</string>
+    <string name="device_no_activity">No activity seen yet</string>
+    <string name="device_last_active">Last active %1$s</string>
+    <string name="remove_device">Remove %1$s</string>
+    <string name="remove_this_phone">Remove this phone</string>
+    <string name="remove_device_title">Remove “%1$s”?</string>
+    <string name="remove_this_phone_title">Remove this phone?</string>
+    <string name="remove_device_detail">Once your workspace confirms, it stops getting messages and can\'t send as you.</string>
+    <string name="remove_linking_device_detail">It isn\'t added yet. Removing it stops the link.</string>
+    <string name="device_not_seen">It hasn\'t been seen yet.</string>
+    <string name="device_linked_these">It linked: %1$s</string>
+    <string name="remove">Remove</string>
+    <string name="remove_this_one">Remove this one</string>
+    <string name="remove_with_its_links">Also remove the devices it linked</string>
 </resources>

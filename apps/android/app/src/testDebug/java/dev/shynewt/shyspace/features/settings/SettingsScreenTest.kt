@@ -31,7 +31,7 @@ class SettingsScreenTest {
         val changes = mutableListOf<Boolean>()
         compose.setContent {
             ShyTheme(isDark = false) {
-                YouScreen(hidesScreenContent = false, onHidesScreenContentChange = { changes += it }, saveFailed = false, bottomBar = {})
+                YouScreen(hidesScreenContent = false, onHidesScreenContentChange = { changes += it }, saveFailed = false, onOpenDevices = null, bottomBar = {})
             }
         }
 
@@ -42,10 +42,35 @@ class SettingsScreenTest {
     }
 
     @Test
+    fun yourDevicesOpenFromYouOnceThereIsAWorkspace() {
+        var opened = 0
+        compose.setContent {
+            ShyTheme(isDark = false) {
+                YouScreen(hidesScreenContent = false, onHidesScreenContentChange = {}, saveFailed = false, onOpenDevices = { opened++ }, bottomBar = {})
+            }
+        }
+
+        compose.onNodeWithText("Your devices").performClick()
+
+        assertEquals(1, opened)
+    }
+
+    @Test
+    fun withoutAWorkspaceThereAreNoDevicesToOpen() {
+        compose.setContent {
+            ShyTheme(isDark = false) {
+                YouScreen(hidesScreenContent = false, onHidesScreenContentChange = {}, saveFailed = false, onOpenDevices = null, bottomBar = {})
+            }
+        }
+
+        compose.onNodeWithText("Your devices").assertDoesNotExist()
+    }
+
+    @Test
     fun aChangeThatWasntSavedIsShown() {
         compose.setContent {
             ShyTheme(isDark = false) {
-                YouScreen(hidesScreenContent = true, onHidesScreenContentChange = {}, saveFailed = true, bottomBar = {})
+                YouScreen(hidesScreenContent = true, onHidesScreenContentChange = {}, saveFailed = true, onOpenDevices = null, bottomBar = {})
             }
         }
 

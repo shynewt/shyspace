@@ -24,7 +24,10 @@ import dev.shynewt.shyspace.features.home.HomeState
 import dev.shynewt.shyspace.features.home.DevelopmentWorkspaceTools
 import dev.shynewt.shyspace.MainTab
 import dev.shynewt.shyspace.MainTabBar
+import dev.shynewt.shyspace.features.settings.DevicesScreen
+import dev.shynewt.shyspace.features.settings.DevicesState
 import dev.shynewt.shyspace.features.settings.YouScreen
+import dev.shynewt.shyspace.features.settings.testDevice
 import dev.shynewt.shyspace.ui.Avatar
 import dev.shynewt.shyspace.ui.Badge
 import dev.shynewt.shyspace.ui.BadgeTone
@@ -55,6 +58,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import uniffi.shy_core.ChannelKind
 import uniffi.shy_core.Reaction
+import uniffi.shy_core.Platform
 
 /**
  * Every screen as a picture, light and dark, at a large phone's size. Renders only with
@@ -206,7 +210,18 @@ class ScreenImages {
 
     @Test
     fun you() = capture("you") {
-        YouScreen(hidesScreenContent = true, onHidesScreenContentChange = {}, saveFailed = false, bottomBar = { MainTabBar(MainTab.YOU, activityCount = 0, onSelect = {}) })
+        YouScreen(hidesScreenContent = true, onHidesScreenContentChange = {}, saveFailed = false, onOpenDevices = {}, bottomBar = { MainTabBar(MainTab.YOU, activityCount = 0, onSelect = {}) })
+    }
+
+    @Test
+    fun devices() = capture("devices") {
+        val devices = listOf(
+            testDevice("phone", isThisDevice = true, platform = Platform.ANDROID, mayRemove = false),
+            testDevice("laptop", linkedMs = null, mayRemove = false, whyNotRemovable = "Remove this one from that device, or ask your admin."),
+            testDevice("old", platform = Platform.LINUX, isRemoving = true, mayRemove = false),
+            testDevice("tablet", platform = Platform.IOS),
+        )
+        DevicesScreen(DevicesState(devices = devices, isLoading = false), onRemove = {}, onRemoveWithItsLinks = {}, onBack = {})
     }
 
     /** The shared pieces in ui/, each in its variants. */

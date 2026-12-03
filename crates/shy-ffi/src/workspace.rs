@@ -4,13 +4,13 @@ use std::sync::Arc;
 
 use shy_core::{
     Workspace,
-    views::{Change, Channel, Inbox, LinkedMessage, Member, Message, MessageCursor},
+    views::{Change, Channel, DeviceInfo, Inbox, LinkedMessage, Member, Message, MessageCursor},
 };
 use tokio::{sync::broadcast::error::RecvError, task::AbortHandle};
 
 use crate::{
     ShyError,
-    runtime::{handle, run_blocking},
+    runtime::{handle, run, run_blocking},
 };
 
 #[derive(uniffi::Object)]
@@ -149,6 +149,25 @@ impl ShyWorkspace {
     pub async fn mark_read(&self, channel: String, message: String) -> Result<(), ShyError> {
         let workspace = self.inner.clone();
         run_blocking(move || workspace.mark_read(&channel, &message)).await
+    }
+
+    /// Your devices in this workspace, this one first, each with whether
+    /// it may be removed from here and, if not, why.
+    pub async fn my_devices(&self) -> Result<Vec<DeviceInfo>, ShyError> {
+        let workspace = self.inner.clone();
+        run_blocking(move || workspace.my_devices()).await
+    }
+
+    /// Asks the admin's app to remove one of your devices.
+    pub async fn remove_my_device(&self, id: String) -> Result<(), ShyError> {
+        let workspace = self.inner.clone();
+        run(async move { workspace.remove_my_device(&id).await }).await
+    }
+
+    /// Asks to remove one of your devices and the devices it linked.
+    pub async fn remove_my_device_and_its_links(&self, id: String) -> Result<(), ShyError> {
+        let workspace = self.inner.clone();
+        run(async move { workspace.remove_my_device_and_its_links(&id).await }).await
     }
 
     /// Tells `listener` of every change from now on. Missed changes (the

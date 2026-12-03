@@ -41,6 +41,8 @@ import dev.shynewt.shyspace.features.home.HomeViewModel
 import dev.shynewt.shyspace.features.home.workspaceCreator
 import dev.shynewt.shyspace.features.onboarding.WelcomeScreen
 import dev.shynewt.shyspace.features.settings.AppSettings
+import dev.shynewt.shyspace.features.settings.DevicesScreen
+import dev.shynewt.shyspace.features.settings.DevicesViewModel
 import dev.shynewt.shyspace.features.settings.YouScreen
 import androidx.navigation3.ui.NavDisplay.popTransitionSpec
 import androidx.navigation3.ui.NavDisplay.predictivePopTransitionSpec
@@ -58,6 +60,8 @@ sealed interface Route {
 
     data object You : Route
 
+    data class Devices(val workspaceId: String) : Route
+
     /** Linking this phone; [isResuming] picks up a link a restart interrupted. */
     data class Link(val isResuming: Boolean = false) : Route
 }
@@ -72,6 +76,7 @@ private val backStackSaver = listSaver<SnapshotStateList<Route>, List<String>>(
                 is Route.Thread -> listOf("thread", route.workspaceId, route.channelId, route.rootId, route.channelTitle)
                 Route.Activity -> listOf("activity")
                 Route.You -> listOf("you")
+                is Route.Devices -> listOf("devices", route.workspaceId)
                 is Route.Link -> listOf("link", route.isResuming.toString())
             }
         }
@@ -83,6 +88,7 @@ private val backStackSaver = listSaver<SnapshotStateList<Route>, List<String>>(
                 "thread" -> Route.Thread(parts[1], parts[2], parts[3], parts[4])
                 "activity" -> Route.Activity
                 "you" -> Route.You
+                "devices" -> Route.Devices(parts[1])
                 "link" -> Route.Link(parts[1].toBoolean())
                 else -> Route.Home
             }
@@ -255,7 +261,18 @@ fun ShyspaceNavigation(core: ShyCore, settings: AppSettings, linkKeeper: LinkKee
                         hidesScreenContent = hidesScreenContent,
                         onHidesScreenContentChange = settings::setHidesScreenContent,
                         saveFailed = saveFailed,
+                        onOpenDevices = ready?.let { { backStack.add(Route.Devices(it.workspaceId)) } },
                         bottomBar = { tabBar(MainTab.YOU) },
+                    )
+                }
+                entry<Route.Devices> { route ->
+                    val devices = viewModel(key = "devices/${route.workspaceId}") { DevicesViewModel(core, route.workspaceId) }
+                    val state by devices.state.collectAsStateWithLifecycle()
+                    DevicesScreen(
+                        state = state,
+                        onRemove = devices::remove,
+                        onRemoveWithItsLinks = devices::removeWithItsLinks,
+                        onBack = tabs::back,
                     )
                 }
             },

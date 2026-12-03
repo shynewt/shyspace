@@ -553,6 +553,7 @@ pub struct LinkCodeSummary {
 
 /// One of your own devices, for Settings › Devices.
 #[derive(Debug, Clone, Serialize, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct DeviceInfo {
     /// The device's member id (hex).
     pub id: String,
