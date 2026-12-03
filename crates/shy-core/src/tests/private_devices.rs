@@ -596,3 +596,47 @@ async fn a_device_asked_to_remove_stops_changing_its_channels() {
         assert!(texts(device, &channel).is_empty());
     }
 }
+
+/// Naming any of a person's devices removes that person from a channel, as
+/// naming the person does.
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_someone_by_one_of_their_devices_removes_the_person() {
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let phone = link_device(&admin, &carol, &root.path().join("phone"), &bucket).await;
+    let everyone = [&admin, &bob, &carol, &dave, &phone];
+    settle(&everyone).await;
+    let channel = bob
+        .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
+        .unwrap();
+    settle(&everyone).await;
+
+    bob.remove_from_private_channel(&channel, &phone.my_device_id())
+        .unwrap();
+    settle(&everyone).await;
+
+    for member in [&bob, &dave] {
+        assert!(!members_of(member, &channel).contains(&carol.my_id()));
+    }
+}
+
+/// Handing a channel over to one of a person's devices hands it to that
+/// person.
+#[tokio::test(flavor = "multi_thread")]
+async fn handing_over_to_one_of_someones_devices_hands_over_to_the_person() {
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let phone = link_device(&admin, &carol, &root.path().join("phone"), &bucket).await;
+    let everyone = [&admin, &bob, &carol, &dave, &phone];
+    settle(&everyone).await;
+    let channel = bob
+        .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
+        .unwrap();
+    settle(&everyone).await;
+
+    bob.hand_over_private_channel(&channel, &phone.my_device_id())
+        .unwrap();
+    settle(&everyone).await;
+
+    for member in [&bob, &carol, &dave, &phone] {
+        assert_eq!(owner(member, &channel), Some(carol.my_id()));
+    }
+}

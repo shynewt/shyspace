@@ -157,7 +157,7 @@ impl Workspace {
     /// already read; a new key keeps them out of what comes next.
     pub fn remove_from_private_channel(&self, channel: &str, member_id: &str) -> Result<()> {
         self.ensure_holds_person_secrets()?;
-        let member = parse_member_id(member_id)?;
+        let member = self.person_named(member_id)?;
         ensure!(
             member != self.my_person(),
             "to leave a channel you own, hand it over first"
@@ -360,7 +360,7 @@ impl Workspace {
     pub fn hand_over_private_channel(&self, channel: &str, member_id: &str) -> Result<()> {
         self.ensure_holds_person_secrets()?;
         self.ensure_managing(channel)?;
-        let to = parse_member_id(member_id)?;
+        let to = self.person_named(member_id)?;
         ensure!(to != self.my_person(), "you already own this channel");
         self.write_owner_op(channel, |position| PrivateOp::HandOver { to, position })
     }
@@ -793,12 +793,18 @@ impl Workspace {
 
     /// People in the workspace now other than you; an id of one of a
     /// person's devices names that person.
+    /// The person `member_id` names: the person itself, or the person one
+    /// of their devices belongs to.
+    fn person_named(&self, member_id: &str) -> Result<PublicKey> {
+        self.state().store.person_of(&parse_member_id(member_id)?)
+    }
+
     fn members_to_seal_for(&self, member_ids: &[String]) -> Result<Vec<PublicKey>> {
         let me = self.my_person();
         let current = self.current_people()?;
         let mut members = Vec::new();
         for id in member_ids {
-            let member = self.state().store.person_of(&parse_member_id(id)?)?;
+            let member = self.person_named(id)?;
             ensure!(current.contains(&member), "{id} isn't a member of this workspace");
             if member != me && !members.contains(&member) {
                 members.push(member);
