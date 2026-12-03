@@ -48,3 +48,27 @@ test("a workspace that keeps failing still leaves a way to set up another", asyn
 
   await expect(page.getByLabel("Message #general")).toBeVisible();
 });
+
+test("a workspace that won't open can be removed from this device, after a yes that names it", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.prepareFake = (fake) => {
+      fake.sessionFailure =
+        "couldn't open your workspace: This workspace was made by a different version of shyspace. Update shyspace; if it still won't open, remove it from this device and set it up again.";
+    };
+  });
+  await page.goto("");
+
+  await page.getByRole("button", { name: "Remove from this device" }).click();
+  const confirm = page.getByRole("dialog", { name: "Remove Acme from this device?" });
+  await expect(confirm.getByText("Everyone else keeps it")).toBeVisible();
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("heading", { name: "shyspace couldn't open your workspace" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Remove from this device" }).click();
+  await page
+    .getByRole("dialog", { name: "Remove Acme from this device?" })
+    .getByRole("button", { name: "Remove" })
+    .click();
+
+  await expect(page.getByRole("heading", { name: "Welcome to shyspace" })).toBeVisible();
+});

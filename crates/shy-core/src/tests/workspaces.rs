@@ -1006,3 +1006,46 @@ async fn the_app_icon_settings_start_quiet_and_are_kept() {
         }
     );
 }
+
+/// A workspace whose store this version refuses stays listed, so it can be
+/// removed from this device, folder and key.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_that_wont_open_can_still_be_left() {
+    let device = Device::new();
+    let workspaces = device.workspaces();
+    let acme = workspaces
+        .create("Acme", profile(), test_bucket_config(), Networking::Offline)
+        .await
+        .unwrap();
+    let workspace_id = acme.workspace_id().to_owned();
+    acme.state()
+        .store
+        .execute_for_test("DELETE FROM meta WHERE key = 'schema'");
+    drop(acme);
+    for workspace in workspaces.close_all().await {
+        workspace.shutdown().await.unwrap();
+    }
+    drop(workspaces);
+
+    let workspaces = device.workspaces();
+    let opened = workspaces.open_all(|| Networking::Offline.into()).await.unwrap();
+    assert!(opened.workspaces.is_empty());
+    assert!(
+        format!("{:#}", opened.failed[0].1).contains("set it up again"),
+        "{:#}",
+        opened.failed[0].1
+    );
+    assert_eq!(names(&workspaces), ["Acme"]);
+
+    workspaces.leave(&workspace_id).await.unwrap();
+
+    assert!(!workspaces.folder(&workspace_id).unwrap().path.exists());
+    assert!(
+        !device
+            .root
+            .path()
+            .join(format!("keys/{workspace_id}.key"))
+            .exists()
+    );
+    assert!(names(&workspaces).is_empty());
+}

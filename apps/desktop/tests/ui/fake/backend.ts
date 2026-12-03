@@ -740,7 +740,7 @@ export class FakeBackend {
           limit: argument(args, "limit") as number,
         });
       case "session":
-        if (this.sessionFailure) throw new Error(this.sessionFailure);
+        if (this.sessionFailure && this.session) throw new Error(this.sessionFailure);
         return this.session;
       case "create_workspace":
         return this.createWorkspace(
