@@ -1,12 +1,13 @@
-//! The database schema, as a list of migrations: a store's `user_version`
-//! is how many it has had. Stored data is kept from v0.1.0 on,
-//! so a change is a new migration at the end (additive), never an edit to
-//! one already released. A store from a newer app is refused ("update
-//! shyspace"): everyone moves to new versions together. So is one whose
-//! views or log a newer app wrote under newer view rules or op format,
-//! which change without a migration. One from a build
-//! that never shipped can't be read by any release, so it is refused as
-//! such. Migrations run in one transaction, so they can't use `VACUUM` or `PRAGMA foreign_keys`.
+//! The database schema, as a list of migrations run on a new store: its
+//! `user_version` is how many it had, and `meta` keeps a fingerprint of
+//! them all. Any migration may be edited outright: a store made under
+//! another schema, older or edited, is refused ("recreate it") rather than
+//! upgraded. One from a newer app is refused too ("update shyspace"):
+//! everyone moves to new versions together. So is one whose views or log a
+//! newer app wrote under newer view rules or op format, which change
+//! without a migration. One from a build that never shipped is refused as
+//! such. Migrations run in one transaction, so they can't use `VACUUM` or
+//! `PRAGMA foreign_keys`.
 
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension};
@@ -80,12 +81,6 @@ CREATE TABLE private_owner_cuts (
     seq INTEGER NOT NULL, origin_author BLOB NOT NULL, origin_seq INTEGER NOT NULL,
     PRIMARY KEY (channel, from_position, device, kind));
 "#;
-
-/// How many migrations a store made now has had.
-#[cfg(test)]
-pub(crate) fn migration_count() -> usize {
-    MIGRATIONS.len()
-}
 
 /// How long the admin's app keeps a refusal's outcome up, putting it back
 /// if it goes; a row from before has none and goes on the next pass.
@@ -288,23 +283,9 @@ pub(crate) const VIEW_RULES_META: &str = "view_rules";
 /// read is refused rather than half read.
 pub(crate) const OP_FORMAT_META: &str = "op_format";
 const NEWER_VERSION: &str = "this workspace was opened by a newer version of shyspace; update shyspace";
-
-/// What stores made before migrations recorded instead of a count: a hash
-/// of the first schema and the rules and op format of then. They hold
-/// exactly the first migration, under view rules 1.
-fn fingerprint_before_migrations() -> i32 {
-    let hash = blake3::Hasher::new()
-        .update(FIRST_SCHEMA.as_bytes())
-        .update(&[1])
-        .update(&1_u32.to_le_bytes())
-        .finalize();
-    let mut first = [0; 4];
-    first.copy_from_slice(&hash.as_bytes()[..4]);
-    match i32::from_le_bytes(first) {
-        0 => 1,
-        version => version,
-    }
-}
+const OTHER_SCHEMA: &str =
+    "this workspace was made by another version of shyspace, which this one can't open; recreate it";
+const SCHEMA_META: &str = "schema";
 
 /// Above this, a `user_version` is no migration count but the fingerprint
 /// of a build that never shipped.
@@ -361,10 +342,7 @@ fn stored(db: &Connection, key: &str) -> Result<Option<Vec<u8>>> {
 }
 
 fn migrate(db: &mut Connection, migrations: &[&str]) -> Result<()> {
-    let mut applied: i32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if applied == fingerprint_before_migrations() {
-        applied = 1;
-    }
+    let applied: i32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let known = i32::try_from(migrations.len())?;
     ensure!(
         (0..=LARGEST_COUNT).contains(&applied),
@@ -376,26 +354,40 @@ fn migrate(db: &mut Connection, migrations: &[&str]) -> Result<()> {
         applied > 0 || tables == 0,
         "this database isn't a shyspace workspace, or is damaged"
     );
-    let stored: i32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if stored == known {
+    if applied > 0 {
+        let fingerprint = schema_fingerprint(migrations);
+        let is_same_schema =
+            applied == known && stored(db, SCHEMA_META)?.as_deref() == Some(fingerprint.as_slice());
+        ensure!(is_same_schema, OTHER_SCHEMA);
         return Ok(());
     }
-    let is_new = applied == 0;
     let transaction = db.transaction()?;
-    for (index, migration) in migrations.iter().enumerate().skip(usize::try_from(applied)?) {
+    for (index, migration) in migrations.iter().enumerate() {
         transaction
             .execute_batch(migration)
-            .with_context(|| format!("updating the database (step {})", index + 1))?;
+            .with_context(|| format!("creating the database (step {})", index + 1))?;
     }
-    if is_new {
-        transaction.execute(
-            "INSERT INTO meta (key, value) VALUES (?, ?)",
-            rusqlite::params![VIEW_RULES_META, [VIEW_RULES].as_slice()],
-        )?;
-    }
+    transaction.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2), (?3, ?4)",
+        rusqlite::params![
+            VIEW_RULES_META,
+            [VIEW_RULES].as_slice(),
+            SCHEMA_META,
+            schema_fingerprint(migrations).as_slice()
+        ],
+    )?;
     transaction.pragma_update(None, "user_version", known)?;
     transaction.commit()?;
     Ok(())
+}
+
+fn schema_fingerprint(migrations: &[&str]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    for migration in migrations {
+        hasher.update(&(migration.len() as u64).to_le_bytes());
+        hasher.update(migration.as_bytes());
+    }
+    *hasher.finalize().as_bytes()
 }
 
 #[cfg(test)]
@@ -424,26 +416,34 @@ mod tests {
     }
 
     #[test]
-    fn a_store_takes_the_migrations_added_after_it_was_made() {
+    fn a_store_made_under_another_schema_is_refused_clearly() {
+        let older = &MIGRATIONS[..MIGRATIONS.len() - 1];
+        let mut edited = MIGRATIONS.to_vec();
+        let last = edited.len() - 1;
+        let edited_last = format!("{}\nCREATE TABLE added (id TEXT PRIMARY KEY);", edited[last]);
+        edited[last] = &edited_last;
+        for (case, schema) in [("older", older), ("edited", edited.as_slice())] {
+            let mut db = Connection::open_in_memory().unwrap();
+            migrate(&mut db, schema).unwrap();
+            let made_with = version(&db);
+
+            let error = create_or_migrate(&mut db).unwrap_err();
+
+            assert!(error.to_string().contains("recreate it"), "{case}: {error}");
+            assert_eq!(version(&db), made_with, "{case}: left as it was");
+        }
+    }
+
+    #[test]
+    fn a_store_without_a_schema_fingerprint_is_refused_clearly() {
         let mut db = Connection::open_in_memory().unwrap();
-        migrate(&mut db, &[FIRST_SCHEMA]).unwrap();
-        db.execute("INSERT INTO meta (key, value) VALUES ('kept', x'01')", [])
+        create_or_migrate(&mut db).unwrap();
+        db.execute("DELETE FROM meta WHERE key = ?", [SCHEMA_META])
             .unwrap();
 
-        migrate(
-            &mut db,
-            &[FIRST_SCHEMA, "CREATE TABLE added (id TEXT PRIMARY KEY);"],
-        )
-        .unwrap();
+        let error = create_or_migrate(&mut db).unwrap_err();
 
-        assert_eq!(version(&db), 2);
-        db.execute("INSERT INTO added (id) VALUES ('new')", []).unwrap();
-        let kept: i64 = db
-            .query_row("SELECT COUNT(*) FROM meta WHERE key = 'kept'", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        assert_eq!(kept, 1, "what was stored is kept");
+        assert!(error.to_string().contains("recreate it"), "{error}");
     }
 
     #[test]
@@ -537,110 +537,6 @@ mod tests {
             assert!(message.contains("unreleased build"), "{unknown}: {message}");
             assert_eq!(version(&db), unknown, "left as it was");
         }
-    }
-
-    /// Stores made before migrations hold this number or a count: a fingerprint computed
-    /// from the code alone would follow an edit to the first migration and
-    /// stop matching them.
-    #[test]
-    fn the_fingerprint_is_the_one_the_previous_build_wrote() {
-        assert_eq!(fingerprint_before_migrations(), 1_670_830_970);
-    }
-
-    #[test]
-    fn released_migrations_are_never_edited() {
-        let released = [
-            "62e0a7c9d9b131e66b7c2bf74406100f17f7b660cff1f2f2dd9141f0f7267164",
-            "d22c77d212ac01ba741a46abb16974c334333121bb75cfca07974a2349368439",
-            "a538c248235898a7e2a1495b11bb0fd136802b46a7c58fbd9a86e3a8118f2734",
-        ];
-        let hashes: Vec<String> = MIGRATIONS
-            .iter()
-            .take(released.len())
-            .map(|migration| blake3::hash(migration.as_bytes()).to_hex().to_string())
-            .collect();
-        assert_eq!(hashes, released);
-    }
-
-    #[test]
-    fn a_store_made_before_migrations_counts_as_the_first() {
-        let mut db = Connection::open_in_memory().unwrap();
-        db.execute_batch(FIRST_SCHEMA).unwrap();
-        db.pragma_update(None, "user_version", fingerprint_before_migrations())
-            .unwrap();
-        assert!(
-            fingerprint_before_migrations() > LARGEST_COUNT,
-            "can't be taken for a count"
-        );
-
-        create_or_migrate(&mut db).unwrap();
-
-        assert_eq!(version(&db), i32::try_from(MIGRATIONS.len()).unwrap());
-    }
-
-    /// A store from v0.1.0 gains the tables added since, keeping its data.
-    #[test]
-    fn a_store_from_the_first_release_gains_the_workspace_look_tables() {
-        let mut db = Connection::open_in_memory().unwrap();
-        migrate(&mut db, &[FIRST_SCHEMA]).unwrap();
-
-        create_or_migrate(&mut db).unwrap();
-
-        db.execute(
-            "INSERT INTO workspace_look (id, look, lamport) VALUES (1, x'00', 1)",
-            [],
-        )
-        .unwrap();
-        db.execute(
-            "INSERT INTO workspace_icon (id, blob, lamport) VALUES (1, NULL, 1)",
-            [],
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn a_store_from_before_page_mentions_gains_their_table() {
-        let mut db = Connection::open_in_memory().unwrap();
-        migrate(&mut db, &[FIRST_SCHEMA, WORKSPACE_LOOK]).unwrap();
-
-        create_or_migrate(&mut db).unwrap();
-
-        db.execute(
-            "INSERT INTO page_mentions (page, author, position, preview, mentioned_ms, is_read) \
-             VALUES ('p', x'00', x'00', '', 1, 0)",
-            [],
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn a_store_from_before_devices_gains_their_table_and_columns() {
-        let mut db = Connection::open_in_memory().unwrap();
-        migrate(&mut db, &[FIRST_SCHEMA, WORKSPACE_LOOK, PAGE_MENTIONS]).unwrap();
-        db.execute(
-            "INSERT INTO frozen_authors (member, last_seq) VALUES (x'01', 4)",
-            [],
-        )
-        .unwrap();
-
-        create_or_migrate(&mut db).unwrap();
-
-        db.execute(
-            "INSERT INTO devices (device, person, voucher, certificate, added_epoch, from_grant, added_ms) \
-             VALUES (x'02', x'03', x'03', x'00', 5, 0, 1)",
-            [],
-        )
-        .unwrap();
-        let frozen_epoch: Option<u64> = db
-            .query_row(
-                "SELECT frozen_epoch FROM frozen_authors WHERE member = x'01'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(frozen_epoch, None, "older freezes keep no epoch");
-        db.execute("UPDATE message_edits SET device = x'02'", []).unwrap();
-        db.execute("UPDATE file_names SET device = x'02'", []).unwrap();
     }
 
     #[test]

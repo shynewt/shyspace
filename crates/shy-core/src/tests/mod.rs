@@ -43,5 +43,4 @@ mod storage;
 mod succession;
 pub(crate) mod support;
 mod threads;
-mod upgrade;
 mod workspaces;
