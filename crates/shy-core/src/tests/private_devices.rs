@@ -566,9 +566,9 @@ async fn a_claim_from_a_successors_device_not_designated_never_counts() {
     }
 }
 
-/// A managing device its person asked to remove writes no owner op at all,
-/// so nothing it writes can fall past the end the removal will set. It
-/// still deletes others' messages, as content.
+/// A managing device its person asked to remove adds, removes, rotates keys
+/// and hands over nothing, so no key it announces can fall past the end the
+/// removal will set. It still deletes others' messages, as content.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_asked_to_remove_stops_changing_its_channels() {
     let (root, bucket, admin, bob, carol, _dave) = four_members().await;

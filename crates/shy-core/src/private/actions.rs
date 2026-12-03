@@ -791,14 +791,14 @@ impl Workspace {
         Ok(makers)
     }
 
-    /// People in the workspace now other than you; an id of one of a
-    /// person's devices names that person.
     /// The person `member_id` names: the person itself, or the person one
     /// of their devices belongs to.
     fn person_named(&self, member_id: &str) -> Result<PublicKey> {
         self.state().store.person_of(&parse_member_id(member_id)?)
     }
 
+    /// People in the workspace now other than you; an id of one of a
+    /// person's devices names that person.
     fn members_to_seal_for(&self, member_ids: &[String]) -> Result<Vec<PublicKey>> {
         let me = self.my_person();
         let current = self.current_people()?;

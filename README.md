@@ -27,7 +27,7 @@
 
 Shyspace is where your team talks, writes docs and works with AI agents, and nobody outside the team can read any of it. There's no server. Your devices talk to each other directly, and when someone's offline, what they missed waits for them in a storage bucket you choose (anything S3-compatible). The bucket only ever sees encrypted data.
 
-**Alpha.** shyspace works and we use it every day, but it's early: expect rough edges and changes between versions. Your data is kept across updates. The encryption hasn't had an independent security audit yet.
+**Alpha.** shyspace works and we use it every day, but it's early: expect rough edges and changes between versions, and an update may ask you to set your workspace up again. The encryption hasn't had an independent security audit yet.
 
 It runs on macOS (Apple silicon), Windows and Linux. Apps for iOS and Android are coming soon ([#19](https://github.com/shynewt/shyspace/issues/19)).
 
