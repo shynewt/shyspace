@@ -1,6 +1,9 @@
+import ShyCore
+
 /// Where the app can go from its first screen.
 enum Route: Hashable {
-    case link
+    /// `resuming` is a link a restart interrupted.
+    case link(resuming: CheckAfterRestart?)
     case workspace(id: String)
     case channel(workspaceId: String, channelId: String, name: String)
 }

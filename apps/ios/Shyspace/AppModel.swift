@@ -53,11 +53,6 @@ final class AppModel {
         app.map(makeLinking)
     }
 
-    /// Whether a link a restart interrupted waits for the link screen.
-    var hasInterruptedLink: Bool {
-        interruptedLink != nil
-    }
-
     /// The link a restart interrupted, handed out once.
     func takeInterruptedLink() -> CheckAfterRestart? {
         defer { interruptedLink = nil }

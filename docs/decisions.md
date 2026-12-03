@@ -190,6 +190,9 @@ Only ops that name their parent can list devices, and a person's numbered ops st
 ## Scanning codes with zxing-cpp and CameraX's Compose viewfinder (2026-11)
 Phones read a link code's QR with zxing-cpp, a maintained C++ port of ZXing that runs on the device, and CameraX for the camera. Google's ML Kit scanner was the other choice; it needs Google Play services, which GrapheneOS phones may not have. CameraX's `camera-compose` shows the preview instead of `camera-view`, which would also bring appcompat, fragments and video recording that a scanner doesn't use. CameraX 1.6 still pulls in more than its name suggests: `camera-camera2-pipe`, and with it Dagger, `jakarta.inject` and `auto-value-annotations`.
 
+## iPhones scan codes with VisionKit (2026-12)
+The iOS app reads a link code's QR with Apple's `DataScannerViewController` (VisionKit). It's part of iOS, so there's no dependency, and it reads on the device. AVFoundation's own QR reading would need more code for the same result. iPhones without its hardware support (and the simulator) paste the code instead.
+
 ## Linking a phone opens the camera straight away (2026-12)
 Choosing "I already use shyspace" goes straight to the camera, with pasting as a quiet "instead" link, as Signal, WhatsApp and Discord do. A screen that offered Scan and Paste side by side added a choice and a tap for the way nearly everyone takes, since moving a code from a computer to a phone's clipboard is rare. The camera is asked for at that point because the person has just chosen to link; asking earlier, at the welcome screen, would come before they've said why.
 

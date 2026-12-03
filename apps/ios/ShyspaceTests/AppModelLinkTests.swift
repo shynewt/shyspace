@@ -20,14 +20,13 @@ struct AppModelLinkTests {
         try? FileManager.default.removeItem(at: folder)
     }
 
-    @Test func aLinkARestartInterruptedGoesToTheLinkScreenOnce() async {
+    @Test func aLinkARestartInterruptedIsHandedOutOnce() async {
         defer { cleanUp() }
         linking.onResume = { .waiting(.notYet) }
         let model = makeModel()
 
         await model.start()
 
-        #expect(model.hasInterruptedLink)
         #expect(model.takeInterruptedLink() == .notYet)
         #expect(model.takeInterruptedLink() == nil)
     }

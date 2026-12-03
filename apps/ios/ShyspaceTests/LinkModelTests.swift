@@ -73,14 +73,20 @@ struct LinkModelTests {
             await handover.pass()
             return "acme-id"
         }
-        let model = LinkModel(linking: linking, recheckEvery: .milliseconds(5))
+        let model = LinkModel(linking: linking, resuming: .notYet, recheckEvery: .milliseconds(5))
 
-        let resuming = Task { await model.resume(from: .notYet) }
+        let resuming = Task { await model.resume() }
         try await eventually("the number") { model.step == .checking(number: "654321") }
         handover.open()
         await resuming.value
 
         #expect(model.step == .reading(workspaceId: "acme-id"))
+    }
+
+    @Test func aResumedLinkNeverShowsTheCodeStepSoTheCameraStaysOff() {
+        let model = LinkModel(linking: FakeLinking(), resuming: .notYet)
+
+        #expect(model.step == .connecting(isTakingLong: false))
     }
 
     @Test func leavingPartWayStopsTheLinkButLeavingBeforeOneStartedDoesNot() async throws {

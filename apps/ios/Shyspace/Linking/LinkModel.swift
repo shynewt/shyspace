@@ -11,11 +11,21 @@ final class LinkModel {
     @ObservationIgnored private let takingLongAfter: Duration
     @ObservationIgnored private let recheckEvery: Duration
     @ObservationIgnored private var takingLongTimer: Task<Void, Never>?
+    @ObservationIgnored private var interrupted: CheckAfterRestart?
 
-    init(linking: any PhoneLinking, takingLongAfter: Duration = .seconds(15), recheckEvery: Duration = .seconds(3)) {
+    /// `resuming` is a link a restart interrupted: the model starts as connecting, so the code
+    /// step (and its camera) never shows, and `resume()` picks it up.
+    init(
+        linking: any PhoneLinking,
+        resuming: CheckAfterRestart? = nil,
+        takingLongAfter: Duration = .seconds(15),
+        recheckEvery: Duration = .seconds(3)
+    ) {
         self.linking = linking
         self.takingLongAfter = takingLongAfter
         self.recheckEvery = recheckEvery
+        interrupted = resuming
+        if resuming != nil { step = .connecting(isTakingLong: false) }
     }
 
     /// Whether `text` is a whole link code that hasn't run out, as the core reads it.
@@ -42,12 +52,12 @@ final class LinkModel {
         await link(code: text)
     }
 
-    /// Picks up a link a restart interrupted, still waiting for its hand-over, from where its
-    /// check stood; asks again until there's a number or it's confirmed.
-    func resume(from check: CheckAfterRestart) async {
-        guard case .enterCode = step else { return }
+    /// Picks up the link a restart interrupted, once, still waiting for its hand-over, from where
+    /// its check stood; asks again until there's a number or it's confirmed.
+    func resume() async {
+        guard var check = interrupted else { return }
+        interrupted = nil
         connect()
-        var check = check
         while true {
             switch check {
             case .code(let number):

@@ -15,7 +15,7 @@ struct WorkspacesView: View {
         }
         .task {
             await model.start()
-            if model.hasInterruptedLink { path = [.link] }
+            if let interrupted = model.takeInterruptedLink() { path = [.link(resuming: interrupted)] }
         }
     }
 
@@ -26,7 +26,7 @@ struct WorkspacesView: View {
         case .failed(let reason):
             ContentUnavailableView("shyspace couldn't start", systemImage: "exclamationmark.triangle", description: Text(reason))
         case .ready(let workspaces, let failures) where workspaces.isEmpty && failures.isEmpty:
-            WelcomeView(problem: model.linkProblem) { path.append(.link) }
+            WelcomeView(problem: model.linkProblem) { path.append(.link(resuming: nil)) }
         case .ready(let workspaces, let failures):
             List {
                 ForEach(workspaces, id: \.workspaceId) { workspace in
@@ -48,9 +48,9 @@ struct WorkspacesView: View {
 
     @ViewBuilder private func destination(_ route: Route) -> some View {
         switch route {
-        case .link:
+        case .link(let resuming):
             if let linking = model.linking {
-                LinkView(linking: linking, takeInterruptedLink: model.takeInterruptedLink) { workspaceId in
+                LinkView(linking: linking, resuming: resuming) { workspaceId in
                     Task {
                         await model.linked(workspaceId: workspaceId)
                         path = [.workspace(id: workspaceId)]

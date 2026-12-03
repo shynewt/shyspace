@@ -13,3 +13,9 @@ enum LinkStep: Equatable {
     /// Linked for reading: the workspace opens, and this iPhone can send once it's added.
     case reading(workspaceId: String)
 }
+
+/// How the person hands in the code: with the camera, or by pasting or typing it.
+enum CodeWay {
+    case scan
+    case paste
+}

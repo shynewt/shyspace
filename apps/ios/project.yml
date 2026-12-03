@@ -32,6 +32,7 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "shyspace connects to your workspace's storage when it's on your local network."
+        INFOPLIST_KEY_NSCameraUsageDescription: "shyspace uses the camera to scan the code your computer shows when you link this iPhone."
   ShyspaceTests:
     type: bundle.unit-test
     platform: iOS
