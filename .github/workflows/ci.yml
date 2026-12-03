@@ -224,7 +224,7 @@ jobs:
         run: df -h /
 
   ios:
-    name: iOS core (build, Swift tests)
+    name: iOS (core, app, Swift tests)
     # iOS builds need Apple's SDK, so they run only here; see apps/ios.
     runs-on: macos-26
     timeout-minutes: 60
@@ -240,3 +240,17 @@ jobs:
       - name: Swift tests on the simulator
         working-directory: apps/ios/ShyCore
         run: xcodebuild test -scheme ShyCore -destination 'platform=iOS Simulator,name=iPhone 17'
+      - name: XcodeGen 2.49.0, checked against its release's checksum
+        env:
+          XCODEGEN_SHA256: ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip
+          echo "$XCODEGEN_SHA256  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c
+          unzip -q -d "$RUNNER_TEMP/xcodegen" "$RUNNER_TEMP/xcodegen.zip"
+          echo "$RUNNER_TEMP/xcodegen/xcodegen/bin" >> "$GITHUB_PATH"
+      - name: The app's project
+        working-directory: apps/ios
+        run: xcodegen generate
+      - name: The app's tests on the simulator
+        working-directory: apps/ios
+        run: xcodebuild test -project Shyspace.xcodeproj -scheme Shyspace -destination 'platform=iOS Simulator,name=iPhone 17'
