@@ -18,6 +18,9 @@ pub(crate) struct Ring {
     caller: PublicKey,
     /// The person the calling device belongs to, as the ring names them.
     caller_person: PublicKey,
+    /// This person's devices as the ring started: one of them joining
+    /// answers it.
+    answerers: Vec<PublicKey>,
     caller_name: String,
     started_ms: u64,
     _sound: Ringing,
@@ -42,6 +45,7 @@ impl Workspace {
         caller: &PublicKey,
         caller_person: &PublicKey,
         caller_name: &str,
+        answerers: Vec<PublicKey>,
         incoming: IncomingHuddle,
     ) {
         let Some(media) = &self.inner.huddle_media else {
@@ -58,6 +62,7 @@ impl Workspace {
                 channel: channel.to_owned(),
                 caller: *caller,
                 caller_person: *caller_person,
+                answerers,
                 caller_name: caller_name.to_owned(),
                 started_ms,
                 _sound: sound,
@@ -94,16 +99,17 @@ impl Workspace {
     }
 
     /// Stops the ring if its caller left a huddle in `changed` (or this
-    /// member joined it elsewhere), or if nobody answered in time.
+    /// person answered it on another device), or if nobody answered in time.
     pub(super) fn stop_ring_if_over(&self, changed: &[String]) {
-        let me = self.me();
         let over = {
             let mut huddles = self.huddles();
             let now = huddles.now();
             let is_over = huddles.ringing.as_ref().is_some_and(|ring| {
                 let is_unanswered = now.saturating_sub(ring.started_ms) >= RING_MS;
                 let has_changed = changed.contains(&ring.channel);
-                is_unanswered || (has_changed && ring_ends(&ring.caller, &me, &huddles.roster(&ring.channel)))
+                is_unanswered
+                    || (has_changed
+                        && ring_ends(&ring.caller, &ring.answerers, &huddles.roster(&ring.channel)))
             });
             if is_over { huddles.ringing.take() } else { None }
         };

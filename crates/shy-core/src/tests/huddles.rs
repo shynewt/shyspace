@@ -10,10 +10,11 @@ use crate::{
     huddle::{
         beacon::{Beacon, BeaconBody, BeaconState, MEDIA_WIRE, Reach},
         media::{DeviceChoice, Link, MediaEvent, MicState, fake::FakeMedia},
+        ring::CALLER_ALERTS,
         rules::MAX_PARTICIPANTS,
     },
     ops::now_ms,
-    views::member_id,
+    views::{Change, member_id},
     workspace::Via,
 };
 
@@ -683,6 +684,7 @@ struct TwoDevices {
     bob: Workspace,
     bob_media: FakeMedia,
     phone: Workspace,
+    phone_media: FakeMedia,
     general: String,
 }
 
@@ -700,12 +702,13 @@ async fn bob_on_two_devices() -> TwoDevices {
         with_media(&bob_media),
     )
     .await;
+    let phone_media = FakeMedia::default();
     let phone = link_device_with(
         &ada,
         &bob,
         &root.path().join("phone"),
         &bucket,
-        with_media(&FakeMedia::default()),
+        with_media(&phone_media),
     )
     .await;
     sync_all(&[&ada, &bob, &phone]).await;
@@ -717,6 +720,7 @@ async fn bob_on_two_devices() -> TwoDevices {
         bob,
         bob_media,
         phone,
+        phone_media,
         general,
     }
 }
@@ -820,35 +824,134 @@ async fn a_person_in_a_huddle_on_two_devices_shows_once() {
     );
 }
 
+/// A DM between Ada and Bob, known to all three devices.
+async fn ada_and_bobs_dm(devices: &TwoDevices) -> String {
+    let dm = devices.ada.open_dm(&[devices.bob.my_id()]).unwrap();
+    sync_all(&[&devices.ada, &devices.bob, &devices.phone]).await;
+    dm
+}
+
+/// A DM call rings the person once, on all their devices, and answering on
+/// one stops the others; the caller then hears the device that answered.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_linked_device_never_rings_for_a_dm_call() {
-    let root = tempfile::tempdir().unwrap();
-    let bucket = memory_bucket();
-    let ada_media = FakeMedia::default();
-    let ada = create_admin_with(&root.path().join("ada"), &bucket, with_media(&ada_media)).await;
-    let bob = join(&ada, &root.path().join("bob"), &bucket, "Bob", false).await;
-    let phone_media = FakeMedia::default();
-    let phone = link_device_with(
-        &ada,
-        &bob,
-        &root.path().join("phone"),
-        &bucket,
-        with_media(&phone_media),
-    )
-    .await;
-    sync_all(&[&ada, &bob, &phone]).await;
-    let dm = ada.open_dm(&[bob.my_id()]).unwrap();
-    sync_all(&[&ada, &bob, &phone]).await;
+async fn a_dm_call_rings_on_every_device_of_the_person_until_one_answers() {
+    let devices = bob_on_two_devices().await;
+    let TwoDevices {
+        ada,
+        bob,
+        bob_media,
+        phone,
+        phone_media,
+        ..
+    } = &devices;
+    let dm = ada_and_bobs_dm(&devices).await;
 
     ada.join_huddle(&dm, false).unwrap();
-    // Until huddles go by person, a linked device takes part in no DM's
-    // huddle, though it holds the DM's key through its person.
-    for beacon in ada.take_sent_beacons() {
-        assert!(phone.receive_beacon(&beacon, Via::Direct(ada.me())).is_err());
-    }
-    assert!(phone.join_huddle(&dm, false).is_err());
+    carry(ada, &[bob, phone], Via::Direct(ada.me()));
+    assert_eq!((bob_media.rings_playing(), phone_media.rings_playing()), (1, 1));
 
+    phone.join_huddle(&dm, false).unwrap();
+    carry(phone, &[ada, bob], Via::Direct(phone.me()));
+    assert_eq!(phone_media.rings_playing(), 0, "answering stops the ring");
+    assert_eq!(bob_media.rings_playing(), 0, "and the ring on his other device");
+    let peers = ada.my_huddle().unwrap().peers;
+    assert_eq!(
+        peers.iter().map(|peer| peer.member.clone()).collect::<Vec<_>>(),
+        [bob.my_id()]
+    );
+}
+
+/// A call someone starts from one device never rings or alerts their own
+/// other devices.
+#[tokio::test(flavor = "multi_thread")]
+async fn my_own_call_never_rings_my_other_devices() {
+    let devices = bob_on_two_devices().await;
+    let TwoDevices {
+        ada,
+        ada_media,
+        bob,
+        phone,
+        phone_media,
+        ..
+    } = &devices;
+    let dm = ada_and_bobs_dm(&devices).await;
+    let mut phone_changes = phone.subscribe();
+
+    bob.join_huddle(&dm, false).unwrap();
+    carry(bob, &[ada, phone], Via::Direct(bob.me()));
+
+    assert_eq!(ada_media.rings_playing(), 1);
     assert_eq!(phone_media.rings_playing(), 0);
+    while let Ok(change) = phone_changes.try_recv() {
+        assert!(
+            !matches!(
+                change,
+                Change::HuddleStarted { .. } | Change::HuddleRinging { .. }
+            ),
+            "{change:?}"
+        );
+    }
+}
+
+/// A caller switching between their devices rings someone no more often
+/// than from one device: the limit is per person.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_on_two_devices_rings_no_more_than_on_one() {
+    let devices = bob_on_two_devices().await;
+    let TwoDevices {
+        ada,
+        ada_media,
+        bob,
+        phone,
+        ..
+    } = &devices;
+    let dm = ada_and_bobs_dm(&devices).await;
+    let callers = [bob, phone];
+
+    for call in 0..=CALLER_ALERTS {
+        let caller = callers[call % 2];
+        caller.join_huddle(&dm, false).unwrap();
+        carry(caller, &[ada], Via::Direct(caller.me()));
+        let expected = usize::from(call < CALLER_ALERTS);
+        assert_eq!(ada_media.rings_playing(), expected, "call {call}");
+        caller.leave_huddle().unwrap();
+        carry(caller, &[ada], Via::Direct(caller.me()));
+    }
+}
+
+/// Answering a call from someone's phone lets that person ring again,
+/// from any of their devices.
+#[tokio::test(flavor = "multi_thread")]
+async fn answering_a_call_from_a_phone_lets_its_person_ring_again() {
+    let devices = bob_on_two_devices().await;
+    let TwoDevices {
+        ada,
+        ada_media,
+        bob,
+        phone,
+        ..
+    } = &devices;
+    let dm = ada_and_bobs_dm(&devices).await;
+    let call_from = |caller: &Workspace| {
+        caller.join_huddle(&dm, false).unwrap();
+        carry(caller, &[ada], Via::Direct(caller.me()));
+    };
+    let hang_up = |caller: &Workspace| {
+        caller.leave_huddle().unwrap();
+        carry(caller, &[ada], Via::Direct(caller.me()));
+    };
+    for _ in 0..CALLER_ALERTS - 1 {
+        call_from(bob);
+        hang_up(bob);
+    }
+    call_from(phone);
+    assert_eq!(ada_media.rings_playing(), 1);
+    ada.join_huddle(&dm, false).unwrap();
+    ada.leave_huddle().unwrap();
+    hang_up(phone);
+
+    call_from(bob);
+    assert_eq!(ada_media.rings_playing(), 1, "Bob may ring again");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -88,10 +88,12 @@ impl HuddleState {
         u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
-    /// This member takes the call in `channel`: its callers may alert again.
-    fn answer(&mut self, channel: &str) {
+    /// This member takes the call in `channel`: the people calling may
+    /// alert again. `persons` names each device's person.
+    fn answer(&mut self, channel: &str, persons: &BTreeMap<PublicKey, PublicKey>) {
         for participant in self.roster(channel) {
-            self.caller_alerts.answered(&participant.member);
+            let caller = persons.get(&participant.member).unwrap_or(&participant.member);
+            self.caller_alerts.answered(caller);
         }
     }
 
@@ -301,10 +303,6 @@ impl Workspace {
             .huddle_media
             .clone()
             .context("this build of shyspace can't join huddles: it has no audio")?;
-        ensure!(
-            private_kind(channel).is_none() || self.my_person() == self.me(),
-            "huddles in private channels and DMs aren't available on a linked device yet"
-        );
         let _transition = self.transition();
         self.stop_ring();
         if let Some(ended) = self.end_current() {
@@ -322,7 +320,7 @@ impl Workspace {
             allowed.contains(&self.me()),
             "you aren't a member of this channel"
         );
-        self.huddles().answer(channel);
+        self.huddles().answer(channel, &persons);
         ensure!(!self.huddle(channel)?.is_full, "this huddle is full");
 
         // As saved, unchecked: listing devices can take seconds, and a
@@ -623,12 +621,6 @@ impl Workspace {
         if body.member == self.me() {
             return Ok(());
         }
-        // Until huddles go by person, a linked device takes part in no
-        // private channel's or DM's huddle, though it may hold the key.
-        ensure!(
-            private_kind(&body.channel).is_none() || self.my_person() == self.me(),
-            "huddles in private channels and DMs aren't available on a linked device yet"
-        );
         let members = self.current_members()?;
         let (allowed, visibility) = {
             let state = self.state();
@@ -667,9 +659,18 @@ impl Workspace {
 
     /// Tells this member that `starter` began a huddle, if it's in a DM they
     /// aren't already in, and the DM may alert them; and rings, if it's new
-    /// and they aren't in a huddle.
+    /// and they aren't in a huddle. A huddle one of their own devices began
+    /// does neither, and the limit on alerts counts the caller's person.
     fn ring_if_wanted(&self, channel: &str, starter: &PublicKey, is_first_beacon: bool) -> Result<()> {
         if private_kind(channel) != Some(PrivateKind::Dm) {
+            return Ok(());
+        }
+        let my_person = self.my_person();
+        let (starter_person, my_devices) = {
+            let store = &self.state().store;
+            (store.person_of(starter)?, store.devices_of(&my_person)?)
+        };
+        if starter_person == my_person {
             return Ok(());
         }
         {
@@ -677,35 +678,30 @@ impl Workspace {
             if huddles.mine.as_ref().is_some_and(|mine| mine.channel == channel) {
                 return Ok(());
             }
-            if !huddles.caller_alerts.may_alert(starter, huddles.now()) {
+            if !huddles.caller_alerts.may_alert(&starter_person, huddles.now()) {
                 return Ok(());
             }
         }
         let member_name = {
             let state = self.state();
-            let my_status = state
-                .store
-                .member_status(self.my_person().as_bytes(), now_ms()?)?;
+            let my_status = state.store.member_status(my_person.as_bytes(), now_ms()?)?;
             let status_level = my_status.map_or(NotifyLevel::All, |status| status.alerts);
             if state.store.notify_level(channel)?.stricter(status_level) == NotifyLevel::Nothing {
                 return Ok(());
             }
-            let starter_person = state.store.person_of(starter)?;
             let starter_id = member_id(&starter_person);
-            let name = state
+            state
                 .store
                 .members(&self.inner.config.admin)?
                 .into_iter()
                 .find(|member| member.id == starter_id)
                 .map(|member| member.name)
-                .unwrap_or_default();
-            (starter_person, name)
+                .unwrap_or_default()
         };
-        let (starter_person, member_name) = member_name;
         {
             let mut huddles = self.huddles();
             let now = huddles.now();
-            huddles.caller_alerts.alerted(*starter, now);
+            huddles.caller_alerts.alerted(starter_person, now);
         }
         self.emit(Change::HuddleStarted {
             channel: channel.to_owned(),
@@ -718,6 +714,7 @@ impl Workspace {
             starter,
             &starter_person,
             &member_name,
+            my_devices,
             IncomingHuddle {
                 is_dm: true,
                 is_first_beacon,

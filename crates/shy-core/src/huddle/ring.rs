@@ -31,10 +31,10 @@ pub fn rings(incoming: IncomingHuddle) -> bool {
 }
 
 /// Whether a ring from `caller` stops, now that its huddle is `roster`:
-/// the caller left, or this member joined from another device.
-pub fn ring_ends(caller: &PublicKey, me: &PublicKey, roster: &[Participant]) -> bool {
+/// the caller left, or this person answered on one of `my_devices`.
+pub fn ring_ends(caller: &PublicKey, my_devices: &[PublicKey], roster: &[Participant]) -> bool {
     let has = |member: &PublicKey| roster.iter().any(|participant| participant.member == *member);
-    !has(caller) || has(me)
+    !has(caller) || my_devices.iter().any(has)
 }
 
 /// Lets others' sounds play at most once per [`CUE_GAP_MS`]. This device's
@@ -59,7 +59,8 @@ impl CueLimit {
     }
 }
 
-/// How many calls from one caller may alert this member within
+/// How many calls from one caller (a person, whichever of their devices
+/// calls) may alert this member within
 /// [`CALLER_ALERT_WINDOW_MS`]: enough for a redial after a dropped call,
 /// not for ringing someone nonstop.
 pub const CALLER_ALERTS: usize = 3;
@@ -156,19 +157,25 @@ mod tests {
 
     #[test]
     fn the_ring_stops_when_the_caller_goes_or_you_join() {
-        let [caller, me, other] = [(); 3].map(|()| SecretKey::generate().public());
-        assert!(!ring_ends(&caller, &me, &[participant(&caller)]));
+        let [caller, me, my_phone, other] = [(); 4].map(|()| SecretKey::generate().public());
+        let mine = [me, my_phone];
+        assert!(!ring_ends(&caller, &mine, &[participant(&caller)]));
         assert!(!ring_ends(
             &caller,
-            &me,
+            &mine,
             &[participant(&caller), participant(&other)]
         ));
-        assert!(ring_ends(&caller, &me, &[]), "the huddle emptied");
-        assert!(ring_ends(&caller, &me, &[participant(&other)]), "the caller left");
+        assert!(ring_ends(&caller, &mine, &[]), "the huddle emptied");
         assert!(
-            ring_ends(&caller, &me, &[participant(&caller), participant(&me)]),
-            "you joined from another device"
+            ring_ends(&caller, &mine, &[participant(&other)]),
+            "the caller left"
         );
+        for device in mine {
+            assert!(
+                ring_ends(&caller, &mine, &[participant(&caller), participant(&device)]),
+                "you joined from one of your devices"
+            );
+        }
     }
 
     #[test]
