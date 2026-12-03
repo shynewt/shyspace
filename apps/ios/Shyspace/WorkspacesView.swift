@@ -4,15 +4,19 @@ import SwiftUI
 /// The workspaces on this iPhone, once the core has opened them.
 struct WorkspacesView: View {
     let model: AppModel
+    @State private var path: [Route] = []
     @Environment(\.shyColors) private var colors
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             content
                 .navigationTitle("shyspace")
                 .navigationDestination(for: Route.self, destination: destination)
         }
-        .task { await model.start() }
+        .task {
+            await model.start()
+            if model.hasInterruptedLink { path = [.link] }
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -22,7 +26,7 @@ struct WorkspacesView: View {
         case .failed(let reason):
             ContentUnavailableView("shyspace couldn't start", systemImage: "exclamationmark.triangle", description: Text(reason))
         case .ready(let workspaces, let failures) where workspaces.isEmpty && failures.isEmpty:
-            ContentUnavailableView("No workspace on this iPhone yet", systemImage: "bubble.left.and.bubble.right")
+            WelcomeView(problem: model.linkProblem) { path.append(.link) }
         case .ready(let workspaces, let failures):
             List {
                 ForEach(workspaces, id: \.workspaceId) { workspace in
@@ -30,6 +34,10 @@ struct WorkspacesView: View {
                 }
                 ForEach(failures, id: \.workspaceId) { failure in
                     Label(failure.reason, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(colors.dangerText)
+                }
+                if let linkProblem = model.linkProblem {
+                    Label(linkProblem, systemImage: "exclamationmark.triangle")
                         .foregroundStyle(colors.dangerText)
                 }
             }
@@ -40,15 +48,28 @@ struct WorkspacesView: View {
 
     @ViewBuilder private func destination(_ route: Route) -> some View {
         switch route {
+        case .link:
+            if let linking = model.linking {
+                LinkView(linking: linking, takeInterruptedLink: model.takeInterruptedLink) { workspaceId in
+                    Task {
+                        await model.linked(workspaceId: workspaceId)
+                        path = [.workspace(id: workspaceId)]
+                    }
+                } onStopped: { outcome in
+                    Task { await model.linkStopped(outcome) }
+                }
+            } else {
+                notOpen
+            }
         case .workspace(let id):
             if let workspace = model.workspace(id: id) {
-                ChannelsView(workspace: workspace)
+                ChannelsView(workspace: workspace).id(model.generation)
             } else {
                 notOpen
             }
         case .channel(let workspaceId, let channelId, let name):
             if let workspace = model.workspace(id: workspaceId) {
-                ChannelView(workspace: workspace, channelId: channelId, name: name)
+                ChannelView(workspace: workspace, channelId: channelId, name: name).id(model.generation)
             } else {
                 notOpen
             }

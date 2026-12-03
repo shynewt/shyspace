@@ -22,4 +22,9 @@ private nonisolated final class ChangeForwarder: ChangeListener {
     func onChange(change: Change) {
         continuation.yield(change)
     }
+
+    /// The core lets go of its listener when the workspace closes: the stream ends then too.
+    deinit {
+        continuation.finish()
+    }
 }

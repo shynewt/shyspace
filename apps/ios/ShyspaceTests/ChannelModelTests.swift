@@ -65,4 +65,9 @@ struct ChannelModelTests {
         #expect(model.problem != nil)
         try await core.close()
     }
+
+    @Test func textThatDidntGoComesBackInFrontOfWhatWasTypedMeanwhile() {
+        #expect(ChannelModel.draft(afterFailing: "lunch?", typedMeanwhile: "") == "lunch?")
+        #expect(ChannelModel.draft(afterFailing: "lunch?", typedMeanwhile: "at noon") == "lunch?\nat noon")
+    }
 }

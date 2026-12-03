@@ -42,8 +42,8 @@ final class ChannelModel {
         }
     }
 
-    /// Sends what's in the message box. The box empties at once and gets the text back if the
-    /// core refuses it.
+    /// Sends what's in the message box. The box empties at once and gets the text back, in
+    /// front of anything typed meanwhile, if the core refuses it.
     func send() async {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
@@ -52,7 +52,7 @@ final class ChannelModel {
             _ = try await workspace.sendMessage(channel: channelId, text: text, replyTo: nil)
             problem = nil
         } catch {
-            draft = text
+            draft = Self.draft(afterFailing: text, typedMeanwhile: draft)
             problem = reason(of: error)
         }
     }
@@ -69,6 +69,11 @@ final class ChannelModel {
             problem = reason(of: error)
         }
         isLoading = false
+    }
+
+    /// The box after `failed` didn't go: it comes back, in front of anything typed meanwhile.
+    static func draft(afterFailing failed: String, typedMeanwhile: String) -> String {
+        typedMeanwhile.isEmpty ? failed : "\(failed)\n\(typedMeanwhile)"
     }
 
     private static let pageSize: UInt32 = 50
