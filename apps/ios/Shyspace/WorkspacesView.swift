@@ -67,9 +67,9 @@ struct WorkspacesView: View {
             } else {
                 notOpen
             }
-        case .channel(let workspaceId, let channelId, let name):
+        case .channel(let workspaceId, let channelId, let title):
             if let workspace = model.workspace(id: workspaceId) {
-                ChannelView(workspace: workspace, channelId: channelId, name: name).id(model.generation)
+                ChannelView(workspace: workspace, channelId: channelId, title: title).id(model.generation)
             } else {
                 notOpen
             }

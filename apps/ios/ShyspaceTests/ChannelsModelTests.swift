@@ -12,7 +12,9 @@ struct ChannelsModelTests {
 
         try await eventually("the channels to load") { !model.isLoading }
 
-        #expect(model.channels.map(\.name) == ["general"])
+        #expect(model.list.channels.map(\.name) == ["general"])
+        #expect(model.list.direct.isEmpty)
+        #expect(model.members.map(\.name) == ["Ada"])
         #expect(model.problem == nil)
         following.cancel()
         try await core.close()

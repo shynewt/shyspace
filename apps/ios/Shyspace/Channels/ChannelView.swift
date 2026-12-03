@@ -3,12 +3,15 @@ import SwiftUI
 
 /// One channel's latest messages and its message box.
 struct ChannelView: View {
-    let name: String
+    let title: String
     @State private var model: ChannelModel
+    /// The messages on screen now, so the channel is read only once its newest one shows.
+    @State private var visibleMessages: Set<String> = []
     @Environment(\.shyColors) private var colors
+    @Environment(\.scenePhase) private var scenePhase
 
-    init(workspace: ShyWorkspace, channelId: String, name: String) {
-        self.name = name
+    init(workspace: ShyWorkspace, channelId: String, title: String) {
+        self.title = title
         _model = State(initialValue: ChannelModel(workspace: workspace, channelId: channelId))
     }
 
@@ -17,6 +20,9 @@ struct ChannelView: View {
             LazyVStack(alignment: .leading, spacing: 12) {
                 ForEach(model.messages) { message in
                     MessageRow(message: message)
+                        .onScrollVisibilityChange { isVisible in
+                            if isVisible { visibleMessages.insert(message.id) } else { visibleMessages.remove(message.id) }
+                        }
                 }
             }
             .padding()
@@ -32,9 +38,19 @@ struct ChannelView: View {
             }
         }
         .safeAreaInset(edge: .bottom) { composer }
-        .navigationTitle(name)
+        .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .task { await model.follow() }
+        .task(id: newestSeen) {
+            if let newestSeen { await model.markSeen(newestSeen) }
+        }
+    }
+
+    /// The newest message, once it's on screen with the app in front: not while scrolled up
+    /// reading older ones, nor left open behind another app.
+    private var newestSeen: String? {
+        guard scenePhase == .active, let newest = model.messages.last?.id, visibleMessages.contains(newest) else { return nil }
+        return newest
     }
 
     private var composer: some View {
@@ -45,7 +61,7 @@ struct ChannelView: View {
                     .foregroundStyle(colors.dangerText)
             }
             HStack(alignment: .bottom) {
-                TextField("Message #\(name)", text: $model.draft, axis: .vertical)
+                TextField("Message \(title)", text: $model.draft, axis: .vertical)
                     .lineLimit(1...5)
                 Button {
                     Task { await model.send() }

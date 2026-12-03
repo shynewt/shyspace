@@ -57,6 +57,15 @@ final class ChannelModel {
         }
     }
 
+    /// You saw `message`, the newest: the channel is read up to it. A failure shows above the box.
+    func markSeen(_ message: String) async {
+        do {
+            try await workspace.markRead(channel: channelId, message: message)
+        } catch {
+            problem = reason(of: error)
+        }
+    }
+
     private func reload() async {
         do {
             let latest = try await workspace.messages(channel: channelId, before: nil, limit: Self.pageSize)

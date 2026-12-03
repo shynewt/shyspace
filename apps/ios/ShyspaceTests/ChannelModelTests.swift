@@ -70,4 +70,20 @@ struct ChannelModelTests {
         #expect(ChannelModel.draft(afterFailing: "lunch?", typedMeanwhile: "") == "lunch?")
         #expect(ChannelModel.draft(afterFailing: "lunch?", typedMeanwhile: "at noon") == "lunch?\nat noon")
     }
+
+    @Test func seeingTheNewestMessageMarksTheChannelRead() async throws {
+        let core = TestCore()
+        let acme = try await core.createAcme()
+        let general = try #require(try await acme.channels().first { $0.name == "general" })
+        let sent = try await acme.sendMessage(channel: general.id, text: "lunch at noon?", replyTo: nil)
+        let model = ChannelModel(workspace: acme, channelId: general.id)
+        #expect(general.lastRead == nil)
+
+        await model.markSeen(sent)
+
+        let after = try #require(try await acme.channels().first { $0.id == general.id })
+        #expect(after.lastRead != nil)
+        #expect(model.problem == nil)
+        try await core.close()
+    }
 }

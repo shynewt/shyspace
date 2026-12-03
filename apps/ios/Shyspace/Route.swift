@@ -5,5 +5,5 @@ enum Route: Hashable {
     /// `resuming` is a link a restart interrupted.
     case link(resuming: CheckAfterRestart?)
     case workspace(id: String)
-    case channel(workspaceId: String, channelId: String, name: String)
+    case channel(workspaceId: String, channelId: String, title: String)
 }
