@@ -5,13 +5,19 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import org.junit.rules.TestWatcher
 import org.junit.runner.Description
 
@@ -36,12 +42,19 @@ class MainThreadRule : TestWatcher() {
     @PublishedApi
     internal var viewModelCount = 0
 
+    @PublishedApi
+    internal val viewModelWork = CopyOnWriteArrayList<Job>()
+
     /** A view model that lives until the test ends. */
     inline fun <reified T : ViewModel> viewModel(crossinline make: () -> T): T =
         ViewModelProvider.create(viewModels, viewModelFactory { initializer { make() } })["test-${viewModelCount++}", T::class]
+            .also { viewModelWork += it.viewModelScope.coroutineContext.job }
 
     override fun finished(description: Description) {
         viewModels.clear()
+        // Clearing only cancels. A core call finishing meanwhile still resumes through the main
+        // thread, which must not be reset under it.
+        runBlocking { withTimeout(5_000) { viewModelWork.joinAll() } }
         Dispatchers.resetMain()
         executor.shutdownNow()
         crashes.firstOrNull()?.let { throw AssertionError("the main thread crashed, as the app would", it) }
