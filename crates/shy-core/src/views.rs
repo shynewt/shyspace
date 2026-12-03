@@ -104,11 +104,30 @@ pub struct PrivateMembers {
     pub invited: Vec<String>,
     pub owner: Option<String>,
     pub is_owner: bool,
-    /// This device writes the channel's owner ops.
-    pub managed_here: bool,
-    /// The device id of the owner's device that writes them; `None` unless
-    /// you own the channel.
-    pub managing_device: Option<String>,
+    /// Whether this device can change who's in the channel now, and if not,
+    /// why; `None` unless you own it.
+    pub management: Option<Management>,
+}
+
+/// Whether this device can change who's in a channel you own, and if not,
+/// why. A change is refused exactly when this isn't `Here`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Management {
+    Here,
+    /// This device can only read until your workspace adds it.
+    NotAdded,
+    /// This device waits for your person's secrets from another of yours.
+    AwaitingSecrets,
+    /// Your person asked to remove this device.
+    BeingRemoved,
+    /// Another of your devices manages the channel; `device` is its id.
+    Elsewhere {
+        device: String,
+    },
+    /// The device that manages it was removed from the workspace, so none
+    /// can.
+    DeviceRemoved,
 }
 
 /// A personal, per-channel choice of which new messages alert you.

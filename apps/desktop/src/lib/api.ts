@@ -119,9 +119,20 @@ export type PrivateMembers = {
   invited: string[];
   owner: string | null;
   is_owner: boolean;
-  managed_here: boolean;
-  managing_device: string | null;
+  /** Whether this device can change who's in it now, and if not, why; null unless you own it. */
+  management: Management | null;
 };
+export type Management =
+  | { kind: "here" }
+  /** This device can only read until your workspace adds it. */
+  | { kind: "not_added" }
+  | { kind: "awaiting_secrets" }
+  /** Your person asked to remove this device. */
+  | { kind: "being_removed" }
+  /** Another of your devices manages it; `device` is its id. */
+  | { kind: "elsewhere"; device: string }
+  /** The managing device was removed from the workspace, so none can. */
+  | { kind: "device_removed" };
 export type Channel = {
   id: string;
   kind: ChannelKind;

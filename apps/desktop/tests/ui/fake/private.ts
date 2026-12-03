@@ -157,8 +157,7 @@ export class FakePrivate {
       invited: found.members.filter((member) => !found.joined.includes(member)),
       owner: found.owner,
       is_owner: isOwner,
-      managed_here: isOwner,
-      managing_device: isOwner ? this.context.me() : null,
+      management: isOwner ? { kind: "here" } : null,
     };
   }
 

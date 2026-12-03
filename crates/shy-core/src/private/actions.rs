@@ -20,7 +20,7 @@ use super::{
 use crate::{
     ops::{EntityId, Op, normalize_channel_name},
     storage::{Ending, Store, StoredKey},
-    views::parse_member_id,
+    views::{Management, member_id, parse_member_id},
     workspace::{EpochMoved, OpMaker, READING_ONLY, Workspace},
 };
 
@@ -836,12 +836,45 @@ impl Workspace {
     /// written from one device only.
     fn ensure_managing(&self, channel: &str) -> Result<()> {
         self.ensure_owner(channel)?;
-        ensure!(!self.has_asked_to_remove(&self.me())?, BEING_REMOVED);
-        ensure!(
-            self.is_managing(channel)?,
-            "This channel is managed from another of your devices."
-        );
-        Ok(())
+        match self.management(channel)? {
+            Management::Here => Ok(()),
+            Management::NotAdded => bail!(READING_ONLY),
+            Management::AwaitingSecrets => bail!(SECRETS_AWAITED),
+            Management::BeingRemoved => bail!(BEING_REMOVED),
+            Management::Elsewhere { .. } => bail!("This channel is managed from another of your devices."),
+            Management::DeviceRemoved => {
+                bail!(
+                    "This channel is managed from a device that was removed, so nobody can change who's in it."
+                )
+            }
+        }
+    }
+
+    /// Whether this device can change `channel`, which its person owns,
+    /// now, and if not, why.
+    pub(crate) fn management(&self, channel: &str) -> Result<Management> {
+        match self.private_access()? {
+            PrivateAccess::NotAdded => return Ok(Management::NotAdded),
+            PrivateAccess::AwaitingSecrets => return Ok(Management::AwaitingSecrets),
+            PrivateAccess::Ready => {}
+        }
+        if self.has_asked_to_remove(&self.me())? {
+            return Ok(Management::BeingRemoved);
+        }
+        let state = self.state();
+        let managing = state
+            .store
+            .managing_device(channel)?
+            .context("a channel you own has no managing device")?;
+        if managing == self.me() {
+            return Ok(Management::Here);
+        }
+        Ok(match state.mls.is_member(&managing)? {
+            true => Management::Elsewhere {
+                device: member_id(&managing),
+            },
+            false => Management::DeviceRemoved,
+        })
     }
 
     fn is_managing(&self, channel: &str) -> Result<bool> {

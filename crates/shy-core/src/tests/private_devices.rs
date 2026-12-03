@@ -16,6 +16,7 @@ use crate::{
         ops::{DeviceCut, FirstMember, Invitee, OwnerChange, PrivateOp},
     },
     storage::StoredKey,
+    views::Management,
 };
 
 fn texts(member: &Workspace, channel: &str) -> Vec<String> {
@@ -822,7 +823,7 @@ async fn after_a_hand_over_only_the_new_owners_designated_device_writes() {
 }
 
 /// The owner's devices see which of them manages a channel; other members
-/// see no device.
+/// see nothing about it.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_owners_devices_see_which_device_manages_a_channel() {
     let (root, bucket, admin, bob, carol, _dave) = four_members().await;
@@ -831,12 +832,69 @@ async fn the_owners_devices_see_which_device_manages_a_channel() {
     let channel = phone.create_private_channel("plans", &[carol.my_id()]).unwrap();
     settle(&[&admin, &bob, &carol, &phone]).await;
 
-    for (name, device, is_managed_here) in [("phone", &phone, true), ("laptop", &bob, false)] {
-        let members = device.private_members(&channel).unwrap();
-        assert_eq!(members.managed_here, is_managed_here, "{name}");
-        assert_eq!(members.managing_device, Some(phone.my_device_id()), "{name}");
+    assert_eq!(management(&phone, &channel), Some(Management::Here));
+    assert_eq!(
+        management(&bob, &channel),
+        Some(Management::Elsewhere {
+            device: phone.my_device_id()
+        })
+    );
+    assert_eq!(management(&carol, &channel), None);
+}
+
+/// Whatever keeps an owner's device from changing a channel, its view says
+/// the same as the refusal it gets: waiting for its person's secrets, being
+/// removed, or the managing device gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_channel_says_why_it_cant_be_changed_here_as_the_refusal_does() {
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
+    settle(&[&admin, &bob, &carol, &dave, &phone]).await;
+    let channel = phone.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    settle(&[&admin, &bob, &carol, &dave, &phone]).await;
+
+    let secrets = phone.state().store.sealing_secrets().unwrap();
+    phone
+        .state()
+        .store
+        .execute_for_test("DELETE FROM sealing_secrets WHERE kind = 'person'");
+    assert_refused_as_shown(&phone, &channel, &dave, Management::AwaitingSecrets);
+    for pair in &secrets {
+        phone
+            .state()
+            .store
+            .put_sealing_secret(pair, crate::storage::SecretKind::Person)
+            .unwrap();
     }
-    let seen_by_carol = carol.private_members(&channel).unwrap();
-    assert!(!seen_by_carol.managed_here);
-    assert_eq!(seen_by_carol.managing_device, None);
+    assert_eq!(management(&phone, &channel), Some(Management::Here));
+
+    bob.remove_my_device(&phone.my_device_id()).await.unwrap();
+    settle(&[&bob, &phone]).await;
+    assert_refused_as_shown(&phone, &channel, &dave, Management::BeingRemoved);
+
+    settle(&[&admin, &bob, &carol, &dave]).await;
+    assert_refused_as_shown(&bob, &channel, &dave, Management::DeviceRemoved);
+}
+
+fn management(member: &Workspace, channel: &str) -> Option<Management> {
+    member.private_members(channel).unwrap().management
+}
+
+/// `device` shows `shown` for `channel` and is refused adding `member`
+/// with the line that goes with it.
+fn assert_refused_as_shown(device: &Workspace, channel: &str, member: &Workspace, shown: Management) {
+    let refused = device
+        .add_to_private_channel(channel, &member.my_id())
+        .unwrap_err()
+        .to_string();
+    let expected = match shown {
+        Management::AwaitingSecrets => "Private channels and DMs arrive shortly.",
+        Management::BeingRemoved => "This device is being removed, so it can't change who's in this channel.",
+        Management::DeviceRemoved => {
+            "This channel is managed from a device that was removed, so nobody can change who's in it."
+        }
+        other => panic!("{other:?} isn't a refusal"),
+    };
+    assert_eq!(refused, expected);
+    assert_eq!(management(device, channel), Some(shown));
 }

@@ -13,6 +13,11 @@ use crate::{
 impl Workspace {
     /// Who is in a private channel you hold a key for, and who owns it.
     pub fn private_members(&self, channel: &str) -> Result<PrivateMembers> {
+        let is_owner = self.state().store.current_owner(channel)? == Some(self.my_person());
+        let management = match is_owner {
+            true => Some(self.management(channel)?),
+            false => None,
+        };
         let state = self.state();
         let owner = state.store.current_owner(channel)?;
         let members = state.store.private_members(channel, Ending::Left)?;
@@ -22,15 +27,12 @@ impl Workspace {
                 invited.push(member_id(member));
             }
         }
-        let is_owner = owner == Some(self.my_person());
-        let managing = state.store.managing_device(channel)?;
         Ok(PrivateMembers {
             members: members.iter().map(member_id).collect(),
             invited,
             owner: owner.map(|owner| hex::encode(owner.as_bytes())),
             is_owner,
-            managed_here: managing == Some(self.me()),
-            managing_device: managing.filter(|_| is_owner).as_ref().map(member_id),
+            management,
         })
     }
 
