@@ -6,7 +6,7 @@ import { useWorkspace } from "../../lib/workspace";
 import { Button, Card, IconButton, RelativeTime, StatusLine } from "../../ui";
 import { Setting } from "../settings/layout";
 import { LinkDeviceDialog } from "./LinkDeviceDialog";
-import { deviceName } from "./names";
+import { deviceName, isPhone } from "./names";
 import { RemoveDeviceDialog } from "./RemoveDeviceDialog";
 import { StopLinkingButton } from "./StopLinkingButton";
 
@@ -80,12 +80,10 @@ function YourDevices() {
   );
 }
 
-const PHONES: Platform[] = ["Android", "Ios"];
-
 function PlatformIcon({ platform }: { platform: Platform | null }) {
   const className = "shrink-0 text-decorative";
   if (platform === null) return <Monitor size={16} className={className} />;
-  if (PHONES.includes(platform)) return <Smartphone size={16} className={className} />;
+  if (isPhone(platform)) return <Smartphone size={16} className={className} />;
   return <Laptop size={16} className={className} />;
 }
 

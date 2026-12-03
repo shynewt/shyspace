@@ -244,3 +244,69 @@ test("people who share a name are told apart by their safety codes", async ({ pa
     await expect(dialog.getByRole("button", { name: `Add Grace · ${code}` })).toBeVisible();
   }
 });
+
+test("a channel managed from another of your devices says which, and changes nothing here", async ({ page }) => {
+  const laptop = "a".repeat(64);
+  const phone = "b".repeat(64);
+  await page.evaluate(
+    ({ laptop, phone }) => {
+      window.fake.devices.setDevices([
+        { id: laptop, platform: "Linux", last_active_ms: Date.UTC(2026, 10, 2) },
+        { id: phone, platform: "Android", is_active_now: true },
+      ]);
+      const grace = window.fake.addMember("Grace");
+      window.fake.receivePrivateChannel(grace, "ops");
+      window.fake.makeMeOwnerOf("ops");
+      window.fake.setManagementOf("ops", { kind: "elsewhere", device: laptop });
+    },
+    { laptop, phone },
+  );
+  await workspaceNav(page)
+    .getByRole("button", { name: /^ops, private channel/ })
+    .click();
+  await page.getByRole("button", { name: "People in #ops" }).click();
+  const people = page.getByRole("dialog", { name: "People in #ops" });
+
+  await expect(people.getByText(/^Managed from your laptop, last active .+\.$/)).toBeVisible();
+  await expect(people.getByText("To leave, make someone else the owner from your laptop first.")).toBeVisible();
+  await expect(people.getByRole("button", { name: "Add people" })).toBeHidden();
+  await expect(people.getByRole("button", { name: /^Actions for Grace/ })).toBeHidden();
+
+  await page.evaluate((phone) => window.fake.setManagementOf("ops", { kind: "elsewhere", device: phone }), phone);
+  await expect(people.getByText("Managed from your phone.", { exact: true })).toBeVisible();
+
+  await page.evaluate(() => window.fake.setManagementOf("ops", { kind: "device_removed" }));
+  await expect(
+    people.getByText(
+      "Managed from a device that was removed, so nobody can add or remove people here any more. To do that, start a new channel.",
+    ),
+  ).toBeVisible();
+  await expect(people.getByText(/^To leave/)).toBeHidden();
+});
+
+test("an owner's device that can't change a channel yet, or any more, says why", async ({ page }) => {
+  await page.evaluate(() => {
+    const grace = window.fake.addMember("Grace");
+    window.fake.receivePrivateChannel(grace, "ops");
+    window.fake.makeMeOwnerOf("ops");
+  });
+  await workspaceNav(page)
+    .getByRole("button", { name: /^ops, private channel/ })
+    .click();
+  await page.getByRole("button", { name: "People in #ops" }).click();
+  const people = page.getByRole("dialog", { name: "People in #ops" });
+  await expect(people.getByRole("button", { name: "Add people" })).toBeVisible();
+
+  for (const [kind, line] of [
+    ["awaiting_secrets", "This device is still getting your private channels from your other devices"],
+    ["being_removed", "This device is being removed, so it can't change who's in this channel."],
+    ["not_added", "It can change who's in this channel once your workspace adds it."],
+  ] as const) {
+    await page.evaluate((kind) => window.fake.setManagementOf("ops", { kind }), kind);
+
+    await expect(people.getByText(line)).toBeVisible();
+    await expect(people.getByRole("button", { name: "Add people" })).toBeHidden();
+    await expect(people.getByRole("button", { name: /^Actions for Grace/ })).toBeHidden();
+    await expect(people.getByText(/^To leave/)).toBeHidden();
+  }
+});

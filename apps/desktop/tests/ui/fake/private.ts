@@ -1,7 +1,7 @@
 // Private channels and DMs, as the core shows them: who is in each, who owns
 // it, and what you may do there. Keys and sealing are the core's business.
 
-import type { Channel, PrivateMembers } from "../../../src/lib/api";
+import type { Channel, Management, PrivateMembers } from "../../../src/lib/api";
 import type { ChatContext } from "./chat";
 import { argument, ownedId, randomHex, requireString } from "./helpers";
 
@@ -10,7 +10,15 @@ export const NOT_PRIVATE = Symbol("not a private channel command");
 
 type Kind = "private" | "dm" | "notes";
 /** `joined` are members whose own op showed they read it; `isMissingKey`, that you missed a newer key. */
-type StoredPrivate = { kind: Kind; members: string[]; owner: string | null; joined: string[]; isMissingKey: boolean };
+type StoredPrivate = {
+  kind: Kind;
+  members: string[];
+  owner: string | null;
+  joined: string[];
+  isMissingKey: boolean;
+  /** Why this device can't change a channel you own; unset when it can. */
+  management?: Management;
+};
 export type PrivateView = Pick<Channel, "kind" | "dm_members" | "is_member" | "is_missing_key" | "can_delete">;
 
 export type PrivateContext = ChatContext & {
@@ -25,6 +33,15 @@ function requireStringList(args: Parameters<typeof argument>[0], name: string): 
   }
   return value;
 }
+
+/** What the core says when a change of a channel you own isn't possible on this device. */
+const REFUSALS: Record<Exclude<Management["kind"], "here">, string> = {
+  not_added: "This device can read now. It can send once your workspace adds it.",
+  awaiting_secrets: "Private channels and DMs arrive shortly.",
+  being_removed: "This device is being removed, so it can't change who's in this channel.",
+  elsewhere: "This channel is managed from another of your devices.",
+  device_removed: "This channel is managed from a device that was removed, so nobody can change who's in it.",
+};
 
 export class FakePrivate {
   private readonly channels = new Map<string, StoredPrivate>();
@@ -92,13 +109,14 @@ export class FakePrivate {
   /** Someone else's change to a channel you're in, as their ops would bring it. */
   receiveChange(
     channel: string,
-    change: { removed?: string; owner?: string; joined?: string; isMissingKey?: boolean },
+    change: { removed?: string; owner?: string; joined?: string; isMissingKey?: boolean; management?: Management },
   ): void {
     const found = this.require(channel);
     if (change.removed) found.members = found.members.filter((member) => member !== change.removed);
     if (change.owner) found.owner = change.owner;
     if (change.joined) found.joined.push(change.joined);
     if (change.isMissingKey !== undefined) found.isMissingKey = change.isMissingKey;
+    if (change.management) found.management = change.management;
     this.changed();
   }
 
@@ -157,7 +175,7 @@ export class FakePrivate {
       invited: found.members.filter((member) => !found.joined.includes(member)),
       owner: found.owner,
       is_owner: isOwner,
-      management: isOwner ? { kind: "here" } : null,
+      management: isOwner ? (found.management ?? { kind: "here" }) : null,
     };
   }
 
@@ -216,6 +234,7 @@ export class FakePrivate {
     const found = this.require(channel);
     if (found.kind !== "private") throw new Error("only private channels have owners");
     if (found.owner !== this.context.me()) throw new Error("only the channel's owner can do that");
+    if (found.management && found.management.kind !== "here") throw new Error(REFUSALS[found.management.kind]);
     return found;
   }
 

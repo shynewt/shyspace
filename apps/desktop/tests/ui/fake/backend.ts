@@ -16,6 +16,7 @@ import type {
   Channel,
   Inbox,
   LaterItem,
+  Management,
   Member,
   MemberStatus,
   MessageCursor,
@@ -439,6 +440,11 @@ export class FakeBackend {
   /** The owner of the private channel `name` made you its owner. */
   makeMeOwnerOf(name: string): void {
     this.private.receiveChange(this.chat.channelNamed(name).id, { owner: this.me() });
+  }
+
+  /** Why this device can't change the private channel `name`, which you own, as the core says it. */
+  setManagementOf(name: string, management: Management): void {
+    this.private.receiveChange(this.chat.channelNamed(name).id, { management });
   }
 
   /** `member` was removed from the workspace. */

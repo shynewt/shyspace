@@ -1,11 +1,12 @@
 import { Crown, Ellipsis, LogOut, UserMinus, UserPlus } from "lucide-react";
 import { useCallback, useState } from "react";
-import { api, type Channel, type Member } from "../../lib/api";
+import { api, type Channel, type DeviceInfo, type Management, type Member } from "../../lib/api";
 import { distinctName } from "../../lib/people";
 import { reportError } from "../../lib/toast";
 import { useLive } from "../../lib/useLive";
 import { useWorkspace } from "../../lib/workspace";
-import { Badge, Button, ConfirmDialog, Dialog, IconButton, Menu, Spinner } from "../../ui";
+import { Badge, Button, ConfirmDialog, Dialog, IconButton, Menu, RelativeTime, Spinner } from "../../ui";
+import { yourDeviceName } from "../devices/names";
 import { MemberRows } from "../members/MemberList";
 import { MemberPicker, useOtherMembers } from "./MemberPicker";
 
@@ -45,11 +46,12 @@ function PrivateMembers({ channel, onLeft }: { channel: Channel; onLeft: () => v
   const inChannel = useLive(loadPrivate, (change) => change.kind === "channels" || change.kind === "members");
   const others = useOtherMembers();
   const everyone = useLive(api.members, (change) => change.kind === "members");
+  const devices = useLive(api.myDevices, (change) => change.kind === "members");
   const [addable, setAddable] = useState<Member[] | null>(null);
   const [added, setAdded] = useState<ReadonlySet<string>>(new Set());
   const [adding, setAdding] = useState<ReadonlySet<string>>(new Set());
   const [pending, setPending] = useState<Pending | null>(null);
-  if (!inChannel || !others || !everyone) {
+  if (!inChannel || !others || !everyone || !devices) {
     return (
       <div className="flex justify-center py-4 text-decorative">
         <Spinner size={16} />
@@ -61,6 +63,8 @@ function PrivateMembers({ channel, onLeft }: { channel: Channel; onLeft: () => v
   const invited = new Set(inChannel.invited);
   const members = everyone.filter((member) => ids.has(member.id));
   const isOwner = inChannel.is_owner && channel.is_member;
+  const management = isOwner ? inChannel.management : null;
+  const canManage = management?.kind === "here";
   const isAlone = inChannel.members.length <= 1;
   const add = async (member: Member) => {
     if (added.has(member.id) || adding.has(member.id)) return;
@@ -88,7 +92,7 @@ function PrivateMembers({ channel, onLeft }: { channel: Channel; onLeft: () => v
             <>
               {member.id === inChannel.owner && <Badge tone="accent">Owner</Badge>}
               {invited.has(member.id) && <Badge>Invited</Badge>}
-              {isOwner && member.id !== session.me && (
+              {canManage && member.id !== session.me && (
                 <Menu
                   trigger={
                     <IconButton label={`Actions for ${nameOf(member)}`} size="sm" icon={<Ellipsis size={13} />} />
@@ -117,6 +121,7 @@ function PrivateMembers({ channel, onLeft }: { channel: Channel; onLeft: () => v
           Invited people haven't read anything here yet, so they may not have its key.
         </p>
       )}
+      {management && management.kind !== "here" && <ManagementLine management={management} devices={devices} />}
       {channel.is_member && (
         <div className="flex items-center justify-between gap-2">
           {!isOwner || isAlone ? (
@@ -124,9 +129,9 @@ function PrivateMembers({ channel, onLeft }: { channel: Channel; onLeft: () => v
               Leave channel
             </Button>
           ) : (
-            <p className="text-xs text-muted">To leave, make someone else the owner first.</p>
+            <LeaveHint management={management} devices={devices} />
           )}
-          {isOwner && (
+          {canManage && (
             <Button
               variant={addable ? "secondary" : "primary"}
               icon={addable ? undefined : <UserPlus size={14} />}
@@ -150,6 +155,62 @@ function PrivateMembers({ channel, onLeft }: { channel: Channel; onLeft: () => v
       />
     </div>
   );
+}
+
+/** Why this device can't add or remove people, and where that's done; upkeep waits for that device too. */
+function ManagementLine({
+  management,
+  devices,
+}: {
+  management: Exclude<Management, { kind: "here" }>;
+  devices: DeviceInfo[];
+}) {
+  return <p className="text-xs text-muted">{managementText(management, devices)}</p>;
+}
+
+function managementText(management: Exclude<Management, { kind: "here" }>, devices: DeviceInfo[]) {
+  switch (management.kind) {
+    case "not_added":
+      return "This device can read now. It can change who's in this channel once your workspace adds it.";
+    case "awaiting_secrets":
+      return "This device is still getting your private channels from your other devices, so it can't change who's in this one yet.";
+    case "being_removed":
+      return "This device is being removed, so it can't change who's in this channel.";
+    case "device_removed":
+      return "Managed from a device that was removed, so nobody can add or remove people here any more. To do that, start a new channel.";
+    case "elsewhere":
+      return <ManagedFrom device={devices.find((candidate) => candidate.id === management.device)} />;
+  }
+}
+
+function ManagedFrom({ device }: { device: DeviceInfo | undefined }) {
+  const name = managingDeviceName(device);
+  if (!device || device.is_active_now || device.has_no_activity_seen || device.last_active_ms === null) {
+    return <>Managed from {name}.</>;
+  }
+  return (
+    <>
+      Managed from {name}, last active <RelativeTime ms={device.last_active_ms} />.
+    </>
+  );
+}
+
+/** The managing device's name, or a plain one while the list of your devices hasn't caught up. */
+function managingDeviceName(device: DeviceInfo | undefined): string {
+  return device ? yourDeviceName(device) : "your other device";
+}
+
+function LeaveHint({ management, devices }: { management: Management | null; devices: DeviceInfo[] }) {
+  if (management?.kind === "elsewhere") {
+    const device = devices.find((candidate) => candidate.id === management.device);
+    return (
+      <p className="text-xs text-muted">
+        To leave, make someone else the owner from {managingDeviceName(device)} first.
+      </p>
+    );
+  }
+  if (management && management.kind !== "here") return null;
+  return <p className="text-xs text-muted">To leave, make someone else the owner first.</p>;
 }
 
 function PendingConfirm({
