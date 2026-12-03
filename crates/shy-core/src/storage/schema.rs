@@ -1,12 +1,12 @@
 //! The database schema, as a list of migrations run on a new store: its
 //! `user_version` is how many it had, and `meta` keeps a fingerprint of
 //! them all. Any migration may be edited outright: a store made under
-//! another schema, older or edited, is refused ("recreate it") rather than
-//! upgraded. One from a newer app is refused too ("update shyspace"):
-//! everyone moves to new versions together. So is one whose views or log a
-//! newer app wrote under newer view rules or op format, which change
-//! without a migration. One from a build that never shipped is refused as
-//! such. Migrations run in one transaction, so they can't use `VACUUM` or
+//! another schema, older, edited or from a build that never shipped, is
+//! refused (update, or remove it from this device and join it again)
+//! rather than upgraded. One from a newer app is refused too ("update
+//! shyspace"): everyone moves to new versions together. So is one whose
+//! views or log a newer app wrote under newer view rules or op format,
+//! which change without a migration. Migrations run in one transaction, so they can't use `VACUUM` or
 //! `PRAGMA foreign_keys`.
 
 use anyhow::{Context, Result, ensure};
@@ -283,8 +283,7 @@ pub(crate) const VIEW_RULES_META: &str = "view_rules";
 /// read is refused rather than half read.
 pub(crate) const OP_FORMAT_META: &str = "op_format";
 const NEWER_VERSION: &str = "this workspace was opened by a newer version of shyspace; update shyspace";
-const OTHER_SCHEMA: &str =
-    "this workspace was made by another version of shyspace, which this one can't open; recreate it";
+const OTHER_SCHEMA: &str = "This workspace was made by a different version of shyspace. Update shyspace; if it still won't open, remove it from this device and join it again.";
 const SCHEMA_META: &str = "schema";
 
 /// Above this, a `user_version` is no migration count but the fingerprint
@@ -344,10 +343,7 @@ fn stored(db: &Connection, key: &str) -> Result<Option<Vec<u8>>> {
 fn migrate(db: &mut Connection, migrations: &[&str]) -> Result<()> {
     let applied: i32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let known = i32::try_from(migrations.len())?;
-    ensure!(
-        (0..=LARGEST_COUNT).contains(&applied),
-        "this workspace was made by a different, unreleased build of shyspace; create it again"
-    );
+    ensure!((0..=LARGEST_COUNT).contains(&applied), OTHER_SCHEMA);
     ensure!(applied <= known, NEWER_VERSION);
     let tables: i64 = db.query_row("SELECT COUNT(*) FROM sqlite_master", [], |row| row.get(0))?;
     ensure!(
@@ -356,8 +352,7 @@ fn migrate(db: &mut Connection, migrations: &[&str]) -> Result<()> {
     );
     if applied > 0 {
         let fingerprint = schema_fingerprint(migrations);
-        let is_same_schema =
-            applied == known && stored(db, SCHEMA_META)?.as_deref() == Some(fingerprint.as_slice());
+        let is_same_schema = stored(db, SCHEMA_META)?.as_deref() == Some(fingerprint.as_slice());
         ensure!(is_same_schema, OTHER_SCHEMA);
         return Ok(());
     }
@@ -429,7 +424,7 @@ mod tests {
 
             let error = create_or_migrate(&mut db).unwrap_err();
 
-            assert!(error.to_string().contains("recreate it"), "{case}: {error}");
+            assert!(error.to_string().contains("join it again"), "{case}: {error}");
             assert_eq!(version(&db), made_with, "{case}: left as it was");
         }
     }
@@ -443,7 +438,7 @@ mod tests {
 
         let error = create_or_migrate(&mut db).unwrap_err();
 
-        assert!(error.to_string().contains("recreate it"), "{error}");
+        assert!(error.to_string().contains("join it again"), "{error}");
     }
 
     #[test]
@@ -524,7 +519,7 @@ mod tests {
     }
 
     #[test]
-    fn a_store_from_an_unreleased_build_is_not_called_newer() {
+    fn a_store_from_a_build_that_never_shipped_is_refused_as_another_schema() {
         for unknown in [1_234_567_890, -1_234_567_890, -1] {
             let mut db = Connection::open_in_memory().unwrap();
             db.execute_batch(FIRST_SCHEMA).unwrap();
@@ -534,7 +529,7 @@ mod tests {
 
             let message = error.to_string();
             assert!(!message.contains("update shyspace"), "{unknown}: {message}");
-            assert!(message.contains("unreleased build"), "{unknown}: {message}");
+            assert!(message.contains("join it again"), "{unknown}: {message}");
             assert_eq!(version(&db), unknown, "left as it was");
         }
     }
