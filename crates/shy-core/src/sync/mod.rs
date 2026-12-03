@@ -472,7 +472,7 @@ impl Workspace {
                 errors.push(error);
             }
             // Not while private state may still hold a removed member's late
-            // ops or an owner tree's old branch.
+            // ops.
             let is_rebuild_pending = self.state().store.has_view_rebuild_pending();
             let (tended, handed) = match is_rebuild_pending {
                 Ok(true) => (Ok(()), Ok(())),

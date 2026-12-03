@@ -19,7 +19,8 @@ use crate::{
 };
 
 /// What the views still owe, until it is done: the work freezing logs
-/// left, or a rebuild for a better branch of an owner tree.
+/// left, or a rebuild once newly held secrets open more grants or an owner's
+/// earlier op should have taken a position.
 const VIEW_WORK_META: &str = "view_work_after_freeze";
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -115,9 +116,10 @@ impl Store {
         self.set_meta(VIEW_WORK_META, &postcard::to_stdvec(&work)?)
     }
 
-    /// Owes the views a rebuild: a better branch of an owner tree arrived.
-    /// Done once per sync pass by [`Self::finish_view_work`], however many
-    /// branches arrive meanwhile.
+    /// Owes the views a rebuild: newly held secrets open grants only a
+    /// replay reads again, or an owner's earlier op should have taken a
+    /// position. Done once per sync pass by
+    /// [`Self::finish_view_work`], however many arrive meanwhile.
     pub(crate) fn owe_view_rebuild(&self) -> Result<()> {
         let mut work = self.view_work()?;
         work.rebuild = true;
@@ -156,8 +158,8 @@ impl Store {
     }
 
     /// Whether the views are behind: ops a removed member should never have
-    /// had are out of the log, or a better branch of an owner tree arrived,
-    /// and the rebuild is still owed.
+    /// had are out of the log, or something above calls for one, and the
+    /// rebuild is still owed.
     pub(crate) fn has_view_rebuild_pending(&self) -> Result<bool> {
         Ok(self.view_work()?.rebuild)
     }

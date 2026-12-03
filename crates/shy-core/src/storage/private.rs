@@ -12,7 +12,10 @@ use crate::private::{
     ids::PrivateKind,
     owner_log::{OwnerEffect, OwnerFacts},
 };
-use crate::storage::{Closure, Ending, Membership, device_cuts::OwnerCut};
+use crate::storage::{
+    Closure, Ending, Membership,
+    device_cuts::{OwnerCut, ROW_WITHOUT_EPOCH},
+};
 
 /// Private channel state, all re-derived from the log by a rebuild.
 pub(super) const PRIVATE_STATE_TABLES: &[&str] = &[
@@ -100,30 +103,53 @@ impl Store {
         Ok(last.unwrap_or(0) + 1)
     }
 
-    pub(crate) fn record_position(&self, channel: &str, position: u64, origin: Origin<'_>) -> Result<()> {
-        self.db.execute(
-            "INSERT INTO private_positions (channel, position, origin_author, origin_seq) VALUES (?, ?, ?, ?)",
-            params![channel, position, origin.author.as_bytes(), origin.seq],
-        )?;
-        Ok(())
-    }
-
-    /// Makes `owner` the one who writes positions from `from_position` on.
-    pub(crate) fn set_owner_from(
+    pub(crate) fn record_position(
         &self,
         channel: &str,
-        from_position: u64,
-        owner: &PublicKey,
+        position: u64,
         origin: Origin<'_>,
         epoch: u64,
     ) -> Result<()> {
         self.db.execute(
-            "INSERT INTO private_owners (channel, from_position, owner, origin_author, origin_seq, epoch)
-             VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO private_positions (channel, position, origin_author, origin_seq, epoch)
+             VALUES (?, ?, ?, ?, ?)",
+            params![channel, position, origin.author.as_bytes(), origin.seq, epoch],
+        )?;
+        Ok(())
+    }
+
+    /// The epoch the op that took `position` was sealed in.
+    pub(crate) fn position_epoch(&self, channel: &str, position: u64) -> Result<u64> {
+        let epoch: Option<u64> = self
+            .db
+            .query_row(
+                "SELECT epoch FROM private_positions WHERE channel = ? AND position = ?",
+                params![channel, position],
+                |row| row.get(0),
+            )
+            .optional()?
+            .context("a position before the next one without its op")?;
+        epoch.context(ROW_WITHOUT_EPOCH)
+    }
+
+    /// Makes `owner` own the channel from `from_position` on, with
+    /// `managing`, one of their devices, writing its owner ops.
+    pub(crate) fn set_owner_from(
+        &self,
+        channel: &str,
+        from_position: u64,
+        holder: Holder<'_>,
+        origin: Origin<'_>,
+        epoch: u64,
+    ) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO private_owners (channel, from_position, owner, managing, origin_author, origin_seq, epoch)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
             params![
                 channel,
                 from_position,
-                owner.as_bytes(),
+                holder.owner.as_bytes(),
+                holder.managing.as_bytes(),
                 origin.author.as_bytes(),
                 origin.seq,
                 epoch
@@ -132,23 +158,40 @@ impl Store {
         Ok(())
     }
 
-    /// Who may write `position`, as far as the positions before it say.
+    /// Who owns the channel at `position`, as far as the positions before
+    /// it say.
     pub fn owner_at(&self, channel: &str, position: u64) -> Result<Option<PublicKey>> {
-        let owner: Option<Vec<u8>> = self
+        self.holder_column_at(channel, position, "owner")
+    }
+
+    /// The device that may write `position`.
+    pub fn managing_at(&self, channel: &str, position: u64) -> Result<Option<PublicKey>> {
+        self.holder_column_at(channel, position, "managing")
+    }
+
+    fn holder_column_at(&self, channel: &str, position: u64, column: &str) -> Result<Option<PublicKey>> {
+        let key: Option<Vec<u8>> = self
             .db
             .query_row(
-                "SELECT owner FROM private_owners WHERE channel = ? AND from_position <= ?
-                 ORDER BY from_position DESC LIMIT 1",
+                &format!(
+                    "SELECT {column} FROM private_owners WHERE channel = ? AND from_position <= ?
+                     ORDER BY from_position DESC LIMIT 1"
+                ),
                 params![channel, position],
                 |row| row.get(0),
             )
             .optional()?;
-        Ok(owner.map(read_key).transpose()?)
+        Ok(key.map(read_key).transpose()?)
     }
 
-    /// Who owns the channel now: whoever writes its next position.
+    /// Who owns the channel now: whoever owns its next position.
     pub fn current_owner(&self, channel: &str) -> Result<Option<PublicKey>> {
         self.owner_at(channel, self.next_position(channel)?)
+    }
+
+    /// The device that manages the channel now.
+    pub fn managing_device(&self, channel: &str) -> Result<Option<PublicKey>> {
+        self.managing_at(channel, self.next_position(channel)?)
     }
 
     pub(crate) fn record_generation(
@@ -414,7 +457,7 @@ impl Store {
         ChannelFacts { store: self, channel }
     }
 
-    /// Records what an owner op changed in `channel`'s chosen chain, as rows
+    /// Records what an owner op changed in `channel`'s owner log, as rows
     /// made by `origin`, an op of `epoch`.
     pub(crate) fn apply_owner_effects(
         &self,
@@ -425,13 +468,15 @@ impl Store {
     ) -> Result<()> {
         for effect in effects {
             match effect {
-                OwnerEffect::Position(position) => self.record_position(channel, *position, origin)?,
+                OwnerEffect::Position(position) => self.record_position(channel, *position, origin, epoch)?,
                 OwnerEffect::OwnerFrom {
                     from_position,
                     owner,
+                    managing,
                     devices,
                 } => {
-                    self.set_owner_from(channel, *from_position, owner, origin, epoch)?;
+                    let holder = Holder { owner, managing };
+                    self.set_owner_from(channel, *from_position, holder, origin, epoch)?;
                     self.record_owner_cuts(channel, *from_position, OwnerCut::Start, devices, origin)?;
                 }
                 OwnerEffect::OwnerUntil {
@@ -474,18 +519,23 @@ impl Store {
         Ok(())
     }
 
-    /// Empties what private ops produce. Owner trees stay, but for ops
-    /// that left the log: whether an op counts on its branch never changes,
-    /// so the chosen chain is known before anything replays.
+    /// Empties what private ops produce.
     pub(super) fn clear_private_state(&self) -> Result<()> {
         for table in PRIVATE_STATE_TABLES {
             self.db.execute(&format!("DELETE FROM {table}"), [])?;
         }
-        self.forget_owner_tries_out_of_the_log()
+        Ok(())
     }
 }
 
-/// One channel's chosen chain, as its tables hold it.
+/// Who owns a channel, and which of their devices manages it.
+#[derive(Clone, Copy)]
+pub(crate) struct Holder<'a> {
+    pub owner: &'a PublicKey,
+    pub managing: &'a PublicKey,
+}
+
+/// One channel's owner log, as its tables hold it.
 pub(crate) struct ChannelFacts<'a> {
     store: &'a Store,
     channel: &'a str,
@@ -498,6 +548,10 @@ impl OwnerFacts for ChannelFacts<'_> {
 
     fn owner_at(&self, position: u64) -> Result<Option<PublicKey>> {
         self.store.owner_at(self.channel, position)
+    }
+
+    fn managing_at(&self, position: u64) -> Result<Option<PublicKey>> {
+        self.store.managing_at(self.channel, position)
     }
 
     fn latest_generation(&self) -> Result<u64> {
@@ -518,10 +572,6 @@ impl OwnerFacts for ChannelFacts<'_> {
             .store
             .announced_generation(self.channel, commitment)?
             .is_some())
-    }
-
-    fn generation_commitment(&self, generation: u64) -> Result<Option<Commitment>> {
-        self.store.commitment_of(self.channel, generation)
     }
 
     #[cfg(test)]

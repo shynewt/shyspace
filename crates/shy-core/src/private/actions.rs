@@ -1,8 +1,6 @@
 //! Creating private channels and DMs, changing who is in them, and sealing
 //! their content.
 
-use std::cell::Cell;
-
 use anyhow::{Context, Result, bail, ensure};
 use iroh::PublicKey;
 use tracing::warn;
@@ -14,8 +12,7 @@ use super::{
         private_kind,
     },
     ops::{
-        DeviceCut, FirstMember, GrantBody, Invitee, MAX_WRAPS_PER_GRANT, OpRef, OwnerChange, PrivateBody,
-        PrivateOp,
+        DeviceCut, FirstMember, GrantBody, Invitee, MAX_WRAPS_PER_GRANT, OwnerChange, PrivateBody, PrivateOp,
     },
     owner_log::Verdict,
     person_secrets::{PrivateAccess, SECRETS_AWAITED},
@@ -24,7 +21,7 @@ use crate::{
     ops::{EntityId, Op, normalize_channel_name},
     storage::{Ending, Store, StoredKey},
     views::parse_member_id,
-    workspace::{EpochMoved, OpMaker, OwnPrivateOpDidntCount, READING_ONLY, Workspace},
+    workspace::{EpochMoved, OpMaker, READING_ONLY, Workspace},
 };
 
 impl Workspace {
@@ -115,7 +112,7 @@ impl Workspace {
     /// Adds someone to a private channel you own. They can read its history.
     pub fn add_to_private_channel(&self, channel: &str, member_id: &str) -> Result<()> {
         self.ensure_holds_person_secrets()?;
-        self.ensure_owner(channel)?;
+        self.ensure_managing(channel)?;
         let [member] = self.members_to_seal_for(&[member_id.to_owned()])?[..] else {
             bail!("pick someone other than yourself");
         };
@@ -132,7 +129,7 @@ impl Workspace {
         if is_listed {
             self.rotate(channel, Some(member))?;
         }
-        self.retrying_a_stale_form(channel, |wrote_named| {
+        retrying_when_the_epoch_moves(|| {
             let (keys, after_seq, latest, position) = {
                 let store = &self.state().store;
                 (
@@ -146,15 +143,11 @@ impl Workspace {
             let history: Vec<(u64, ChannelKey)> = keys.iter().map(|key| (key.generation, key.key)).collect();
             // Written together: a refused add takes its grant back with it.
             let mut makers = self.grant_makers(channel, &history, &[member], &[])?;
-            let (add, epoch) = self.owner_op_in_form(
-                channel,
-                PrivateOp::Add {
-                    invitee: Invitee { member, after_seq },
-                    from_generation: latest,
-                    position,
-                },
-            )?;
-            wrote_named.set(matches!(add, PrivateOp::Owner { .. }));
+            let (add, epoch) = self.owner_op_in_form(PrivateOp::Add {
+                invitee: Invitee { member, after_seq },
+                from_generation: latest,
+                position,
+            })?;
             makers.push(self.sealed_maker(writing_key, add));
             self.write_together_in(makers, epoch)
         })
@@ -194,7 +187,7 @@ impl Workspace {
         removing: Option<PublicKey>,
         history_for: &[PublicKey],
     ) -> Result<()> {
-        self.ensure_owner(channel)?;
+        self.ensure_managing(channel)?;
         let (recipients, generation, last_seq, history) = {
             let store = &self.state().store;
             let recipients: Vec<PublicKey> = store
@@ -366,7 +359,7 @@ impl Workspace {
     /// Makes another member the channel's owner.
     pub fn hand_over_private_channel(&self, channel: &str, member_id: &str) -> Result<()> {
         self.ensure_holds_person_secrets()?;
-        self.ensure_owner(channel)?;
+        self.ensure_managing(channel)?;
         let to = parse_member_id(member_id)?;
         ensure!(to != self.my_person(), "you already own this channel");
         self.write_owner_op(channel, |position| PrivateOp::HandOver { to, position })
@@ -432,33 +425,20 @@ impl Workspace {
     /// One private channel's upkeep: this member's own duties there, and an
     /// owner's.
     fn tend_channel(&self, channel: &str, workspace_people: &[PublicKey]) -> Result<()> {
-        if self
-            .state()
-            .store
-            .may_have_been_removed(channel, &self.my_person())?
-        {
-            return Ok(());
-        }
-        let mut first_failure = None;
-        for duty in [Self::confirm_joined, Self::leave_again_if_owed] {
-            if let Err(error) = duty(self, channel) {
-                warn!("a private channel's upkeep failed: {error:#}");
-                first_failure.get_or_insert(error);
-            }
+        let joined = self.confirm_joined(channel);
+        if let Err(error) = &joined {
+            warn!("a private channel's upkeep failed: {error:#}");
         }
         let owned = self.tend_ownership(channel, workspace_people);
-        match first_failure {
-            Some(error) => Err(error),
-            None => owned,
-        }
+        joined.and(owned)
     }
 
-    /// An owner's upkeep of `channel`: claiming it as a successor, passing it
-    /// on, removing who left, and rotating after a dropped add.
+    /// The managing device's upkeep of `channel`: claiming it as a
+    /// successor, passing it on, and removing who left.
     fn tend_ownership(&self, channel: &str, workspace_people: &[PublicKey]) -> Result<()> {
         let me = self.my_person();
         self.claim_if_successor(channel)?;
-        if self.ensure_owner(channel).is_err() || self.pass_on_if_left(channel, workspace_people)? {
+        if self.ensure_managing(channel).is_err() || self.pass_on_if_left(channel, workspace_people)? {
             return Ok(());
         }
         let to_remove: Vec<PublicKey> = {
@@ -474,9 +454,6 @@ impl Workspace {
         };
         for member in to_remove {
             self.rotate(channel, Some(member))?;
-        }
-        if self.state().store.owes_a_rotation_for_a_dropped_add(channel)? {
-            self.rotate(channel, None)?;
         }
         let with_new_keys = self.people_with_a_new_person_key(channel, workspace_people)?;
         if !with_new_keys.is_empty() {
@@ -508,24 +485,6 @@ impl Workspace {
             }
         }
         Ok(people)
-    }
-
-    /// Writes a leave again under a chain key if one we wrote turned out
-    /// sealed with a lost key and we're still in `channel`.
-    fn leave_again_if_owed(&self, channel: &str) -> Result<()> {
-        let still_in = {
-            let store = &self.state().store;
-            if !store.owed_leaves()?.iter().any(|owed| owed == channel) {
-                return Ok(());
-            }
-            store
-                .private_members(channel, Ending::Left)?
-                .contains(&self.my_person())
-        };
-        if still_in {
-            self.write_leave(channel)?;
-        }
-        self.state().store.forget_owed_leave(channel)
     }
 
     /// Writes that we joined `channel` once we hold the key for our time in
@@ -565,7 +524,7 @@ impl Workspace {
             let epoch = state.mls.epoch()?;
             state
                 .store
-                .judge_succession(channel, position, &self.me(), epoch)?
+                .judge_succession(channel, position, &self.me(), epoch, self.apply_context())?
         };
         if matches!(verdict, Verdict::Apply) {
             self.write_owner_op(channel, |position| PrivateOp::Succeed { position })?;
@@ -601,6 +560,9 @@ impl Workspace {
         match op {
             Op::Delete { id } if !self.is_my_persons(&id)? => {
                 self.ensure_owner(channel)?;
+                if !self.is_managing(channel)? {
+                    return self.write_private(channel, PrivateOp::OwnerDeleteMessage { id });
+                }
                 self.write_owner_op(channel, |position| PrivateOp::OwnerDelete {
                     id: id.clone(),
                     position,
@@ -623,10 +585,9 @@ impl Workspace {
         make_op: impl Fn(u64) -> PrivateOp,
         together: impl Fn() -> Result<Vec<OpMaker<'static>>>,
     ) -> Result<()> {
-        self.retrying_a_stale_form(channel, |wrote_named| {
+        retrying_when_the_epoch_moves(|| {
             let position = self.state().store.next_position(channel)?;
-            let (op, epoch) = self.owner_op_in_form(channel, make_op(position))?;
-            wrote_named.set(matches!(op, PrivateOp::Owner { .. }));
+            let (op, epoch) = self.owner_op_in_form(make_op(position))?;
             let key = self.writing_key(channel)?;
             let mut makers = together()?;
             makers.push(self.sealed_maker(key, op));
@@ -634,65 +595,20 @@ impl Workspace {
         })
     }
 
-    /// Runs `write`, an owner op's write, again once if our own op didn't
-    /// count and the form to write it in changed meanwhile, or if the epoch
-    /// moved between listing devices and sealing: a link can land between
-    /// reading and sealing. A second miss is told plainly.
-    fn retrying_a_stale_form(&self, channel: &str, write: impl Fn(&Cell<bool>) -> Result<()>) -> Result<()> {
-        let didnt_count = |error: &anyhow::Error| error.downcast_ref::<OwnPrivateOpDidntCount>().is_some();
-        let wrote_named = Cell::new(false);
-        match write(&wrote_named) {
-            Err(error) if didnt_count(&error) || error.is::<EpochMoved>() => {
-                if !error.is::<EpochMoved>() && self.owner_op_must_name_parent(channel)? == wrote_named.get()
-                {
-                    return Err(error);
-                }
-                write(&wrote_named).map_err(|error| match didnt_count(&error) {
-                    true => anyhow::anyhow!("Your change to this channel didn't count; try again."),
-                    false => error,
-                })
-            }
-            other => other,
-        }
-    }
-
-    /// Whether the channel's next owner op must name its parent: the chain
-    /// holds one that does, or someone in the workspace (this person
-    /// included) has linked a device, so the op can list devices and numbered
-    /// ops from a person with a linked device wouldn't count.
-    fn owner_op_must_name_parent(&self, channel: &str) -> Result<bool> {
-        let store = &self.state().store;
-        let next = store.next_position(channel)?;
-        Ok(store.has_devices()? || store.chain_names_parents_before(channel, next)?)
-    }
-
     /// `numbered`, the channel's next owner op, in the form to write it in:
-    /// naming the op it builds on once the chain holds one that does, or
-    /// once this person has a linked device (numbered ones from them don't
-    /// count).
-    /// With the epoch the devices it lists were read in, when it lists any.
-    fn owner_op_in_form(&self, channel: &str, numbered: PrivateOp) -> Result<(PrivateOp, Option<u64>)> {
-        let must_name_parent = self.owner_op_must_name_parent(channel)?;
-        #[cfg(test)]
-        let must_name_parent = must_name_parent
-            && !self
-                .inner
-                .stale_owner_op_form_once
-                .swap(false, std::sync::atomic::Ordering::SeqCst);
-        let chain_end = {
-            let store = &self.state().store;
-            let next = store.next_position(channel)?;
-            store.position_origin(channel, next - 1)?
-        };
-        if !must_name_parent {
+    /// listing device cuts once anyone in the workspace has linked a device,
+    /// as numbered ones from a person with a linked device don't count. With
+    /// the epoch the devices it lists were read in, when it lists any.
+    fn owner_op_in_form(&self, numbered: PrivateOp) -> Result<(PrivateOp, Option<u64>)> {
+        if !self.state().store.has_devices()? {
             return Ok((numbered, None));
         }
-        let (device, seq) = chain_end.context("a private channel without its creation")?;
+        let position = numbered.position().context("an owner op without a position")?;
         match numbered.owner_change() {
             Some(change) => {
                 let present = self.present()?;
                 let op = PrivateOp::Owner {
-                    after: OpRef { device, seq },
+                    position,
                     change: self.listing_devices(&present, change)?,
                 };
                 Ok((op, Some(present.epoch)))
@@ -726,10 +642,6 @@ impl Workspace {
             Some(PrivateKind::Dm) => self.own_dm_key(channel),
             _ => {
                 let store = &self.state().store;
-                ensure!(
-                    !store.may_have_been_removed(channel, &self.my_person())?,
-                    "You may have been removed from this channel."
-                );
                 ensure!(
                     store.holds_newest_key(channel)?,
                     "Waiting for this channel's newest key."
@@ -912,6 +824,21 @@ impl Workspace {
             "only the channel's owner can do that"
         );
         Ok(())
+    }
+
+    /// Ensures this device manages `channel`: its owner's changes are
+    /// written from one device only.
+    fn ensure_managing(&self, channel: &str) -> Result<()> {
+        self.ensure_owner(channel)?;
+        ensure!(
+            self.is_managing(channel)?,
+            "This channel is managed from another of your devices."
+        );
+        Ok(())
+    }
+
+    fn is_managing(&self, channel: &str) -> Result<bool> {
+        Ok(self.state().store.managing_device(channel)? == Some(self.me()))
     }
 }
 

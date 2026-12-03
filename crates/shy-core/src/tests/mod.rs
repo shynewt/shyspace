@@ -22,7 +22,7 @@ mod mentions;
 mod my_devices;
 mod notes;
 mod notifications;
-mod owner_tree;
+mod owner_log;
 mod page_cursors;
 mod page_mentions;
 mod person_keys;

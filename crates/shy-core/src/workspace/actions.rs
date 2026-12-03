@@ -144,8 +144,7 @@ impl Workspace {
                     let is_sealed = matches!(op, Op::Sealed { .. });
                     let is_private = is_sealed || matches!(op, Op::KeyGrant { .. });
                     // Private state may still hold what a removed member's
-                    // late ops did, like a key their rotation brought, or
-                    // an owner tree's old branch.
+                    // late ops did, like a key their rotation brought.
                     ensure!(
                         !is_private || !store.has_view_rebuild_pending()?,
                         "private channels wait until this device has caught up; try again in a moment"

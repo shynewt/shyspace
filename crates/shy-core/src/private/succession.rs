@@ -6,49 +6,52 @@
 //! - the owner's removal, and their whole log up to it, so nothing of theirs
 //!   can still take the position;
 //! - every channel key announced so far, so no owner op sits unread;
-//! - for each member ranked earlier, their removal too, so they can't still
-//!   claim first.
+//! - no owner op of the owner's for that position still waiting, as when a
+//!   rebuild settles the claimant's ops before the owner's;
+//! - for each member ranked earlier, their removal too, and no claim of
+//!   theirs for that position still waiting, so they can't still claim
+//!   first.
 //!
 //! A claim must be written after the owner left the workspace, so nobody can
-//! plant one in advance.
+//! plant one in advance, and by the successor's designated device as of
+//! the claim's epoch, so two of the successor's devices never race for the
+//! position.
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use iroh::PublicKey;
 
-use super::owner_log::{OwnerFacts, Verdict};
-use crate::storage::Store;
+use super::{
+    crypto::{Slot, key_hint, open},
+    ops::{PrivateBody, PrivateOp},
+    owner_log::{OwnerFacts, Verdict},
+};
+use crate::{
+    ops::Op,
+    storage::{ApplyContext, Store},
+};
 
 impl Store {
-    /// The verdict on `claimant` taking over `channel` at `position`, the
-    /// next position of its chosen chain, with an op sealed in `epoch`.
+    /// The verdict on device `claiming` taking over `channel` at
+    /// `position`, the next position of its owner log, with an op sealed in
+    /// `epoch`. Everything about the old owner goes by person: every device
+    /// of theirs must be removed with its whole log here, and the claim
+    /// written after the last of them left.
     pub(crate) fn judge_succession(
         &self,
         channel: &str,
         position: u64,
-        claimant: &PublicKey,
+        claiming: &PublicKey,
         epoch: u64,
+        context: ApplyContext<'_>,
     ) -> Result<Verdict> {
         if !self.holds_keys_announced_before(channel, position)? {
             return Ok(Verdict::Wait);
         }
-        self.judge_claim(&self.owner_facts(channel), claimant, epoch)
-    }
-
-    /// The verdict on `claimant` taking over `channel` at the end of the
-    /// branch `facts` describe. Everything about the old owner goes by
-    /// person: every device of theirs must be removed with its whole log
-    /// here, and the claim written after the last of them left.
-    pub(crate) fn judge_claim(
-        &self,
-        facts: &impl OwnerFacts,
-        claimant: &PublicKey,
-        epoch: u64,
-    ) -> Result<Verdict> {
-        let position = facts.next_position()?;
+        let facts = self.owner_facts(channel);
         let Some(owner) = facts.owner_at(position)? else {
             return Ok(Verdict::Void("a channel without an owner"));
         };
-        let claimant = self.person_at(claimant, epoch)?;
+        let claimant = self.person_at(claiming, epoch)?;
         if owner == claimant {
             return Ok(Verdict::Void("already the owner"));
         }
@@ -62,13 +65,12 @@ impl Store {
         if epoch <= last_owner_epoch {
             return Ok(Verdict::Void("a claim written before the owner was removed"));
         }
-        // Nothing of the owner's still waiting can count: their whole log is
-        // here. One we can't open was sealed with a key the chain never
-        // announced, so it can't extend the chain where the claim goes; if
-        // its branch ever wins, the claim no longer counts there (rule 8)
-        // and the successor claims again. One naming a parent that isn't
-        // kept names an op of theirs that is void or waits for the same
-        // reasons, or one that never comes.
+        // Their whole log is here, and one we can't open was sealed with a
+        // key the channel never announced; one we can open may still take
+        // the position first.
+        if self.has_waiting_owner_op(channel, &owner, position, context, |_| true)? {
+            return Ok(Verdict::Wait);
+        }
         let candidates: Vec<PublicKey> = facts
             .members_in_order()?
             .into_iter()
@@ -81,9 +83,18 @@ impl Store {
         // removed with their whole log here, which, as above, leaves nothing
         // of theirs that could still count.
         for earlier in &candidates[..rank] {
-            if !self.is_person_removal_settled(earlier)? {
+            let may_still_claim = !self.is_person_removal_settled(earlier)?
+                || self.has_waiting_owner_op(channel, earlier, position, context, |op| {
+                    matches!(op, PrivateOp::Succeed { .. })
+                })?;
+            if may_still_claim {
                 return Ok(Verdict::Wait);
             }
+        }
+        if self.designated_device_at(&claimant, epoch)? != *claiming {
+            return Ok(Verdict::Void(
+                "a claim from another device than the one that manages for its person",
+            ));
         }
         Ok(Verdict::Apply)
     }
@@ -100,6 +111,66 @@ impl Store {
             }
         }
         Ok(true)
+    }
+
+    /// Whether a device of `person` has an op still waiting in `channel`
+    /// that would take `position` and that `kind` picks, under a key
+    /// announced before it.
+    fn has_waiting_owner_op(
+        &self,
+        channel: &str,
+        person: &PublicKey,
+        position: u64,
+        context: ApplyContext<'_>,
+        kind: impl Fn(&PrivateOp) -> bool,
+    ) -> Result<bool> {
+        let devices = self.devices_of(person)?;
+        for waiting in self.waiting_in(channel)? {
+            if !devices.contains(&waiting.author) {
+                continue;
+            }
+            let Some(body) = self.open_waiting(channel, &waiting.author, waiting.seq, context)? else {
+                continue;
+            };
+            let is_announced_before = self
+                .generation_position(channel, body.generation)?
+                .is_some_and(|announced_at| announced_at < position);
+            if body.op.position() == Some(position) && kind(&body.op) && is_announced_before {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// A waiting op of `channel`, opened with its keys, if one of them opens
+    /// it and it's a kind this version knows.
+    fn open_waiting(
+        &self,
+        channel: &str,
+        author: &PublicKey,
+        seq: u64,
+        context: ApplyContext<'_>,
+    ) -> Result<Option<PrivateBody>> {
+        let Op::Sealed { payload } = self.stored_op(author, seq)?.body.op else {
+            bail!("a waiting sealed op isn't sealed");
+        };
+        let slot = Slot {
+            workspace_id: context.workspace_id,
+            author,
+            seq,
+        };
+        for key in self.channel_keys(Some(channel))? {
+            if key_hint(key.labeled(), slot)? != payload.hint {
+                continue;
+            }
+            if let Ok(plaintext) = open(key.labeled(), slot, &payload) {
+                // One with impossible numbers is void wherever it's judged.
+                return Ok(postcard::from_bytes::<PrivateBody>(&plaintext)
+                    .ok()
+                    .filter(PrivateBody::has_storable_numbers));
+            }
+        }
+        Ok(None)
     }
 
     /// The latest epoch any device of `person` was a member in.

@@ -101,12 +101,11 @@ pub enum PrivateOp {
     /// once per membership, so others can tell who really reads it (#110).
     /// The key it's sealed with is the proof.
     Joined,
-    /// An owner op that names the op it builds on, so owner ops form a
-    /// tree; its position is one more than that op's.
-    Owner {
-        after: OpRef,
-        change: OwnerChange,
-    },
+    /// A form of owner op no released version wrote, at this variant's
+    /// number. It keeps the number taken, so such an op decodes as this
+    /// (postcard ignores what follows) and counts for nothing, instead of
+    /// reading as another op.
+    RetiredOwnerForm,
     /// A creation that lists the other devices of the creator and of each
     /// first member, written when any of them has one.
     CreateWithDevices {
@@ -126,13 +125,12 @@ pub enum PrivateOp {
     OwnerDeleteMessage {
         id: EntityId,
     },
-}
-
-/// An op in someone's log: the device that wrote it and its sequence number.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct OpRef {
-    pub device: PublicKey,
-    pub seq: u64,
+    /// An owner op that lists device cuts, at its position in the owner
+    /// log.
+    Owner {
+        position: u64,
+        change: OwnerChange,
+    },
 }
 
 /// What an [`PrivateOp::Owner`] op changes, as the numbered owner ops do.
@@ -292,9 +290,10 @@ impl PrivateBody {
             PrivateOp::Leave
             | PrivateOp::Content(_)
             | PrivateOp::Joined
-            | PrivateOp::OwnerDeleteMessage { .. } => Vec::new(),
-            PrivateOp::Owner { after, change } => {
-                let mut numbers = vec![after.seq];
+            | PrivateOp::OwnerDeleteMessage { .. }
+            | PrivateOp::RetiredOwnerForm => Vec::new(),
+            PrivateOp::Owner { position, change } => {
+                let mut numbers = vec![*position];
                 numbers.extend(match change {
                     OwnerChange::Add {
                         invitee,
@@ -348,22 +347,23 @@ impl PrivateOp {
             | Self::Rotate { position, .. }
             | Self::HandOver { position, .. }
             | Self::OwnerDelete { position, .. }
-            | Self::Succeed { position } => Some(*position),
+            | Self::Succeed { position }
+            | Self::Owner { position, .. } => Some(*position),
             Self::Leave
             | Self::Content(_)
             | Self::Joined
-            | Self::Owner { .. }
             | Self::LeaveWithSiblings { .. }
-            | Self::OwnerDeleteMessage { .. } => None,
+            | Self::OwnerDeleteMessage { .. }
+            | Self::RetiredOwnerForm => None,
         }
     }
 
-    /// The op the owner log's rules judge for it at `position`, and the
-    /// device cuts it lists: an op naming its parent stands for the numbered
-    /// op of its change, and a creation listing devices for a creation.
-    pub fn as_numbered(&self, position: u64) -> (PrivateOp, ListedDevices) {
+    /// The numbered op the owner log's rules judge for it, and the device
+    /// cuts it lists: an op listing cuts stands for the numbered op of its
+    /// change, and a creation listing devices for a creation.
+    pub fn as_numbered(&self) -> (PrivateOp, ListedDevices) {
         match self {
-            Self::Owner { change, .. } => (change.at(position), change.listed()),
+            Self::Owner { position, change } => (change.at(*position), change.listed()),
             Self::CreateWithDevices {
                 name,
                 commitment,
@@ -389,7 +389,7 @@ impl PrivateOp {
     }
 
     /// The change a numbered add, removal, new key or hand-over makes, for
-    /// the same op naming its parent.
+    /// the same op listing device cuts.
     pub fn owner_change(&self) -> Option<OwnerChange> {
         Some(match self.clone() {
             Self::Add {
@@ -432,19 +432,6 @@ impl PrivateOp {
         })
     }
 
-    /// Whether it hands the channel over or claims it.
-    pub fn changes_owner(&self) -> bool {
-        matches!(
-            self,
-            Self::HandOver { .. }
-                | Self::Succeed { .. }
-                | Self::Owner {
-                    change: OwnerChange::HandOver { .. } | OwnerChange::Claim { .. },
-                    ..
-                }
-        )
-    }
-
     /// The key generation and commitment it announces, if any.
     pub fn announced_key(&self) -> Option<(u64, Commitment)> {
         match self {
@@ -477,7 +464,7 @@ impl PrivateOp {
     }
 
     /// Whether it changes the channel's owner log: a creation, a claim, or
-    /// an owner op, numbered or in the tree.
+    /// an owner op, numbered or listing device cuts.
     pub fn is_owner_op(&self) -> bool {
         !matches!(
             self,
@@ -486,6 +473,7 @@ impl PrivateOp {
                 | Self::Joined
                 | Self::LeaveWithSiblings { .. }
                 | Self::OwnerDeleteMessage { .. }
+                | Self::RetiredOwnerForm
         )
     }
 }
@@ -498,4 +486,57 @@ pub struct GrantBody {
     pub generation: u64,
     pub key: ChannelKey,
     pub dm_members: Vec<PublicKey>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An owner op in the tree form no release wrote, which named the op it
+    /// built on: variant 10, then that op and the change.
+    #[derive(Serialize)]
+    enum TreeForm {
+        _Before0,
+        _Before1,
+        _Before2,
+        _Before3,
+        _Before4,
+        _Before5,
+        _Before6,
+        _Before7,
+        _Before8,
+        _Before9,
+        Owner {
+            after: (iroh::PublicKey, u64),
+            change: OwnerChange,
+        },
+    }
+
+    #[derive(Serialize)]
+    struct TreeFormBody {
+        channel: EntityId,
+        generation: u64,
+        op: TreeForm,
+    }
+
+    #[test]
+    fn a_tree_form_owner_op_decodes_as_the_retired_form() {
+        let tree_form = TreeFormBody {
+            channel: "plans:1".into(),
+            generation: 2,
+            op: TreeForm::Owner {
+                after: (iroh::SecretKey::generate().public(), 7),
+                change: OwnerChange::Rotate {
+                    generation: 3,
+                    commitment: [9; 32],
+                },
+            },
+        };
+        let bytes = postcard::to_stdvec(&tree_form).unwrap();
+
+        let body: PrivateBody = postcard::from_bytes(&bytes).unwrap();
+
+        assert_eq!(body.op, PrivateOp::RetiredOwnerForm);
+        assert_eq!(body.generation, 2);
+    }
 }

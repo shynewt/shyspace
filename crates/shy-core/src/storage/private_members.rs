@@ -7,7 +7,7 @@ use anyhow::Result;
 use iroh::PublicKey;
 use rusqlite::{OptionalExtension, params};
 
-use super::{Origin, Store, device_cuts::AddsUpTo, private::read_key};
+use super::{Origin, Store, private::read_key};
 
 /// A member's time in a channel: their ops after `after_seq`, sealed with key
 /// `from_generation` or newer.
@@ -140,7 +140,7 @@ impl Store {
     pub fn is_covered(&self, channel: &str, member: &PublicKey, seq: u64, generation: u64) -> Result<bool> {
         let person = self.person_of(member)?;
         if person != *member {
-            return self.is_sibling_covered(channel, &person, member, seq, AddsUpTo::Generation(generation));
+            return self.is_sibling_covered(channel, &person, member, seq, generation);
         }
         Ok(self
             .db
@@ -156,32 +156,6 @@ impl Store {
             )
             .optional()?
             .is_some())
-    }
-
-    /// Whether `member`'s op `seq` falls in a time they belonged that an owner
-    /// op at chain position `position` or before started.
-    pub fn is_covered_by_an_add_up_to(
-        &self,
-        channel: &str,
-        member: &PublicKey,
-        seq: u64,
-        position: u64,
-    ) -> Result<bool> {
-        let person = self.person_of(member)?;
-        if person != *member {
-            return self.is_sibling_covered(channel, &person, member, seq, AddsUpTo::Position(position));
-        }
-        self.exists(
-            "SELECT 1 FROM private_adds a
-                 JOIN private_positions p
-                     ON p.channel = a.channel AND p.origin_author = a.origin_author AND p.origin_seq = a.origin_seq
-             WHERE a.channel = ?1 AND a.member = ?2 AND a.after_seq < ?3 AND p.position <= ?4
-               AND NOT EXISTS (SELECT 1 FROM private_closures c
-                   WHERE c.channel = a.channel AND c.member = a.member
-                     AND a.from_generation < c.before_generation
-                     AND c.at_seq >= a.after_seq AND c.at_seq < ?3)",
-            params![channel, member.as_bytes(), seq, position],
-        )
     }
 
     /// Members whose time hasn't ended, earliest added first. With

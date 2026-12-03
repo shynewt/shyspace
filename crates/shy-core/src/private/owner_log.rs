@@ -1,9 +1,9 @@
 //! A private channel's owner log as a machine: who may write each position
 //! and what an owner op changes, judged only from facts about the chain so
-//! far ([`OwnerFacts`]). The store keeps the chosen chain's facts in its
-//! tables; [`OwnerLog`] keeps a chain's facts in memory. Both run the same
-//! rules and the same effects, so judging along any chain gives the result
-//! the tables would.
+//! far ([`OwnerFacts`]). The owner is a person; one of their devices, the
+//! managing device, writes the owner ops, so no two devices ever race for
+//! a position. The store keeps the chain's facts in its tables; in tests,
+//! `OwnerLog` keeps them in memory and runs the same rules.
 
 use anyhow::{Result, bail};
 use iroh::PublicKey;
@@ -23,16 +23,23 @@ pub(crate) enum Verdict {
     Apply,
     Wait,
     Void(&'static str),
-    /// An owner op: its place in the owner tree decides whether it counts.
-    InOwnerTree,
+    /// An owner op earlier in its device's log than the one that took its
+    /// position: it should have won.
+    Supersede,
 }
+
+/// Why an owner op from any other device than the managing one is void.
+pub(crate) const NOT_MANAGING: &str = "only the device managing the channel can do that";
 
 /// What the owner log's rules read about a channel's chain so far.
 pub(crate) trait OwnerFacts {
     /// The position the next owner op must take (the creation is 1).
     fn next_position(&self) -> Result<u64>;
-    /// Who may write `position`, as far as the positions before it say.
+    /// Who owns the channel at `position`, as far as the positions before
+    /// it say.
     fn owner_at(&self, position: u64) -> Result<Option<PublicKey>>;
+    /// The device that may write `position`.
+    fn managing_at(&self, position: u64) -> Result<Option<PublicKey>>;
     /// The newest key generation announced, or 0.
     fn latest_generation(&self) -> Result<u64>;
     /// The position of the owner op that announced `generation`.
@@ -40,8 +47,6 @@ pub(crate) trait OwnerFacts {
     fn generation_position(&self, generation: u64) -> Result<Option<u64>>;
     /// Whether some generation was announced with `commitment`.
     fn is_announced(&self, commitment: &Commitment) -> Result<bool>;
-    /// The commitment of the key announced as `generation`.
-    fn generation_commitment(&self, generation: u64) -> Result<Option<Commitment>>;
     /// The op that took `position`.
     #[cfg(test)]
     fn position_origin(&self, position: u64) -> Result<Option<(PublicKey, u64)>>;
@@ -52,12 +57,21 @@ pub(crate) trait OwnerFacts {
     fn members_in_order(&self) -> Result<Vec<PublicKey>>;
 }
 
+/// What the owner log's rules read about people, as of an op's epoch.
+pub(crate) trait People {
+    /// Whether `key` can be named as a person.
+    fn is_nameable(&self, key: &PublicKey) -> Result<bool>;
+    /// The device that manages a channel handed to `person`: their first
+    /// device if it is current, else their current device with the lowest
+    /// key.
+    fn designated_device(&self, person: &PublicKey) -> Result<PublicKey>;
+}
+
 /// An owner op, and the key it was sealed with.
 #[derive(Clone, Copy)]
 pub(crate) struct Writing<'a> {
     pub author: &'a PublicKey,
-    /// The author's person as of the op's epoch: any of the owner's devices
-    /// may write the owner's ops.
+    /// The author's person as of the op's epoch.
     pub person: &'a PublicKey,
     pub generation: u64,
 }
@@ -67,11 +81,13 @@ pub(crate) struct Writing<'a> {
 pub(crate) enum OwnerEffect {
     /// The op takes this position.
     Position(u64),
-    /// `owner` writes positions from `from_position` on; `devices` are
-    /// where each of their devices' ownership starts.
+    /// `owner` owns the channel from `from_position` on, and `managing`,
+    /// one of their devices, writes its owner ops; `devices` are where each
+    /// of their devices' ownership starts.
     OwnerFrom {
         from_position: u64,
         owner: PublicKey,
+        managing: PublicKey,
         devices: Vec<DeviceCut>,
     },
     /// Where the ownership that ends at `from_position` ends for each of the
@@ -109,7 +125,7 @@ pub(crate) fn judge_creation(
     op: &PrivateOp,
     key_commitment: &Commitment,
 ) -> Result<Verdict> {
-    let (numbered, listed) = op.as_numbered(1);
+    let (numbered, listed) = op.as_numbered();
     let PrivateOp::Create {
         name,
         commitment: announced,
@@ -169,8 +185,8 @@ fn names_someone_twice_or_the_creator(members: &[Invitee], creator: &PublicKey) 
 }
 
 /// The verdict on an owner op other than a creation or a claim: it counts
-/// only as the chain's next position, written by whoever owns it, and only
-/// if the change is allowed where the chain stands.
+/// only as the chain's next position, written by the device managing the
+/// channel, and only if the change is allowed where the chain stands.
 pub(crate) fn judge_owner_change(
     facts: &impl OwnerFacts,
     channel: &str,
@@ -181,10 +197,10 @@ pub(crate) fn judge_owner_change(
         return Ok(Verdict::Void("not a numbered owner op"));
     };
     if position != facts.next_position()? {
-        return Ok(Verdict::Void("not the next position on its branch"));
+        return Ok(Verdict::Void("not the next position"));
     }
-    if facts.owner_at(position)? != Some(*writing.person) {
-        return Ok(Verdict::Void("only the channel's owner can do that"));
+    if facts.managing_at(position)? != Some(*writing.author) {
+        return Ok(Verdict::Void(NOT_MANAGING));
     }
     Ok(match op {
         PrivateOp::Add {
@@ -250,6 +266,7 @@ pub(crate) fn judge_owner_change(
         | PrivateOp::Leave
         | PrivateOp::Content(_)
         | PrivateOp::Joined
+        | PrivateOp::RetiredOwnerForm
         | PrivateOp::Owner { .. }
         | PrivateOp::LeaveWithSiblings { .. }
         | PrivateOp::OwnerDeleteMessage { .. } => Verdict::Void("not a numbered owner change"),
@@ -298,7 +315,7 @@ pub(crate) fn owner_effects(
     seq: u64,
     op: &PrivateOp,
     listed: &ListedDevices,
-    is_nameable: impl Fn(&PublicKey) -> Result<bool>,
+    people: &impl People,
 ) -> Result<Vec<OwnerEffect>> {
     let siblings_of = |person: &PublicKey| -> Vec<DeviceCut> {
         listed
@@ -326,6 +343,7 @@ pub(crate) fn owner_effects(
                 OwnerEffect::OwnerFrom {
                     from_position: 1,
                     owner: person,
+                    managing: author,
                     devices: writer_and(&listed.new_owner),
                 },
                 OwnerEffect::Generation {
@@ -336,7 +354,7 @@ pub(crate) fn owner_effects(
             ];
             for invitee in members {
                 // A key that can't be named as a person adds nobody.
-                if !is_nameable(&invitee.member)? {
+                if !people.is_nameable(&invitee.member)? {
                     continue;
                 }
                 effects.push(OwnerEffect::Add {
@@ -354,7 +372,7 @@ pub(crate) fn owner_effects(
             invitee,
             from_generation,
             position,
-        } if !is_nameable(&invitee.member)? => vec![OwnerEffect::Position(*position)],
+        } if !people.is_nameable(&invitee.member)? => vec![OwnerEffect::Position(*position)],
         PrivateOp::Add {
             invitee,
             from_generation,
@@ -424,6 +442,7 @@ pub(crate) fn owner_effects(
                 OwnerEffect::OwnerFrom {
                     from_position: position + 1,
                     owner: *to,
+                    managing: people.designated_device(to)?,
                     devices: new_devices,
                 },
             ]
@@ -433,6 +452,7 @@ pub(crate) fn owner_effects(
             OwnerEffect::OwnerFrom {
                 from_position: position + 1,
                 owner: person,
+                managing: author,
                 devices: writer_and(&listed.new_owner),
             },
         ],
@@ -442,6 +462,7 @@ pub(crate) fn owner_effects(
         | PrivateOp::Joined
         | PrivateOp::LeaveWithSiblings { .. }
         | PrivateOp::OwnerDeleteMessage { .. } => Vec::new(),
+        PrivateOp::RetiredOwnerForm => bail!("a retired form of owner op never counts"),
         PrivateOp::Owner { .. } | PrivateOp::CreateWithDevices { .. } => {
             bail!("an owner op is numbered before its effects")
         }
@@ -449,12 +470,14 @@ pub(crate) fn owner_effects(
 }
 
 /// A chain's owner-log facts in memory: the same facts the store's tables
-/// hold for the chosen chain, built by the same effects.
+/// hold, built by the same effects.
+#[cfg(test)]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct OwnerLog {
     /// Each position, with the op that took it.
     positions: Vec<(u64, PublicKey, u64)>,
-    owners: Vec<(u64, PublicKey)>,
+    /// From which position each owner, and their managing device, held it.
+    owners: Vec<(u64, PublicKey, PublicKey)>,
     /// Each generation, its commitment, and the position that announced it.
     generations: Vec<(u64, Commitment, u64)>,
     /// Each add, with the position of the op that made it.
@@ -462,6 +485,7 @@ pub(crate) struct OwnerLog {
     removals: Vec<(PublicKey, u64, u64)>,
 }
 
+#[cfg(test)]
 impl OwnerLog {
     /// Records what the op `author`'s `seq` changed.
     pub(crate) fn apply(&mut self, author: &PublicKey, seq: u64, effects: &[OwnerEffect]) {
@@ -473,8 +497,11 @@ impl OwnerLog {
                     self.positions.push((*taken, *author, seq));
                 }
                 OwnerEffect::OwnerFrom {
-                    from_position, owner, ..
-                } => self.owners.push((*from_position, *owner)),
+                    from_position,
+                    owner,
+                    managing,
+                    ..
+                } => self.owners.push((*from_position, *owner, *managing)),
                 OwnerEffect::OwnerUntil { .. } => {}
                 OwnerEffect::Generation {
                     generation,
@@ -496,7 +523,6 @@ impl OwnerLog {
     }
 
     /// Members whose time no owner ended, in the order they were added.
-    #[cfg(test)]
     pub(crate) fn members(&self) -> Vec<PublicKey> {
         let mut members: Vec<PublicKey> = Vec::new();
         for (member, ..) in &self.adds {
@@ -527,8 +553,17 @@ impl OwnerLog {
                 })
         })
     }
+
+    /// The owner and managing device that hold `position`.
+    fn holder_at(&self, position: u64) -> Option<&(u64, PublicKey, PublicKey)> {
+        self.owners
+            .iter()
+            .filter(|(from_position, ..)| *from_position <= position)
+            .max_by_key(|(from_position, ..)| *from_position)
+    }
 }
 
+#[cfg(test)]
 impl OwnerFacts for OwnerLog {
     fn next_position(&self) -> Result<u64> {
         Ok(self
@@ -541,12 +576,11 @@ impl OwnerFacts for OwnerLog {
     }
 
     fn owner_at(&self, position: u64) -> Result<Option<PublicKey>> {
-        Ok(self
-            .owners
-            .iter()
-            .filter(|(from_position, _)| *from_position <= position)
-            .max_by_key(|(from_position, _)| *from_position)
-            .map(|(_, owner)| *owner))
+        Ok(self.holder_at(position).map(|(_, owner, _)| *owner))
+    }
+
+    fn managing_at(&self, position: u64) -> Result<Option<PublicKey>> {
+        Ok(self.holder_at(position).map(|(.., managing)| *managing))
     }
 
     fn latest_generation(&self) -> Result<u64> {
@@ -558,7 +592,6 @@ impl OwnerFacts for OwnerLog {
             .unwrap_or(0))
     }
 
-    #[cfg(test)]
     fn generation_position(&self, generation: u64) -> Result<Option<u64>> {
         Ok(self
             .generations
@@ -574,15 +607,6 @@ impl OwnerFacts for OwnerLog {
             .any(|(_, announced, _)| announced == commitment))
     }
 
-    fn generation_commitment(&self, generation: u64) -> Result<Option<Commitment>> {
-        Ok(self
-            .generations
-            .iter()
-            .find(|(announced, ..)| *announced == generation)
-            .map(|(_, commitment, _)| *commitment))
-    }
-
-    #[cfg(test)]
     fn position_origin(&self, position: u64) -> Result<Option<(PublicKey, u64)>> {
         Ok(self
             .positions
@@ -623,12 +647,31 @@ mod tests {
     struct Chain {
         log: OwnerLog,
         channel: String,
-        owner: PublicKey,
+        /// The device that writes the owner's ops.
+        managing: PublicKey,
+        devices: Devices,
         seq: u64,
     }
 
-    fn always_nameable(_: &PublicKey) -> Result<bool> {
-        Ok(true)
+    /// Everyone is nameable, and each person's designated device is the
+    /// one `devices` names, or their first.
+    #[derive(Default)]
+    struct Devices {
+        designated: Vec<(PublicKey, PublicKey)>,
+    }
+
+    impl People for Devices {
+        fn is_nameable(&self, _: &PublicKey) -> Result<bool> {
+            Ok(true)
+        }
+
+        fn designated_device(&self, person: &PublicKey) -> Result<PublicKey> {
+            Ok(self
+                .designated
+                .iter()
+                .find(|(named, _)| named == person)
+                .map_or(*person, |(_, device)| *device))
+        }
     }
 
     impl Chain {
@@ -643,7 +686,8 @@ mod tests {
             let mut chain = Chain {
                 log: OwnerLog::default(),
                 channel,
-                owner,
+                managing: owner,
+                devices: Devices::default(),
                 seq: 0,
             };
             let writing = Writing {
@@ -671,15 +715,16 @@ mod tests {
             judge_owner_change(&self.log, &self.channel, self.next_writing(&author), op).unwrap()
         }
 
-        /// Judges `op` as the owner's next op and applies it if allowed.
+        /// Judges `op` as the managing device's next op and applies it if
+        /// allowed.
         fn write(&mut self, op: PrivateOp) -> Verdict {
-            let owner = self.owner;
-            let verdict = self.judge(owner, &op);
+            let managing = self.managing;
+            let verdict = self.judge(managing, &op);
             if matches!(verdict, Verdict::Apply) {
                 self.seq += 1;
-                self.apply(owner, self.seq, &op);
+                self.apply(managing, self.seq, &op);
                 if let PrivateOp::HandOver { to, .. } = op {
-                    self.owner = to;
+                    self.managing = self.devices.designated_device(&to).unwrap();
                 }
             }
             verdict
@@ -693,7 +738,7 @@ mod tests {
                 seq,
                 op,
                 &ListedDevices::default(),
-                always_nameable,
+                &self.devices,
             )
             .unwrap();
             self.log.apply(&author, seq, &effects);
@@ -774,7 +819,7 @@ mod tests {
 
         assert!(matches!(
             chain.judge(bob, &chain.add(cyd)),
-            Verdict::Void("only the channel's owner can do that")
+            Verdict::Void(NOT_MANAGING)
         ));
         let ahead = PrivateOp::Rotate {
             generation: 2,
@@ -789,7 +834,7 @@ mod tests {
         for off_the_end in [ahead, taken] {
             assert!(matches!(
                 chain.judge(ada, &off_the_end),
-                Verdict::Void("not the next position on its branch")
+                Verdict::Void("not the next position")
             ));
         }
     }
@@ -921,28 +966,48 @@ mod tests {
     }
 
     #[test]
-    fn an_owners_other_device_can_t_hand_over_to_their_own_person() {
-        let [ada, adas_phone, bob] = keys();
+    fn an_owners_other_device_doesnt_manage_their_channel() {
+        let [ada, adas_phone, bob, cyd] = keys();
         let chain = Chain::created(ada, &[bob]);
         let from_the_phone = Writing {
             author: &adas_phone,
             person: &ada,
             generation: chain.log.latest_generation().unwrap(),
         };
-        let hand_over = |to| PrivateOp::HandOver {
-            to,
+        let hand_over = PrivateOp::HandOver {
+            to: bob,
             position: chain.next(),
         };
 
-        let to_self =
-            judge_owner_change(&chain.log, &chain.channel, from_the_phone, &hand_over(ada)).unwrap();
-        let to_bob = judge_owner_change(&chain.log, &chain.channel, from_the_phone, &hand_over(bob)).unwrap();
+        for op in [chain.add(cyd), hand_over] {
+            let verdict = judge_owner_change(&chain.log, &chain.channel, from_the_phone, &op).unwrap();
+            assert!(matches!(verdict, Verdict::Void(NOT_MANAGING)));
+        }
+    }
+
+    /// A hand-over makes the new owner's designated device the one that
+    /// manages; their other devices don't.
+    #[test]
+    fn a_hand_over_passes_management_to_the_new_owners_designated_device() {
+        let [ada, bob, bobs_phone, cyd] = keys();
+        let mut chain = Chain::created(ada, &[bob]);
+        chain.devices.designated.push((bob, bobs_phone));
+        let position = chain.next();
 
         assert!(matches!(
-            to_self,
-            Verdict::Void("handed over to someone who isn't in the channel")
+            chain.write(PrivateOp::HandOver { to: bob, position }),
+            Verdict::Apply
         ));
-        assert!(matches!(to_bob, Verdict::Apply));
+
+        assert_eq!(chain.log.owner_at(position + 1).unwrap(), Some(bob));
+        assert_eq!(chain.log.managing_at(position + 1).unwrap(), Some(bobs_phone));
+        for not_managing in [ada, bob] {
+            assert!(matches!(
+                chain.judge(not_managing, &chain.add(cyd)),
+                Verdict::Void(NOT_MANAGING)
+            ));
+        }
+        assert!(matches!(chain.write(chain.add(cyd)), Verdict::Apply));
     }
 
     #[test]

@@ -24,10 +24,6 @@ const MIGRATIONS: &[&str] = &[
     PENDING_LINKS,
     PENDING_LINK_HANDOVERS,
     PENDING_OUTCOME_LIFETIMES,
-    PRIVATE_OWNER_OPS,
-    PRIVATE_OWNER_OPS_EXCLUDING,
-    PRIVATE_OWNER_OPS_ANNOUNCING,
-    PRIVATE_APPLIED_KEYS,
     PRIVATE_DEVICE_CUTS,
     PERSON_SECRETS,
     PERSON_KEYS,
@@ -56,14 +52,18 @@ CREATE TABLE person_keys (
 CREATE TABLE rekeyed_for (channel TEXT NOT NULL, public BLOB NOT NULL, PRIMARY KEY (channel, public));
 "#;
 
-/// The epoch of the op that made each ownership, add and closure, so
-/// device rules read it from the row, even while that op applies; and where
+/// The epoch of the op that took each position, and made each ownership,
+/// add and closure, so
+/// device rules read it from the row, even while that op applies; the
+/// device that manages the channel under each ownership; and where
 /// each of a person's other devices starts or ends in a membership,
 /// and where each of the owner's devices starts or ends its ownership
 /// (`kind` 0 or 1). Private state, refilled by the rebuild the
 /// raised view rules bring.
 const PRIVATE_DEVICE_CUTS: &str = r#"
+ALTER TABLE private_positions ADD COLUMN epoch INTEGER;
 ALTER TABLE private_owners ADD COLUMN epoch INTEGER;
+ALTER TABLE private_owners ADD COLUMN managing BLOB;
 ALTER TABLE private_adds ADD COLUMN epoch INTEGER;
 ALTER TABLE private_closures ADD COLUMN epoch INTEGER;
 CREATE TABLE private_add_cuts (
@@ -81,49 +81,11 @@ CREATE TABLE private_owner_cuts (
     PRIMARY KEY (channel, from_position, device, kind));
 "#;
 
-/// Which key each private op that counted was sealed with, and for a key
-/// from a branch that lost, the position of the op that announced it.
-const PRIVATE_APPLIED_KEYS: &str = r#"
-ALTER TABLE private_applied ADD COLUMN key_commitment BLOB;
-ALTER TABLE private_applied ADD COLUMN lost_position INTEGER;
-"#;
-
 /// How many migrations a store made now has had.
 #[cfg(test)]
 pub(crate) fn migration_count() -> usize {
     MIGRATIONS.len()
 }
-
-/// The commitment each kept owner op announced, so a key can be found to
-/// be announced without reading every kept op. Kept ops from before lack
-/// it, so they go, and the rebuild the raised view rules bring keeps every
-/// owner op again with it.
-const PRIVATE_OWNER_OPS_ANNOUNCING: &str = r#"
-ALTER TABLE private_owner_ops ADD COLUMN announces BLOB;
-DELETE FROM private_owner_ops;
-CREATE INDEX private_owner_ops_announcing ON private_owner_ops (channel, announces) WHERE announces IS NOT NULL;
-"#;
-
-/// Whether a kept owner op's branch had put this device's person out of the
-/// channel by then, so a key it announced isn't one to wait for.
-const PRIVATE_OWNER_OPS_EXCLUDING: &str = r#"
-ALTER TABLE private_owner_ops ADD COLUMN excludes_me INTEGER NOT NULL DEFAULT 0;
-CREATE INDEX private_owner_ops_by_parent_alone ON private_owner_ops (channel, parent_author, parent_seq);
-CREATE INDEX private_positions_by_origin ON private_positions (channel, origin_author, origin_seq);
-ALTER TABLE private_owner_ops ADD COLUMN replaces BLOB;
-"#;
-
-/// Every owner op that counted on its own branch of a private channel's
-/// owner tree, losers too, with the op it builds on.
-const PRIVATE_OWNER_OPS: &str = r#"
-CREATE TABLE private_owner_ops (
-    channel TEXT NOT NULL, author BLOB NOT NULL, seq INTEGER NOT NULL,
-    parent_author BLOB, parent_seq INTEGER, epoch INTEGER NOT NULL, lamport INTEGER NOT NULL,
-    names_parent INTEGER NOT NULL, body BLOB NOT NULL,
-    PRIMARY KEY (author, seq));
-CREATE INDEX private_owner_ops_by_parent ON private_owner_ops (channel, author, parent_author, parent_seq);
-CREATE INDEX private_owner_ops_naming_parents ON private_owner_ops (channel) WHERE names_parent;
-"#;
 
 /// How long the admin's app keeps a refusal's outcome up, putting it back
 /// if it goes; a row from before has none and goes on the next pass.
@@ -319,7 +281,7 @@ INSERT INTO sidebar_sections (id, name, position) VALUES ('channels', 'Channels'
 /// 2 add the workspace icon and look; rules 3 let any device of a person
 /// edit their content, with equal clocks settled by device key; rules 4 add
 /// device changes.
-pub(crate) const VIEW_RULES: u8 = 9;
+pub(crate) const VIEW_RULES: u8 = 10;
 pub(crate) const VIEW_RULES_META: &str = "view_rules";
 /// The newest op format any version that opened the store reads, as a
 /// little-endian `u32`: a store whose log may hold ops in a format we can't

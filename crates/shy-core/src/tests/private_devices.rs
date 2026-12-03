@@ -34,8 +34,12 @@ async fn settle(members: &[&Workspace]) {
     }
 }
 
+/// An owner's linked device is the owner too: it can't leave without a
+/// hand-over, and it deletes others' messages. Only the device managing the
+/// channel changes who's in it, its keys or its owner; the others are told
+/// so plainly.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_owners_linked_device_manages_their_channel() {
+async fn only_the_managing_device_of_an_owner_changes_their_channel() {
     let (root, bucket, admin, bob, carol, _dave) = four_members().await;
     let channel = bob.create_private_channel("plans", &[admin.my_id()]).unwrap();
     let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
@@ -44,23 +48,30 @@ async fn an_owners_linked_device_manages_their_channel() {
     assert!(phone.private_members(&channel).unwrap().is_owner);
     let refused = phone.leave_private_channel(&channel).unwrap_err();
     assert_eq!(refused.to_string(), "hand the channel over before leaving it");
+    let not_managing = "This channel is managed from another of your devices.";
+    for refused in [
+        phone.add_to_private_channel(&channel, &carol.my_id()),
+        phone.remove_from_private_channel(&channel, &admin.my_id()),
+        phone.rotate_private_channel_key(&channel),
+        phone.hand_over_private_channel(&channel, &carol.my_id()),
+    ] {
+        assert_eq!(refused.unwrap_err().to_string(), not_managing);
+    }
 
     admin.send_message(&channel, "from admin", None).unwrap();
-    phone.add_to_private_channel(&channel, &carol.my_id()).unwrap();
+    bob.add_to_private_channel(&channel, &carol.my_id()).unwrap();
     settle(&everyone).await;
     assert!(members_of(&carol, &channel).contains(&carol.my_id()));
     let from_admin = admin.messages(&channel, None, 50).unwrap().remove(0).id;
     phone.delete_message(&from_admin).unwrap();
-    phone
-        .remove_from_private_channel(&channel, &admin.my_id())
-        .unwrap();
+    bob.remove_from_private_channel(&channel, &admin.my_id()).unwrap();
     settle(&everyone).await;
     for member in [&bob, &carol] {
         assert!(!texts(member, &channel).contains(&"from admin".to_string()));
         assert!(!members_of(member, &channel).contains(&admin.my_id()));
     }
 
-    phone.hand_over_private_channel(&channel, &carol.my_id()).unwrap();
+    bob.hand_over_private_channel(&channel, &carol.my_id()).unwrap();
     settle(&everyone).await;
     for member in [&bob, &carol, &phone] {
         assert_eq!(owner(member, &channel), Some(carol.my_id()));
@@ -193,9 +204,10 @@ async fn a_person_joins_once_whichever_device_shows_it() {
 }
 
 /// When a channel's owner is removed and the next in line has a linked
-/// device, that device's claim makes its person the owner.
+/// device, their first device claims for them and manages the channel; the
+/// linked one waits for it.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_successors_linked_device_claims_for_its_person() {
+async fn a_successors_first_device_claims_for_its_person() {
     let (root, bucket, admin, bob, carol, dave) = four_members().await;
     let phone = link_device(&admin, &carol, &root.path().join("phone"), &bucket).await;
     settle(&[&admin, &bob, &carol, &dave, &phone]).await;
@@ -204,12 +216,19 @@ async fn a_successors_linked_device_claims_for_its_person() {
     settle(&[&admin, &bob, &carol, &dave, &phone]).await;
 
     admin.remove_member(&bob.my_id()).await.unwrap();
-    // Carol's first device is away; her phone claims.
+    // While Carol's first device is away, her phone doesn't claim.
     settle(&[&admin, &dave, &phone]).await;
     for member in [&dave, &phone] {
-        assert_eq!(owner(member, &channel), Some(carol.my_id()));
+        assert_eq!(owner(member, &channel), Some(bob.my_id()));
     }
     settle(&[&admin, &carol, &dave, &phone]).await;
+    for member in [&carol, &dave, &phone] {
+        assert_eq!(owner(member, &channel), Some(carol.my_id()));
+        assert_eq!(
+            member.state().store.managing_device(&channel).unwrap(),
+            Some(carol.me())
+        );
+    }
     assert!(carol.private_members(&channel).unwrap().is_owner);
     carol.add_to_private_channel(&channel, &admin.my_id()).unwrap();
     settle(&[&admin, &carol, &dave, &phone]).await;

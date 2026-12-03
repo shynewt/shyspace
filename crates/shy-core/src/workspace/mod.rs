@@ -27,7 +27,7 @@ mod sections;
 mod sent;
 mod storage;
 
-pub(crate) use actions::{EpochMoved, OpMaker, OwnPrivateOpDidntCount};
+pub(crate) use actions::{EpochMoved, OpMaker};
 pub use device_linking::{CheckAfterRestart, CheckOnNewDevice, DeviceLinking, LinkRefused, ResumedLink};
 pub use enrollment::{DeviceEnrollment, DeviceLink, DeviceRequest};
 pub use files::{FileSource, MAX_FILES_PER_MESSAGE, NewFile};
@@ -410,7 +410,6 @@ pub(crate) struct Inner {
     /// The next owner op reads its form as if no link had landed yet, as
     /// when one lands between reading the form and sealing.
     #[cfg(test)]
-    pub stale_owner_op_form_once: std::sync::atomic::AtomicBool,
     /// The next read of the workspace's current devices sees them as just
     /// before the latest link: without linked devices, an epoch behind.
     #[cfg(test)]

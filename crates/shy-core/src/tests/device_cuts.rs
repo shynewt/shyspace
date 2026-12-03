@@ -4,13 +4,13 @@
 //! rules say about a linked device's ops at given seqs.
 
 use super::{
-    owner_tree::{chosen_op, invitee, keep_by_hand},
+    owner_log::{invitee, op_at, owner_op_at},
     private_attacks::{four_members, newest_key},
     support::*,
 };
 use crate::{
     Workspace,
-    private::ops::{OpRef, OwnerChange, PrivateOp},
+    private::ops::{OwnerChange, PrivateOp},
 };
 
 /// Writes a public message from `device`, so its log moves on; returns its
@@ -56,10 +56,11 @@ async fn a_device_linked_after_the_add_counts_from_its_first_op() {
     bob.add_to_private_channel(&channel, &dave.my_id()).unwrap();
     sync_all(&[&admin, &bob, &carol, &dave]).await;
     for position in [1, 2] {
-        let op = chosen_op(&bob, &channel, position);
-        let kept = bob.state().store.owner_try(&channel, &op).unwrap().unwrap();
         assert!(
-            matches!(kept.body.op, PrivateOp::Create { .. } | PrivateOp::Add { .. }),
+            matches!(
+                owner_op_at(&bob, &channel, position),
+                PrivateOp::Create { .. } | PrivateOp::Add { .. }
+            ),
             "written in the old form"
         );
     }
@@ -92,7 +93,7 @@ async fn a_device_left_out_of_the_add_doesnt_count() {
     dave.receive(Forger::new(&bob).seal_private(
         &first,
         PrivateOp::Owner {
-            after: chosen_op(&dave, &channel, 1),
+            position: 2,
             change: OwnerChange::Add {
                 invitee: invitee(&carol, &dave),
                 from_generation: 1,
@@ -212,63 +213,6 @@ async fn an_old_owner_cannot_delete_after_handing_over() {
         1,
         "Bob's late delete doesn't count"
     );
-}
-
-/// An owner's delete takes no place in the owner log, so a branch that
-/// wins later doesn't bring the message back.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_deleted_message_stays_deleted_when_another_branch_wins() {
-    let (root, bucket, admin, bob, carol, dave) = four_members().await;
-    let erin = join(&admin, &root.path().join("erin"), &bucket, "Erin", false).await;
-    let _phone = link_device(&admin, &bob, &root.path().join("bobs-phone"), &bucket).await;
-    sync_all(&[&admin, &bob, &carol, &dave, &erin]).await;
-    let channel = bob
-        .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
-        .unwrap();
-    sync_all(&[&admin, &bob, &carol, &dave]).await;
-    carol.send_message(&channel, "Carol's message", None).unwrap();
-    sync_all(&[&admin, &bob, &carol, &dave]).await;
-    bob.add_to_private_channel(&channel, &admin.my_id()).unwrap();
-    let id = bob.messages(&channel, None, 10).unwrap()[0].id.clone();
-    bob.delete_message(&id).unwrap();
-    sync_all(&[&admin, &bob, &carol, &dave]).await;
-    assert!(dave.messages(&channel, None, 10).unwrap().is_empty());
-
-    // A longer branch from the creation without that add: its start kept
-    // by hand on Carol's op, then an add of Bob's under it.
-    let creation = chosen_op(&dave, &channel, 1);
-    let carols_op = OpRef {
-        device: carol.me(),
-        seq: dave.state().store.last_seq(&carol.me()).unwrap(),
-    };
-    keep_by_hand(
-        &dave,
-        &channel,
-        carols_op,
-        creation,
-        OwnerChange::Add {
-            invitee: invitee(&admin, &dave),
-            from_generation: 1,
-            siblings: Vec::new(),
-        },
-    );
-    let first = newest_key(&dave, &channel);
-    dave.receive(Forger::new(&bob).seal_private(
-        &first,
-        PrivateOp::Owner {
-            after: carols_op,
-            change: OwnerChange::Add {
-                invitee: invitee(&erin, &dave),
-                from_generation: 1,
-                siblings: Vec::new(),
-            },
-        },
-    ))
-    .unwrap();
-    dave.finish_view_work().unwrap();
-    assert_eq!(chosen_op(&dave, &channel, 2), carols_op, "the other branch won");
-
-    assert!(dave.messages(&channel, None, 10).unwrap().is_empty());
 }
 
 /// Someone who has had ten devices over time (nine since removed) is
@@ -418,7 +362,7 @@ async fn ownership_cuts_follow_each_owner_device() {
         .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
         .unwrap();
     sync_all(&[&admin, &bob, &carol, &dave]).await;
-    let created = chosen_op(&carol, &channel, 1).seq;
+    let created = op_at(&carol, &channel, 1).1;
     assert!(
         !owned(&carol, &channel, &bob, created - 1),
         "not at the start seq itself"
@@ -436,7 +380,7 @@ async fn ownership_cuts_follow_each_owner_device() {
         .receive(Forger::new(&bob).seal_private(
             &key,
             PrivateOp::Owner {
-                after: chosen_op(&carol, &channel, 1),
+                position: 2,
                 change: OwnerChange::HandOver {
                     to: carol.me(),
                     old_siblings: Vec::new(),
@@ -465,10 +409,8 @@ async fn an_ended_ownership_holds_no_device_linked_after_it() {
         .unwrap();
     bob.hand_over_private_channel(&channel, &carol.my_id()).unwrap();
     sync_all(&[&admin, &bob, &carol, &dave]).await;
-    let handed = chosen_op(&dave, &channel, 2);
-    let kept = dave.state().store.owner_try(&channel, &handed).unwrap().unwrap();
     assert!(
-        matches!(kept.body.op, PrivateOp::HandOver { .. }),
+        matches!(owner_op_at(&dave, &channel, 2), PrivateOp::HandOver { .. }),
         "a numbered hand-over"
     );
     assert!(owned(&dave, &channel, &carol, 1));
@@ -512,7 +454,7 @@ async fn a_removal_ends_the_time_of_every_current_device() {
         dave.receive(owner.seal_private(
             &key,
             PrivateOp::Owner {
-                after: chosen_op(&dave, channel, 1),
+                position: 2,
                 change: OwnerChange::Remove {
                     member: carol.me(),
                     last_seq: carols_last,
@@ -572,7 +514,7 @@ async fn a_hand_over_leaving_out_a_device_of_the_new_owner_is_void() {
     dave.receive(Forger::new(&bob).seal_private(
         &key,
         PrivateOp::Owner {
-            after: chosen_op(&dave, &channel, 1),
+            position: 2,
             change: OwnerChange::HandOver {
                 to: carol.me(),
                 old_siblings: Vec::new(),

@@ -1,13 +1,12 @@
 //! The rules of private channels and DMs: which opened private ops count,
 //! which must wait for something still missing, and which never will.
 //!
-//! Owner ops form a tree per channel, and the chosen chain through it is
-//! the same on every device (`owner_tree.rs`); their rules live in
-//! `owner_log.rs`, over the facts of a branch.
-//! Everything else is judged by who belonged when, which only ever shrinks as removals and
-//! leaves arrive; content that turns out not to count is undone by a rebuild.
+//! Owner ops take their channel's positions one by one (`owner_chain.rs`);
+//! their rules live in `owner_log.rs`. Everything else is judged by who
+//! belonged when, which only ever shrinks as removals and leaves arrive;
+//! content that turns out not to count is undone by a rebuild.
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 
 use super::{
     crypto::commitment,
@@ -17,24 +16,8 @@ use super::{
 };
 use crate::{
     ops::{Op, VerifiedOp, is_owned_by},
-    storage::{Store, StoredKey},
+    storage::{ApplyContext, Store, StoredKey},
 };
-
-/// Why a leave (or join) sealed with a lost key doesn't count; its author's
-/// device writes a leave again under a chain key.
-pub(super) const LOST_KEY_MEMBERSHIP: &str = "sealed with a key from a branch that lost";
-
-/// How the message an op touches stands.
-enum Target {
-    /// The op touches no message of the channel.
-    NotAMessage,
-    /// The message hasn't counted yet.
-    Unsettled,
-    /// Deleted: touching it changes nothing.
-    Deleted,
-    /// Counted, sealed with the key `key`, from a branch that lost or not.
-    Sealed { key: [u8; 32], is_lost: bool },
-}
 
 impl Store {
     /// Whether `body`, opened from `verified` with `key`, may apply now.
@@ -43,12 +26,13 @@ impl Store {
         verified: &VerifiedOp,
         body: &PrivateBody,
         key: &StoredKey,
+        context: ApplyContext<'_>,
     ) -> Result<Verdict> {
         if body.channel != key.channel || body.generation != key.generation {
             return Ok(Verdict::Void("sealed for another channel or key"));
         }
         match private_kind(&body.channel) {
-            Some(PrivateKind::Channel) => self.judge_in_channel(verified, body, key),
+            Some(PrivateKind::Channel) => self.judge_in_channel(verified, body, key, context),
             Some(PrivateKind::Dm) => self.judge_in_dm(verified, body),
             None => Ok(Verdict::Void("not a private channel")),
         }
@@ -59,69 +43,23 @@ impl Store {
         verified: &VerifiedOp,
         body: &PrivateBody,
         key: &StoredKey,
+        context: ApplyContext<'_>,
     ) -> Result<Verdict> {
         let channel = body.channel.as_str();
+        if body.op.is_creation() {
+            return self.judge_owner_op(verified, body, key, context);
+        }
+        // The key is told by its commitment, not its generation number.
+        if self.announced_generation(channel, &commitment(&key.key))? != Some(key.generation) {
+            return Ok(match self.commitment_of(channel, key.generation)? {
+                None => Verdict::Wait,
+                Some(_) => Verdict::Void("a key the channel's owner didn't announce"),
+            });
+        }
         if body.op.is_owner_op() {
-            return Ok(Verdict::InOwnerTree);
+            return self.judge_owner_op(verified, body, key, context);
         }
-        // The key is told by its commitment, not its generation number. One a
-        // kept owner op off the chosen chain announced (a lost key) still
-        // reads, for what was said before the author moved on.
-        let sealed_with = commitment(&key.key);
-        // What touches a message is judged against how it was sealed, so it
-        // waits for the message, whatever the order they come in.
-        let target = self.target_of(channel, &body.op)?;
-        let target_key = match target {
-            Target::Unsettled => return Ok(Verdict::Wait),
-            Target::Sealed { key, is_lost } => Some((key, is_lost)),
-            Target::NotAMessage | Target::Deleted => None,
-        };
-        let mut lost_fork = None;
-        if self.announced_generation(channel, &sealed_with)? != Some(key.generation) {
-            let Some(lost) = self.lost_key_position(channel, &sealed_with, key.generation)? else {
-                return Ok(match self.commitment_of(channel, key.generation)? {
-                    None => Verdict::Wait,
-                    Some(_) => Verdict::Void("a key the channel's owner didn't announce"),
-                });
-            };
-            if body.op.is_leave() || matches!(body.op, PrivateOp::Joined) {
-                return Ok(Verdict::Void(LOST_KEY_MEMBERSHIP));
-            }
-            // Touching a message sealed with this same key always may be.
-            let is_on_its_own_message = target_key.is_some_and(|(key, _)| key == sealed_with);
-            if !is_on_its_own_message {
-                // The limit must see every earlier op of its author: one may
-                // still wait here, or for the key the chain stopped at. Behind
-                // a reaction to a message that never counts, it waits for good.
-                if self.is_chain_stopped(channel)?
-                    || self.has_earlier_waiting_in(channel, &verified.author, verified.seq)?
-                {
-                    return Ok(Verdict::Wait);
-                }
-                if self.used_a_later_chain_key_before(
-                    channel,
-                    &verified.author,
-                    verified.seq,
-                    lost.position,
-                )? {
-                    return Ok(Verdict::Void("sealed with a lost key after a newer one"));
-                }
-            }
-            lost_fork = Some(lost.fork);
-        }
-        // An edit, reaction or delete of a message sealed with a lost key uses
-        // that same key, or it would show more to people than the message did.
-        if let Some((key, true)) = target_key
-            && key != sealed_with
-        {
-            return Ok(Verdict::Void(
-                "not sealed with the key its message was sealed with",
-            ));
-        }
-        let membership = match lost_fork {
-            Some(fork) => self.judge_membership_before(verified, channel, fork)?,
-            None => self.judge_membership(verified, channel, key.generation)?,
-        };
+        let membership = self.judge_membership(verified, channel, key.generation)?;
         match &body.op {
             PrivateOp::LeaveWithSiblings { siblings } if !is_bounded_list(siblings) => {
                 Ok(Verdict::Void("a device list too long, or naming a device twice"))
@@ -145,48 +83,9 @@ impl Store {
                 Verdict::Apply => self.judge_content(channel, verified, op, PrivateKind::Channel),
                 other => Ok(other),
             },
-            _ => Ok(Verdict::InOwnerTree),
+            PrivateOp::RetiredOwnerForm => Ok(Verdict::Void("a form of owner op no version writes")),
+            _ => bail!("an owner op judged by membership"),
         }
-    }
-
-    /// For an op sealed with a lost key, whose branch left the chain at
-    /// position `fork`: whether its author belonged there by an add the two
-    /// branches share. Generation numbers from different branches mean
-    /// nothing to each other, so positions decide.
-    fn judge_membership_before(&self, verified: &VerifiedOp, channel: &str, fork: u64) -> Result<Verdict> {
-        Ok(
-            match self.is_covered_by_an_add_up_to(channel, &verified.author, verified.seq, fork)? {
-                true => Verdict::Apply,
-                false => Verdict::Void("written by someone who wasn't a member where its key's branch left"),
-            },
-        )
-    }
-
-    /// For content touching a message or file of `channel` (an edit,
-    /// reaction, delete or file rename), how it stands.
-    fn target_of(&self, channel: &str, op: &PrivateOp) -> Result<Target> {
-        let PrivateOp::Content(content) = op else {
-            return Ok(Target::NotAMessage);
-        };
-        let (id, is_file) = match content {
-            Op::Reaction { message: id, .. } | Op::MessageEdit { id, .. } | Op::Delete { id } => (id, false),
-            Op::FileRename { id, .. } => (id, true),
-            _ => return Ok(Target::NotAMessage),
-        };
-        if !is_message_in(id, channel) {
-            return Ok(Target::NotAMessage);
-        }
-        let sealing = match is_file {
-            true => self.file_sealing(channel, id)?,
-            false => self.message_sealing(channel, id)?,
-        };
-        if let Some((key, is_lost)) = sealing {
-            return Ok(Target::Sealed { key, is_lost });
-        }
-        Ok(match self.is_deleted(id)? {
-            true => Target::Deleted,
-            false => Target::Unsettled,
-        })
     }
 
     fn judge_in_dm(&self, verified: &VerifiedOp, body: &PrivateBody) -> Result<Verdict> {
@@ -203,9 +102,6 @@ impl Store {
         }
     }
 
-    /// An op counts only while its author belongs. One sealed with a key
-    /// older than the newest can never come to count: any later add starts at
-    /// the newest key.
     /// Whether a leave from a linked device fails to list its person's first
     /// device while that device is current: the person's own time ends at
     /// that device's cut.
@@ -221,6 +117,9 @@ impl Store {
         Ok(!is_listed && self.was_member_at(verified.epoch, &person)?)
     }
 
+    /// An op counts only while its author belongs. One sealed with a key
+    /// older than the newest can never come to count: any later add starts at
+    /// the newest key.
     fn judge_membership(&self, verified: &VerifiedOp, channel: &str, generation: u64) -> Result<Verdict> {
         Ok(
             if self.is_covered(channel, &verified.author, verified.seq, generation)? {

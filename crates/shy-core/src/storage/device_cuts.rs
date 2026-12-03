@@ -10,15 +10,6 @@ use rusqlite::{OptionalExtension, params};
 use super::{Origin, Store, private::read_key};
 use crate::private::ops::DeviceCut;
 
-/// Which adds may cover an op: those from up to a key generation, or for an
-/// op sealed with a key from a branch that lost, those made at or before a
-/// position of the chosen chain.
-#[derive(Clone, Copy)]
-pub(crate) enum AddsUpTo {
-    Generation(u64),
-    Position(u64),
-}
-
 /// A membership start or end for one device, as an op listed it or as the
 /// device's epochs decide.
 enum Cut {
@@ -39,7 +30,7 @@ struct AddRow {
     epoch: u64,
 }
 
-const ROW_WITHOUT_EPOCH: &str = "a private channel's row without its op's epoch";
+pub(super) const ROW_WITHOUT_EPOCH: &str = "a private channel's row without its op's epoch";
 
 /// Which side of an ownership a cut is on.
 #[derive(Clone, Copy)]
@@ -143,9 +134,9 @@ impl Store {
         person: &PublicKey,
         device: &PublicKey,
         seq: u64,
-        adds: AddsUpTo,
+        generation: u64,
     ) -> Result<bool> {
-        for add in self.adds_of(channel, person, adds)? {
+        for add in self.adds_of(channel, person, generation)? {
             let start = match self.start_of(channel, person, device, &add)? {
                 Cut::At(start) => start,
                 Cut::Nothing | Cut::Silent => continue,
@@ -160,25 +151,14 @@ impl Store {
         Ok(false)
     }
 
-    /// `person`'s adds to `channel` within `adds`.
-    fn adds_of(&self, channel: &str, person: &PublicKey, adds: AddsUpTo) -> Result<Vec<AddRow>> {
-        let (query, limit) = match adds {
-            AddsUpTo::Generation(generation) => (
-                "SELECT a.origin_author, a.origin_seq, a.from_generation, a.epoch FROM private_adds a
-                 WHERE a.channel = ?1 AND a.member = ?2 AND a.from_generation <= ?3",
-                generation,
-            ),
-            AddsUpTo::Position(position) => (
-                "SELECT a.origin_author, a.origin_seq, a.from_generation, a.epoch FROM private_adds a
-                     JOIN private_positions p
-                         ON p.channel = a.channel AND p.origin_author = a.origin_author AND p.origin_seq = a.origin_seq
-                 WHERE a.channel = ?1 AND a.member = ?2 AND p.position <= ?3",
-                position,
-            ),
-        };
-        let mut statement = self.db.prepare(query)?;
+    /// `person`'s adds to `channel` from up to key `generation`.
+    fn adds_of(&self, channel: &str, person: &PublicKey, generation: u64) -> Result<Vec<AddRow>> {
+        let mut statement = self.db.prepare(
+            "SELECT a.origin_author, a.origin_seq, a.from_generation, a.epoch FROM private_adds a
+             WHERE a.channel = ?1 AND a.member = ?2 AND a.from_generation <= ?3",
+        )?;
         let rows: Vec<(Vec<u8>, u64, u64, Option<u64>)> = statement
-            .query_map(params![channel, person.as_bytes(), limit], |row| {
+            .query_map(params![channel, person.as_bytes(), generation], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
             })?
             .collect::<rusqlite::Result<_>>()?;

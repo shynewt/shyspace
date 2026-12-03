@@ -1768,11 +1768,23 @@ async fn owner_ops_in_any_order_and_twice_give_the_same_channel() {
     assert_eq!(channel_seen_by(&hal, &channel), seen);
 }
 
-/// The owner log's machine, run over the chosen chain's ops, reaches the
+/// The owner log's machine, run over the channel's owner ops, reaches the
 /// same facts the tables hold.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_owner_log_machine_reaches_the_tables_facts() {
-    use crate::private::owner_log::{OwnerLog, Writing, judge_creation, judge_owner_change, owner_effects};
+    use crate::private::owner_log::{
+        OwnerLog, People, Writing, judge_creation, judge_owner_change, owner_effects,
+    };
+    /// Everyone here has one device and has belonged to the workspace.
+    struct OneDeviceEach;
+    impl People for OneDeviceEach {
+        fn is_nameable(&self, _: &iroh::PublicKey) -> anyhow::Result<bool> {
+            Ok(true)
+        }
+        fn designated_device(&self, person: &iroh::PublicKey) -> anyhow::Result<iroh::PublicKey> {
+            Ok(*person)
+        }
+    }
     let (root, bucket, admin, bob, carol, dave) = four_members().await;
     let gus = join(&admin, &root.path().join("gus"), &bucket, "Gus", false).await;
     let expected = three_authors_logs(root.path(), &bucket, &admin, &bob, &carol, &dave, &[&gus]).await;
@@ -1782,11 +1794,10 @@ async fn the_owner_log_machine_reaches_the_tables_facts() {
     }
     let state = gus.state();
     let store = &state.store;
-    let chosen = store.chosen_owner_ops(&channel, gus.apply_context()).unwrap();
-    let always_nameable = |_: &iroh::PublicKey| Ok(true);
+    let opened = store.opened_owner_ops(&channel, gus.apply_context()).unwrap();
 
     let mut log = OwnerLog::default();
-    for (verified, body) in &chosen {
+    for (verified, body) in &opened {
         let writing = Writing {
             author: &verified.author,
             person: &verified.author,
@@ -1801,7 +1812,7 @@ async fn the_owner_log_machine_reaches_the_tables_facts() {
         };
         assert!(
             matches!(verdict, crate::private::owner_log::Verdict::Apply),
-            "the chosen op at seq {} counts on the machine too",
+            "the op at seq {} counts on the machine too",
             verified.seq
         );
         let effects = owner_effects(
@@ -1811,7 +1822,7 @@ async fn the_owner_log_machine_reaches_the_tables_facts() {
             verified.seq,
             &body.op,
             &crate::private::ops::ListedDevices::default(),
-            always_nameable,
+            &OneDeviceEach,
         )
         .unwrap();
         log.apply(&verified.author, verified.seq, &effects);
@@ -2014,7 +2025,6 @@ async fn a_device_list_past_its_bound_voids_its_op() {
     let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
     sync_all(&[&admin, &bob, &carol, &dave]).await;
     let key = newest_key(&carol, &channel);
-    let creation = super::owner_tree::chosen_op(&carol, &channel, 1);
     let cut = |seq| DeviceCut {
         device: iroh::SecretKey::generate().public(),
         seq,
@@ -2031,9 +2041,9 @@ async fn a_device_list_past_its_bound_voids_its_op() {
             .receive(owner.seal_private(
                 &key,
                 PrivateOp::Owner {
-                    after: creation,
+                    position: 2,
                     change: OwnerChange::Add {
-                        invitee: super::owner_tree::invitee(&dave, &carol),
+                        invitee: super::owner_log::invitee(&dave, &carol),
                         from_generation: 1,
                         siblings,
                     },
@@ -2065,11 +2075,10 @@ async fn an_add_naming_a_linked_device_or_a_stranger_adds_nobody() {
 
     let mut owner = Forger::new(&bob);
     for (position, named) in [(2, phone.me()), (3, stranger)] {
-        let parent = super::owner_tree::chosen_op(&dave, &channel, position - 1);
         let add = owner.seal_private(
             &key,
             PrivateOp::Owner {
-                after: parent,
+                position,
                 change: OwnerChange::Add {
                     invitee: Invitee {
                         member: named,
@@ -2080,10 +2089,10 @@ async fn an_add_naming_a_linked_device_or_a_stranger_adds_nobody() {
                 },
             },
         );
-        let add_op = super::owner_tree::op_of(&add, &bob);
+        let add_op = (bob.me(), add.seq);
         dave.receive(add).unwrap();
         assert_eq!(
-            super::owner_tree::chosen_op(&dave, &channel, position),
+            super::owner_log::op_at(&dave, &channel, position),
             add_op,
             "it takes its place"
         );

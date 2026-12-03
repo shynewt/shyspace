@@ -14,7 +14,6 @@ mod invites;
 mod later;
 mod look;
 mod oplog;
-mod owner_tree;
 mod page_cache;
 mod page_mentions;
 mod pending_links;
@@ -46,10 +45,8 @@ pub(crate) use devices::{CERTIFICATE_LIFETIME_EPOCHS, MAX_DEVICES_PER_PERSON};
 pub use files::{BlobRemoval, StoredFile};
 pub(crate) use forks::CheckedFork;
 pub use invites::PendingRequest;
-pub(crate) use owner_tree::TryKept;
 pub use page_mentions::PageMentionSpot;
 pub use pending_links::PendingLink;
-pub(crate) use private::ChannelFacts;
 pub use private::{Origin, StoredKey};
 pub use private_members::{Closure, Ending, Membership};
 pub use queries::SearchFilters;
@@ -156,11 +153,11 @@ pub struct Store {
     /// rather than the replay's order.
     pub(crate) settling: std::cell::Cell<Settling>,
     pending_pages: std::cell::RefCell<page_cache::PendingPages>,
-    /// The owner-tree branch state after the op kept last off the chosen
-    /// chain's end, so the next op building on it needn't replay its path.
-    pub(crate) last_branch: std::cell::RefCell<Option<crate::private::owner_tree::LastBranch>>,
     /// The key that last matched an op of each author, tried first.
     pub(crate) last_keys: std::cell::RefCell<std::collections::HashMap<iroh::PublicKey, StoredKey>>,
+    /// How many waiting ops were matched to a channel, so a retry pass
+    /// notices ones matched while it runs.
+    pub(crate) waiting_matches: std::cell::Cell<u64>,
 }
 
 impl Store {
@@ -174,8 +171,8 @@ impl Store {
             db,
             settling: std::cell::Cell::new(Settling::Everything),
             pending_pages: std::cell::RefCell::default(),
-            last_branch: std::cell::RefCell::default(),
             last_keys: std::cell::RefCell::default(),
+            waiting_matches: std::cell::Cell::default(),
         })
     }
 

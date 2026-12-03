@@ -2,9 +2,9 @@
 //! key. The key that last matched an op of the same author goes first:
 //! honest authors seal one op after another with the same key, or the next
 //! one. Otherwise only keys that could make an op count are tried: DM keys,
-//! keys a kept owner op announced, and a channel's first keys while its
-//! creation isn't kept. A key no kept owner op announced yet is matched
-//! against the waiting ops once one does.
+//! keys the channel's owner log announced, and a channel's first keys while
+//! its creation hasn't counted. A key not announced yet is matched against
+//! the waiting ops once an owner op announces it.
 
 use std::collections::HashMap;
 
@@ -62,14 +62,17 @@ impl Store {
                 worth.push(key);
                 continue;
             }
-            if self.is_announced_by_a_kept_op(&key.channel, &commitment(&key.key))? {
+            if self
+                .announced_generation(&key.channel, &commitment(&key.key))?
+                .is_some()
+            {
                 worth.push(key);
                 continue;
             }
             let created = match is_created.get(&key.channel) {
                 Some(created) => *created,
                 None => {
-                    let created = self.has_kept_owner_ops(&key.channel)?;
+                    let created = self.next_position(&key.channel)? > 1;
                     is_created.insert(key.channel.clone(), created);
                     created
                 }
@@ -87,9 +90,9 @@ impl Store {
 
     /// Checks, in tests, that an op left unmatched matches no held key but
     /// one skipped on purpose, found apart from the matching above: a key of
-    /// a private channel that no kept owner op announced, once the channel
-    /// has a kept op or the key isn't its first. Such a key can't make the
-    /// op count yet, and is matched again once a kept op announces it.
+    /// a private channel that its owner log didn't announce, once the
+    /// channel was created or the key isn't its first. Such a key can't make
+    /// the op count yet, and is matched again once an owner op announces it.
     #[cfg(all(test, debug_assertions))]
     fn assert_no_skipped_key_could_count(
         &self,
@@ -102,12 +105,12 @@ impl Store {
                 continue;
             }
             let is_channel = private_kind(&key.channel) == Some(PrivateKind::Channel);
-            let tree = self.owner_tree(&key.channel)?;
-            let is_announced = tree.iter().any(|node| {
-                node.announces
-                    .is_some_and(|(_, announced)| announced == commitment(&key.key))
+            let is_created = self.next_position(&key.channel)? > 1;
+            let is_announced = (1..=self.latest_generation(&key.channel)?).any(|generation| {
+                self.commitment_of(&key.channel, generation)
+                    .is_ok_and(|announced| announced == Some(commitment(&key.key)))
             });
-            let is_a_first_key_before_creation = tree.is_empty() && key.generation == 1;
+            let is_a_first_key_before_creation = !is_created && key.generation == 1;
             assert!(
                 is_channel && !is_announced && !is_a_first_key_before_creation,
                 "a key that could make the op count matched it but wasn't tried"

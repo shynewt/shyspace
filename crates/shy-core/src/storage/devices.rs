@@ -187,6 +187,26 @@ impl Store {
         Ok(false)
     }
 
+    /// The device that manages a private channel handed to `person` in
+    /// `epoch`: their first device if it was a member then, else their
+    /// device with the lowest key that was. Every member works it out the
+    /// same way from the epochs' members.
+    pub fn designated_device_at(&self, person: &PublicKey, epoch: u64) -> Result<PublicKey> {
+        let mut current = Vec::new();
+        for device in self.devices_of(person)? {
+            if self.was_member_at(epoch, &device)? {
+                current.push(device);
+            }
+        }
+        if current.contains(person) {
+            return Ok(*person);
+        }
+        current
+            .into_iter()
+            .min_by_key(|device| *device.as_bytes())
+            .context("a person with no device in the workspace can't manage a channel")
+    }
+
     /// The epochs in which one of `person`'s devices stopped being a member,
     /// earliest first.
     pub fn device_removal_epochs(&self, person: &PublicKey) -> Result<Vec<u64>> {

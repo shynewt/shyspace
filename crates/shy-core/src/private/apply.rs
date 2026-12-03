@@ -8,12 +8,10 @@ use anyhow::{Context, Result, bail};
 use tracing::warn;
 
 use super::{
-    crypto::{Granting, SealedPayload, Slot, Wrap, commitment, key_hint, open, unwrap_key},
+    crypto::{Granting, SealedPayload, Slot, Wrap, key_hint, open, unwrap_key},
     ids::{MAX_DM_MEMBERS, PrivateKind, dm_id, private_kind},
     ops::{DeviceCut, GrantBody, MAX_WRAPS_PER_GRANT, PrivateBody, PrivateOp},
     owner_log::Verdict,
-    owner_tree::Counted,
-    rules::LOST_KEY_MEMBERSHIP,
 };
 use crate::{
     ops::{MAX_STORED_NUMBER, Op, OpBody, RuleViolation, VerifiedOp, rule_violation},
@@ -71,21 +69,6 @@ impl Store {
         if !new_keys.is_empty() {
             let channels = self.match_new_keys(&new_keys, context)?;
             applied.extend(self.retry_sealed(&channels, context)?);
-            // A key rule 6 waited for lets the chain go on, even past ops
-            // that were kept already.
-            if self.settling.get() != Settling::Nothing {
-                let mut gone_on = BTreeSet::new();
-                for channel in &channels {
-                    if private_kind(channel) == Some(PrivateKind::Channel)
-                        && self.may_go_on_with_a_key(channel)?
-                    {
-                        applied.extend(self.follow_chosen_chain(channel, verified)?);
-                        gone_on.insert(channel.clone());
-                    }
-                }
-                // What waited on the fork may settle now.
-                applied.extend(self.retry_sealed(&gone_on, context)?);
-            }
         }
         Ok(applied)
     }
@@ -203,9 +186,10 @@ impl Store {
         if self.settling.get() == Settling::Nothing {
             return Ok(applied);
         }
-        loop {
+        'passes: loop {
             let mut has_progress = false;
             for channel in channels {
+                let matched_before = self.waiting_matches.get();
                 for waiting in self.waiting_in(channel)? {
                     let verified = self.stored_op(&waiting.author, waiting.seq)?;
                     let Op::Sealed { payload } = &verified.body.op else {
@@ -218,6 +202,12 @@ impl Store {
                         }
                         Settled::Void => has_progress = true,
                         Settled::Waiting => {}
+                    }
+                    // An op this one let a key open may come earlier in its
+                    // author's log than those listed next: they settle in
+                    // log order, so list them again.
+                    if self.waiting_matches.get() != matched_before {
+                        continue 'passes;
                     }
                 }
             }
@@ -281,41 +271,35 @@ impl Store {
         if !may_settle_now(self.settling.get(), &body.op) {
             return Ok(Some(Settled::Waiting));
         }
-        Ok(Some(match self.judge(verified, &body, key)? {
+        Ok(Some(match self.judge(verified, &body, key, context)? {
             Verdict::Wait => Settled::Waiting,
-            Verdict::InOwnerTree => self.settle_owner_op(verified, &body, key, context)?,
+            Verdict::Supersede => {
+                // An earlier op of the managing device's for a position its
+                // later one took: it wins once the views start over, at most
+                // once per sync pass however many arrive.
+                self.owe_view_rebuild()?;
+                Settled::Waiting
+            }
             Verdict::Void(reason) => {
                 warn!("skipping a private op: {reason}");
-                if reason == LOST_KEY_MEMBERSHIP && verified.author == context.me && body.op.is_leave() {
-                    self.owe_leave(&body.channel)?;
-                }
                 self.delete_waiting_sealed(&verified.author, verified.seq)?;
                 Settled::Void
             }
             Verdict::Apply => {
                 self.delete_waiting_sealed(&verified.author, verified.seq)?;
-                self.apply_judged(verified, &body, key)?
+                let settled = self.apply_judged(verified, &body)?;
+                if matches!(settled, Settled::Applied(_)) {
+                    self.match_the_key_it_announces(&body.channel, &body.op, context)?;
+                }
+                settled
             }
         }))
     }
 
-    fn apply_judged(&self, verified: &VerifiedOp, body: &PrivateBody, key: &StoredKey) -> Result<Settled> {
+    fn apply_judged(&self, verified: &VerifiedOp, body: &PrivateBody) -> Result<Settled> {
         match self.with_savepoint(|store| store.apply_private(verified, body)) {
-            Ok(mut applied) => {
-                let sealed_with = commitment(&key.key);
-                let lost_position = match private_kind(&body.channel) {
-                    Some(PrivateKind::Channel) => self
-                        .lost_key_position(&body.channel, &sealed_with, key.generation)?
-                        .map(|lost| lost.position),
-                    _ => None,
-                };
-                let counted = Counted {
-                    channel: &body.channel,
-                    author: &verified.author,
-                    seq: verified.seq,
-                    generation: key.generation,
-                };
-                applied.needs_rebuild |= self.record_counted(counted, &sealed_with, lost_position)?;
+            Ok(applied) => {
+                self.record_private_applied(&body.channel, &verified.author, verified.seq, body.generation)?;
                 Ok(Settled::Applied(applied))
             }
             Err(error) if error.downcast_ref::<RuleViolation>().is_some() => {
@@ -326,8 +310,7 @@ impl Store {
         }
     }
 
-    /// Applies a member's op the rules allowed. Owner ops apply by their
-    /// place in the owner tree instead.
+    /// Applies an op the rules allowed.
     fn apply_private(&self, verified: &VerifiedOp, body: &PrivateBody) -> Result<Applied> {
         let channel = body.channel.as_str();
         let author = &verified.author;
@@ -373,7 +356,7 @@ impl Store {
                 applied.extend(self.apply_content(verified, Op::Delete { id: id.clone() })?);
             }
             PrivateOp::Joined => applied.changes.push(Change::Channels),
-            _ => bail!("an owner op applies by its place in the owner tree"),
+            _ => applied.extend(self.apply_owner_op(verified, body)?),
         }
         Ok(applied)
     }
@@ -403,16 +386,16 @@ impl Store {
 
 #[cfg(test)]
 impl Store {
-    /// The chosen chain's owner ops of `channel`, opened, in position order.
-    pub(crate) fn chosen_owner_ops(
+    /// The owner ops of `channel`, opened, in position order.
+    pub(crate) fn opened_owner_ops(
         &self,
         channel: &str,
         context: ApplyContext<'_>,
     ) -> Result<Vec<(VerifiedOp, PrivateBody)>> {
-        let mut chosen = Vec::new();
+        let mut opened = Vec::new();
         for position in 1..self.next_position(channel)? {
             let Some((author, seq)) = self.position_origin(channel, position)? else {
-                bail!("position {position} of a chosen chain is missing");
+                bail!("position {position} of an owner log is missing");
             };
             let verified = self.stored_op(&author, seq)?;
             let Op::Sealed { payload } = &verified.body.op else {
@@ -427,9 +410,9 @@ impl Store {
             let Some(body) = body else {
                 bail!("no key we hold opens the owner op at position {position}");
             };
-            chosen.push((verified, body));
+            opened.push((verified, body));
         }
-        Ok(chosen)
+        Ok(opened)
     }
 }
 
@@ -444,7 +427,6 @@ fn may_settle_now(settling: Settling, op: &PrivateOp) -> bool {
 }
 
 impl Store {
-    /// Whether every key in `members` can be named as a person as of `epoch`.
     /// Where a leave written by a linked device ends its person's first
     /// device: its listed cut, or, once removed, the end of its frozen log.
     fn first_devices_end(&self, person: &iroh::PublicKey, siblings: &[DeviceCut]) -> Result<u64> {
@@ -455,6 +437,7 @@ impl Store {
             .context("a leave left out its person's first device while it was current")
     }
 
+    /// Whether every key in `members` can be named as a person as of `epoch`.
     fn names_only_people(&self, members: &[iroh::PublicKey], epoch: u64) -> Result<bool> {
         for member in members {
             if !self.is_nameable_at(member, epoch)? {
