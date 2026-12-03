@@ -2343,3 +2343,68 @@ async fn an_owner_op_under_a_junk_key_holds_up_no_claim() {
         }
     }
 }
+
+/// A key the owner hands out that the channel never announced is never
+/// tried on sealed ops: what is sealed under it never counts, also once
+/// the channel moves to a real key with that number, and after a rebuild.
+#[tokio::test(flavor = "multi_thread")]
+async fn junk_unannounced_keys_are_never_tried_on_sealed_ops() {
+    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob
+        .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
+        .unwrap();
+    settle(&[&admin, &bob, &carol, &dave]).await;
+    let current = newest_key(&bob, &channel);
+    let junk = StoredKey {
+        channel: channel.clone(),
+        generation: current.generation + 1,
+        key: new_channel_key(),
+    };
+    let real = new_channel_key();
+    let position = carol.state().store.next_position(&channel).unwrap();
+
+    let mut forger = Forger::new(&bob);
+    let forged = [
+        forger.seal(forged_grant(&bob, &carol, &channel, junk.generation, junk.key)),
+        forger.seal_private(&junk, PrivateOp::Content(message(&bob, &channel, "under junk"))),
+    ];
+    let under_junk = forged[1].seq;
+    let assert_untried = |moment: &str| {
+        let unmatched = carol.state().store.unmatched_sealed().unwrap();
+        let is_unmatched = unmatched
+            .iter()
+            .any(|op| op.author == bob.me() && op.seq == under_junk);
+        assert!(is_unmatched, "no key was matched to it, {moment}");
+        let shown = texts(&carol, &channel);
+        assert!(!shown.contains(&"under junk".to_owned()), "{moment}");
+    };
+    for envelope in forged {
+        carol.receive(envelope).unwrap();
+    }
+    carol.finish_view_work().unwrap();
+    assert_untried("before a rotation");
+    let rotation = [
+        forger.seal(forged_grant(&bob, &carol, &channel, junk.generation, real)),
+        forger.seal_private(
+            &current,
+            owner_op(
+                position,
+                crate::private::ops::OwnerChange::Rotate {
+                    generation: junk.generation,
+                    commitment: commitment(&real),
+                },
+            ),
+        ),
+    ];
+    for envelope in rotation {
+        carol.receive(envelope).unwrap();
+    }
+    carol.finish_view_work().unwrap();
+    let next = carol.state().store.next_position(&channel).unwrap();
+    assert_eq!(next, position + 1, "the rotation to the real key counts");
+
+    for moment in ["after the rotation", "after a rebuild"] {
+        assert_untried(moment);
+        rebuild_views(&carol);
+    }
+}

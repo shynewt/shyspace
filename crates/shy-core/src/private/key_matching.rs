@@ -35,7 +35,8 @@ impl Store {
                 return Ok(Some(cached));
             }
             // An author's next ops often move on to the channel's next key.
-            for newer in self.keys_of_generation(&cached.channel, cached.generation + 1)? {
+            let next_generation = self.keys_of_generation(&cached.channel, cached.generation + 1)?;
+            for newer in self.worth_trying(next_generation)? {
                 if key_hint(newer.labeled(), slot)? == *hint {
                     self.last_keys.borrow_mut().insert(*author, newer.clone());
                     return Ok(Some(newer));
