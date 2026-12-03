@@ -442,3 +442,58 @@ async fn an_earlier_waiting_claim_holds_a_later_one_back(
         erin.finish_view_work().unwrap();
     }
 }
+
+/// The successor's device that claims is the one designated as of the
+/// epoch after the last of the owner and those ranked earlier left, not
+/// after the owner alone: here the successor's first device is removed
+/// between the owner's removal and that of the member ranked earlier, so
+/// only their phone may claim.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_claim_comes_from_the_device_designated_once_everyone_ranked_earlier_left() {
+    let (root, bucket, [admin, bob, carol, dave], channel) = bobs_channel().await;
+    let phone = link_device(&admin, &dave, &root.path().join("daves-phone"), &bucket).await;
+    sync_all(&[&admin, &bob, &carol, &dave, &phone]).await;
+
+    admin.remove_member(&bob.my_id()).await.unwrap();
+    sync_all(&[&admin, &dave, &phone]).await;
+    admin.remove_devices(&[dave.my_device_id()]).await.unwrap();
+    sync_all(&[&admin, &phone]).await;
+    admin.remove_member(&carol.my_id()).await.unwrap();
+    for _ in 0..3 {
+        sync_all(&[&admin, &phone]).await;
+    }
+
+    assert_eq!(claimer_seen_by(&phone, &channel), Some(phone.me()));
+}
+
+/// The same when the successor's first device goes in the very commit that
+/// removes the member ranked earlier: that commit's own epoch still counts
+/// that device, the next one doesn't.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_claim_comes_from_the_device_designated_after_the_removing_commit() {
+    let (root, bucket, [admin, bob, carol, dave], channel) = bobs_channel().await;
+    let phone = link_device(&admin, &dave, &root.path().join("daves-phone"), &bucket).await;
+    sync_all(&[&admin, &bob, &carol, &dave, &phone]).await;
+
+    admin.remove_member(&bob.my_id()).await.unwrap();
+    sync_all(&[&admin, &dave, &phone]).await;
+    admin
+        .remove_devices(&[carol.my_device_id(), dave.my_device_id()])
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        sync_all(&[&admin, &phone]).await;
+    }
+
+    assert_eq!(claimer_seen_by(&phone, &channel), Some(phone.me()));
+}
+
+/// The device whose claim took `channel`'s latest position.
+fn claimer_seen_by(member: &Workspace, channel: &str) -> Option<iroh::PublicKey> {
+    let store = &member.state().store;
+    let latest = store.next_position(channel).unwrap() - 1;
+    store
+        .position_origin(channel, latest)
+        .unwrap()
+        .map(|(author, _)| author)
+}
