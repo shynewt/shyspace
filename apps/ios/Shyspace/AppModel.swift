@@ -29,6 +29,11 @@ final class AppModel {
         self.makeApp = makeApp
     }
 
+    /// An open workspace, or nil if it isn't open (or the core hasn't started).
+    func workspace(id: String) -> ShyWorkspace? {
+        app?.workspace(workspaceId: id)
+    }
+
     /// Starts the core, or waits for the start already under way.
     func start() async {
         if let starting {

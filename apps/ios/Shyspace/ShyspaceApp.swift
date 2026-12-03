@@ -7,6 +7,7 @@ struct ShyspaceApp: App {
     var body: some Scene {
         WindowGroup {
             WorkspacesView(model: model)
+                .shyTheme()
         }
     }
 }

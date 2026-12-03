@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const stylesheet = join(repo, "apps/desktop/src/styles.css");
 const kotlinFile = join(repo, "apps/android/app/src/main/java/dev/shynewt/shyspace/ui/theme/ShyTokens.kt");
+const swiftFile = join(repo, "apps/ios/Shyspace/Theme/ShyTokens.swift");
 
 const PALETTE_KEYS = [
   "bg", "surface", "surface-2", "surface-3", "border",
@@ -164,7 +165,79 @@ ${DURATIONS.map((name) => `    const val ${camel(name)}Millis = ${durations[name
 `;
 }
 
-const outputs = [[kotlinFile, kotlin(read())]];
+const swiftColor = (hex) => `Color(rgb: 0x${hex.slice(1).toUpperCase()})`;
+
+function swift({ palettes, accents, easing, durations }) {
+  const source = relative(repo, stylesheet);
+  const fields = (keys) => keys.map((key) => `    let ${camel(key)}: Color`).join("\n");
+  const colors = (type, values, keys) =>
+    `${type}(\n${keys.map((key) => `                ${camel(key)}: ${swiftColor(values[key])}`).join(",\n")}\n            )`;
+  const choices = (named, type, keys) => {
+    const cases = Object.keys(named).map((name) => `    case ${name}`).join("\n");
+    const side = (which) =>
+      Object.entries(named)
+        .map(([name, sides]) => `        case .${name}:\n            ${colors(type, sides[which], keys)}`)
+        .join("\n");
+    return `${cases}
+
+    var light: ${type} {
+        switch self {
+${side("light")}
+        }
+    }
+
+    var dark: ${type} {
+        switch self {
+${side("dark")}
+        }
+    }`;
+  };
+  return `// Generated from ${source} by tools/design-tokens/export.mjs. Don't edit; run the script.
+import SwiftUI
+
+nonisolated struct ShyColors: Sendable {
+${fields(PALETTE_KEYS)}
+}
+
+nonisolated struct ShyAccentColors: Sendable {
+${fields(ACCENT_KEYS)}
+}
+
+nonisolated enum ShyPalette: String, CaseIterable, Sendable {
+${choices(palettes, "ShyColors", PALETTE_KEYS)}
+}
+
+nonisolated enum ShyAccent: String, CaseIterable, Sendable {
+${choices(accents, "ShyAccentColors", ACCENT_KEYS)}
+}
+
+nonisolated enum ShyMotion {
+${DURATIONS.map((name) => `    static let ${camel(name)}Millis = ${durations[name]}`).join("\n")}
+
+    /// The ease-out curve, over \`millis\`.
+    static func easeOut(millis: Int) -> Animation {
+        .timingCurve(${easing.join(", ")}, duration: Double(millis) / 1000)
+    }
+}
+
+private extension Color {
+    nonisolated init(rgb: UInt32) {
+        self.init(
+            .sRGB,
+            red: Double((rgb >> 16) & 0xFF) / 255,
+            green: Double((rgb >> 8) & 0xFF) / 255,
+            blue: Double(rgb & 0xFF) / 255
+        )
+    }
+}
+`;
+}
+
+const tokens = read();
+const outputs = [
+  [kotlinFile, kotlin(tokens)],
+  [swiftFile, swift(tokens)],
+];
 const isCheck = process.argv.includes("--check");
 let isStale = false;
 for (const [path, text] of outputs) {

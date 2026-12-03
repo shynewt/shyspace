@@ -69,7 +69,15 @@ iOS builds need Apple's SDK, so they run on a Mac (Apple silicon, Xcode 27) or i
 - `cd apps/ios && xcodegen generate` writes `Shyspace.xcodeproj` from `project.yml` (generated, never committed; XcodeGen 2.49, `brew install xcodegen`). Open it in Xcode, or run the app's tests with `xcodebuild test -project Shyspace.xcodeproj -scheme Shyspace -destination 'platform=iOS Simulator,name=iPhone 17'`. They're hosted in the app, because the simulator's Keychain needs one.
 - Both crates' C declarations live in one module, `ShyCoreFFI` (their `uniffi.toml`); the generated Swift is compiled in the Swift 5 language mode until UniFFI's is Sendable-correct, and everything else in Swift 6.
 
-The phone apps' colours and motion come from `apps/desktop/src/styles.css` through `tools/design-tokens/export.mjs`, which writes `ShyTokens.kt`. `pnpm lint` fails if it's out of date; run `node tools/design-tokens/export.mjs` after changing a colour token.
+Working on the iOS app:
+
+- Logic lives in `shy-core`. Swift shows what the core returns and calls it; a call the app needs and the bindings lack goes in `crates/shy-ffi`, mapped one to one.
+- Each screen has an `@Observable` model. Its `follow()` subscribes to the workspace's changes *before* the first load, so nothing falls between, and it runs in the screen's `.task`, so it stops when the screen goes. Test the model against the real core (`ShyspaceTests/TestCore.swift`, an in-memory bucket), not a fake.
+- Colours and motion come from `Theme/` (`shyColors`, `ShyMotion`), never hand-picked, and follow the motion rules in `design-system.md`. Text uses the system's text styles, so Dynamic Type works.
+- Other members' messages are untrusted: show the core's plain text (`plainTexts`), never HTML or a web view.
+- The core calls back on its own threads, so anything it calls (`DeviceKeyStore`, `ChangeListener`) is `nonisolated`. There is one `AppModel`, and so one core, per process. Device keys go only through `KeychainDeviceKeyStore`, and the start-up check in `AppFiles` must never run from an app extension.
+
+The phone apps' colours and motion come from `apps/desktop/src/styles.css` through `tools/design-tokens/export.mjs`, which writes `ShyTokens.kt` and `ShyTokens.swift`. `pnpm lint` fails if it's out of date; run `node tools/design-tokens/export.mjs` after changing a colour token.
 
 ## A demo workspace
 
