@@ -2,7 +2,12 @@
 //! member its owner added earliest, the same on every device.
 
 use super::support::*;
-use crate::{Workspace, private::ops::PrivateOp, storage::Ending, transport::bucket::Bucket};
+use crate::{
+    Workspace,
+    private::ops::{DeviceCut, OwnerChange, PrivateOp},
+    storage::Ending,
+    transport::bucket::Bucket,
+};
 
 /// Admin, Bob, Carol and Dave, all synced. Bob owns a private channel that
 /// he made with Carol and then added Dave to, so Carol was added first.
@@ -345,19 +350,41 @@ async fn a_channel_passes_to_someone_whose_first_device_is_gone() {
 
 /// A claim from someone ranked later waits while a claim of an earlier,
 /// removed successor's for the same position is still waiting, even when
-/// it is judged first: the earlier one takes the position.
+/// it is judged first: the earlier one takes the position. The same for a
+/// claim in the form listing the claimer's other devices, in either retry
+/// order, and after a rebuild.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_earlier_successors_waiting_claim_holds_a_later_ones_back() {
+    for has_linked_device in [false, true] {
+        for is_later_tried_first in [true, false] {
+            an_earlier_waiting_claim_holds_a_later_one_back(has_linked_device, is_later_tried_first).await;
+        }
+    }
+}
+
+async fn an_earlier_waiting_claim_holds_a_later_one_back(
+    has_linked_device: bool,
+    is_later_tried_first: bool,
+) {
     let (root, bucket, admin, bob) = admin_and_bob().await;
     let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
     let dave = join(&admin, &root.path().join("dave"), &bucket, "Dave", false).await;
     let erin = join(&admin, &root.path().join("erin"), &bucket, "Erin", false).await;
     sync_all(&[&admin, &bob, &carol, &dave, &erin]).await;
-    // Waiting ops are tried by author, so the one ranked later goes first.
-    let [first, second] = match carol.me().as_bytes() > dave.me().as_bytes() {
+    // Waiting ops are tried by author.
+    let [first, second] = match (carol.me().as_bytes() > dave.me().as_bytes()) == is_later_tried_first {
         true => [&carol, &dave],
         false => [&dave, &carol],
     };
+    let mut siblings = Vec::new();
+    if has_linked_device {
+        let phone = link_device(&admin, first, &root.path().join("phone"), &bucket).await;
+        sync_all(&[&admin, first, &phone]).await;
+        siblings.push(DeviceCut {
+            device: phone.me(),
+            seq: phone.state().store.last_seq(&phone.me()).unwrap(),
+        });
+    }
     let channel = bob.create_private_channel("plans", &[first.my_id()]).unwrap();
     bob.add_to_private_channel(&channel, &second.my_id()).unwrap();
     bob.add_to_private_channel(&channel, &erin.my_id()).unwrap();
@@ -373,16 +400,23 @@ async fn an_earlier_successors_waiting_claim_holds_a_later_ones_back() {
         admin.receive(envelope.clone()).unwrap();
     }
     admin.remove_member(&bob.my_id()).await.unwrap();
-    let claim = |member: &Workspace| {
+    let claim = |member: &Workspace, siblings: Vec<DeviceCut>| {
         let (epoch, epoch_key) = current_key(&admin);
+        let op = match siblings.is_empty() {
+            true => PrivateOp::Succeed { position },
+            false => PrivateOp::Owner {
+                position,
+                change: OwnerChange::Claim { siblings },
+            },
+        };
         Forger::new(member)
             .in_epoch_with(epoch, epoch_key)
-            .seal_private(&key, PrivateOp::Succeed { position })
+            .seal_private(&key, op)
     };
-    let by_first = claim(first);
+    let by_first = claim(first, siblings);
     admin.receive(by_first.clone()).unwrap();
     admin.remove_member(&first.my_id()).await.unwrap();
-    let by_second = claim(second);
+    let by_second = claim(second, Vec::new());
     sync_all(&[&admin, &erin]).await;
 
     for envelope in [by_second, by_first] {
@@ -398,5 +432,13 @@ async fn an_earlier_successors_waiting_claim_holds_a_later_ones_back() {
     }
     erin.finish_view_work().unwrap();
 
-    assert_eq!(owner_seen_by(&erin, &channel), Some(first.me()));
+    for moment in ["settled", "after a rebuild"] {
+        assert_eq!(
+            owner_seen_by(&erin, &channel),
+            Some(first.me()),
+            "with a linked device: {has_linked_device}, later tried first: {is_later_tried_first}, {moment}"
+        );
+        erin.state().store.owe_view_rebuild().unwrap();
+        erin.finish_view_work().unwrap();
+    }
 }

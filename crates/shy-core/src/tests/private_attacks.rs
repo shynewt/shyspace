@@ -2241,3 +2241,105 @@ async fn a_dm_key_from_a_device_asked_to_remove_is_not_reused_by_its_siblings() 
     admin.finish_view_work().unwrap();
     assert_eq!(texts(&admin, &dm), ["from the laptop"]);
 }
+
+async fn settle(members: &[&Workspace]) {
+    for _ in 0..2 {
+        sync_all(members).await;
+    }
+    for member in members {
+        member.finish_view_work().unwrap();
+    }
+}
+
+/// A rotation by `forger` at `position` of `channel`, in the form listing
+/// devices, under a new key of its own.
+fn forged_rotation(forger: &mut Forger, key: &StoredKey, position: u64) -> Envelope {
+    forger.seal_private(
+        key,
+        PrivateOp::Owner {
+            position,
+            change: crate::private::ops::OwnerChange::Rotate {
+                generation: key.generation + 1,
+                commitment: commitment(&new_channel_key()),
+            },
+        },
+    )
+}
+
+fn owner_op(position: u64, change: crate::private::ops::OwnerChange) -> PrivateOp {
+    PrivateOp::Owner { position, change }
+}
+
+/// A second key that `granter` labels with the newest generation of
+/// `channel`, granted to `recipients`, and an owner op for `position`
+/// sealed with it.
+fn junk_key_and_owner_op(
+    granter: &Workspace,
+    recipients: &[&Workspace],
+    channel: &str,
+    position: u64,
+) -> Vec<Envelope> {
+    let announced = newest_key(granter, channel);
+    let junk = StoredKey {
+        channel: channel.to_owned(),
+        generation: announced.generation,
+        key: new_channel_key(),
+    };
+    let mut forger = Forger::new(granter);
+    let mut forged: Vec<Envelope> = recipients
+        .iter()
+        .map(|recipient| {
+            forger.seal(forged_grant(
+                granter,
+                recipient,
+                channel,
+                junk.generation,
+                junk.key,
+            ))
+        })
+        .collect();
+    forged.push(forged_rotation(&mut forger, &junk, position));
+    forged
+}
+
+fn rebuild_views(member: &Workspace) {
+    member.state().store.owe_view_rebuild().unwrap();
+    member.finish_view_work().unwrap();
+}
+
+/// An owner removed from the workspace who left an owner op under a junk
+/// key doesn't hold up the successor's claim, on members holding the junk
+/// key or not.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_op_under_a_junk_key_holds_up_no_claim() {
+    for is_junk_for_the_successor in [true, false] {
+        let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+        let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
+        bob.add_to_private_channel(&channel, &dave.my_id()).unwrap();
+        settle(&[&admin, &bob, &carol, &dave]).await;
+        bob.rotate_private_channel_key(&channel).unwrap();
+        settle(&[&admin, &bob, &carol, &dave]).await;
+        let position = carol.state().store.next_position(&channel).unwrap();
+        let holder = match is_junk_for_the_successor {
+            true => &carol,
+            false => &dave,
+        };
+        let forged = junk_key_and_owner_op(&bob, &[holder], &channel, position);
+        for member in [&admin, &carol, &dave] {
+            for envelope in &forged {
+                member.receive(envelope.clone()).unwrap();
+            }
+        }
+
+        admin.remove_member(&bob.my_id()).await.unwrap();
+        settle(&[&admin, &carol, &dave]).await;
+
+        for moment in ["settled", "after a rebuild"] {
+            for member in [&carol, &dave] {
+                let case = format!("junk for the successor: {is_junk_for_the_successor}, {moment}");
+                assert_eq!(owner(member, &channel), Some(carol.my_id()), "{case}");
+                rebuild_views(member);
+            }
+        }
+    }
+}

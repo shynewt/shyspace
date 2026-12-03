@@ -142,7 +142,9 @@ impl Store {
             let is_announced_before = self
                 .generation_position(channel, body.generation)?
                 .is_some_and(|announced_at| announced_at < position);
-            if body.op.position() == Some(position) && kind(&body.op) && is_announced_before {
+            // Judged in its numbered form, so a claim listing devices is a claim.
+            let (numbered, _) = body.op.as_numbered();
+            if numbered.position() == Some(position) && kind(&numbered) && is_announced_before {
                 return Ok(true);
             }
         }
