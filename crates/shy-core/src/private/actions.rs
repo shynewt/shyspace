@@ -830,6 +830,7 @@ impl Workspace {
     /// written from one device only.
     fn ensure_managing(&self, channel: &str) -> Result<()> {
         self.ensure_owner(channel)?;
+        ensure!(!self.has_asked_to_remove(&self.me())?, BEING_REMOVED);
         ensure!(
             self.is_managing(channel)?,
             "This channel is managed from another of your devices."
@@ -841,6 +842,8 @@ impl Workspace {
         Ok(self.state().store.managing_device(channel)? == Some(self.me()))
     }
 }
+
+const BEING_REMOVED: &str = "This device is being removed, so it can't change who's in this channel.";
 
 fn sending_key(store: &Store, channel: &str) -> Result<StoredKey> {
     store

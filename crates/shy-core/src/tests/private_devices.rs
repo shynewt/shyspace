@@ -558,3 +558,41 @@ async fn a_claim_from_a_successors_device_not_designated_never_counts() {
         rebuild(&dave);
     }
 }
+
+/// A managing device its person asked to remove writes no owner op at all,
+/// so nothing it writes can fall past the end the removal will set. It
+/// still deletes others' messages, as content.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_asked_to_remove_stops_changing_its_channels() {
+    let (root, bucket, admin, bob, carol, _dave) = four_members().await;
+    let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
+    settle(&[&admin, &bob, &carol, &phone]).await;
+    let channel = phone.create_private_channel("plans", &[admin.my_id()]).unwrap();
+    settle(&[&admin, &bob, &carol, &phone]).await;
+    admin.send_message(&channel, "from admin", None).unwrap();
+    settle(&[&admin, &bob, &carol, &phone]).await;
+
+    bob.remove_my_device(&phone.my_device_id()).await.unwrap();
+    settle(&[&bob, &phone]).await;
+
+    let being_removed = "This device is being removed, so it can't change who's in this channel.";
+    for refused in [
+        phone.add_to_private_channel(&channel, &carol.my_id()),
+        phone.remove_from_private_channel(&channel, &admin.my_id()),
+        phone.rotate_private_channel_key(&channel),
+        phone.hand_over_private_channel(&channel, &carol.my_id()),
+    ] {
+        assert_eq!(refused.unwrap_err().to_string(), being_removed);
+    }
+    let next_position = phone.state().store.next_position(&channel).unwrap();
+    let from_admin = phone.messages(&channel, None, 50).unwrap().remove(0).id;
+    phone.delete_message(&from_admin).unwrap();
+    settle(&[&bob, &phone]).await;
+    assert_eq!(
+        phone.state().store.next_position(&channel).unwrap(),
+        next_position
+    );
+    for device in [&bob, &phone] {
+        assert!(texts(device, &channel).is_empty());
+    }
+}
