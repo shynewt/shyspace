@@ -572,6 +572,31 @@ mod tests {
         assert_eq!(found, expected);
     }
 
+    /// A person's first device manages for them while it is a member, even
+    /// with a higher key than another of theirs; without it, the device with
+    /// the lowest key does.
+    #[test]
+    fn the_designated_device_is_the_first_one_while_a_member_then_the_lowest_key() {
+        let world = world();
+        let mut keys = [
+            SecretKey::generate(),
+            SecretKey::generate(),
+            SecretKey::generate(),
+        ];
+        keys.sort_unstable_by_key(|key| *key.public().as_bytes());
+        let [lower, first, higher] = keys;
+        let (admin, ada) = (world.admin.public(), world.ada.public());
+        world.epoch(2, &[admin, ada, first.public()]);
+        world.put(&first, &first, &lower, 3);
+        world.put(&first, &first, &higher, 3);
+        world.epoch(3, &[admin, ada, first.public(), lower.public(), higher.public()]);
+        world.epoch(4, &[admin, ada, lower.public(), higher.public()]);
+
+        let designated = |epoch| world.store.designated_device_at(&first.public(), epoch).unwrap();
+        assert_eq!(designated(3), first.public());
+        assert_eq!(designated(4), lower.public());
+    }
+
     #[test]
     fn a_device_without_a_row_is_its_own_person() {
         let world = world();

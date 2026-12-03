@@ -2253,7 +2253,7 @@ async fn settle(members: &[&Workspace]) {
 
 /// A rotation by `forger` at `position` of `channel`, in the form listing
 /// devices, under a new key of its own.
-fn forged_rotation(forger: &mut Forger, key: &StoredKey, position: u64) -> Envelope {
+pub(super) fn forged_rotation(forger: &mut Forger, key: &StoredKey, position: u64) -> Envelope {
     forger.seal_private(
         key,
         PrivateOp::Owner {
@@ -2407,4 +2407,32 @@ async fn junk_unannounced_keys_are_never_tried_on_sealed_ops() {
         assert_untried(moment);
         rebuild_views(&carol);
     }
+}
+
+/// A removed device still holds its channels' keys, but can't read a
+/// message sent after its removal even before the owner starts a new key:
+/// the removal's commit moves the workspace to an epoch it has no key for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_device_cannot_read_a_message_sent_before_the_next_rotation() {
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let phone = link_device(&admin, &carol, &root.path().join("phone"), &bucket).await;
+    settle(&[&admin, &bob, &carol, &dave, &phone]).await;
+    let channel = bob
+        .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
+        .unwrap();
+    settle(&[&admin, &bob, &carol, &dave, &phone]).await;
+    let held = newest_key(&phone, &channel);
+
+    admin.remove_devices(&[phone.my_device_id()]).await.unwrap();
+    settle(&[&admin, &dave]).await;
+    assert!(newest_key(&dave, &channel) == held, "no new key yet");
+    let before = dave.state().store.last_seq(&dave.me()).unwrap();
+    dave.send_message(&channel, "after the removal", None).unwrap();
+    let sent = dave.state().store.envelopes_after(&dave.me(), before).unwrap();
+    for envelope in sent {
+        let _ = phone.receive(envelope);
+    }
+    phone.finish_view_work().unwrap();
+
+    assert!(!texts(&phone, &channel).contains(&"after the removal".to_owned()));
 }

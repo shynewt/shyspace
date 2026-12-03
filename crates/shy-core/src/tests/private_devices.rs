@@ -2,13 +2,20 @@
 //! acts as the person.
 
 use super::{
-    private_attacks::{four_members, members_of, newest_key, owner},
+    private_attacks::{
+        forged_grant, forged_rotation, four_members, members_of, newest_key, own_last_seq, owner,
+    },
     support::*,
 };
 use crate::{
     Workspace,
     ops::Envelope,
-    private::ops::{DeviceCut, Invitee, OwnerChange, PrivateOp},
+    private::{
+        crypto::{commitment, new_channel_key},
+        ids::private_channel_id_listing_devices,
+        ops::{DeviceCut, FirstMember, Invitee, OwnerChange, PrivateOp},
+    },
+    storage::StoredKey,
 };
 
 fn texts(member: &Workspace, channel: &str) -> Vec<String> {
@@ -639,4 +646,177 @@ async fn handing_over_to_one_of_someones_devices_hands_over_to_the_person() {
     for member in [&bob, &carol, &dave, &phone] {
         assert_eq!(owner(member, &channel), Some(carol.my_id()));
     }
+}
+
+/// A person who leaves from their first device ends the phone's time at
+/// the cut the leave lists: a message the phone wrote after it shows until
+/// the leave arrives, then is undone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_leave_from_the_first_device_undoes_what_the_phone_wrote_after_its_cut() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let channel = admin.create_private_channel("plans", &[bob.my_id()]).unwrap();
+    let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
+    let everyone = [&admin, &bob, &phone];
+    settle(&everyone).await;
+    phone
+        .send_message(&channel, "before, from the phone", None)
+        .unwrap();
+    settle(&everyone).await;
+
+    bob.leave_private_channel(&channel).unwrap();
+    phone
+        .send_message(&channel, "after the laptop's cut", None)
+        .unwrap();
+    phone.sync().await;
+    admin.sync().await;
+    admin.finish_view_work().unwrap();
+    assert!(texts(&admin, &channel).contains(&"after the laptop's cut".to_owned()));
+
+    bob.sync().await;
+    admin.sync().await;
+    admin.finish_view_work().unwrap();
+    assert_eq!(texts(&admin, &channel), ["before, from the phone"]);
+    assert!(!members_of(&admin, &channel).contains(&bob.my_id()));
+}
+
+/// Once the admin removed Bob's first device, his phone's leave ends his
+/// time in the channel without listing it: what both devices wrote before
+/// stays, on every device and after a rebuild.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_leaves_for_its_person_after_the_first_device_was_removed() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let channel = admin.create_private_channel("plans", &[bob.my_id()]).unwrap();
+    let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
+    settle(&[&admin, &bob, &phone]).await;
+    bob.send_message(&channel, "from the laptop", None).unwrap();
+    phone.send_message(&channel, "from the phone", None).unwrap();
+    settle(&[&admin, &bob, &phone]).await;
+    admin.remove_devices(&[bob.my_device_id()]).await.unwrap();
+    settle(&[&admin, &phone]).await;
+
+    phone.leave_private_channel(&channel).unwrap();
+    settle(&[&admin, &phone]).await;
+
+    let expected = ["from the laptop", "from the phone"];
+    let shown = |member: &Workspace| {
+        let mut shown = texts(member, &channel);
+        shown.sort();
+        shown
+    };
+    for _ in 0..2 {
+        assert_eq!(shown(&admin), expected);
+        for member in [&admin, &phone] {
+            assert!(!members_of(member, &channel).contains(&bob.my_id()));
+        }
+        rebuild(&admin);
+    }
+}
+
+/// A creation that doesn't list the creator's first device counts that
+/// device from its first op: nothing can be sealed with the channel's first
+/// key before the creation.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_creation_that_leaves_out_the_first_device_counts_it_from_its_first_op() {
+    let (root, bucket, admin, bob, carol, _dave) = four_members().await;
+    let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
+    settle(&[&admin, &bob, &carol, &phone]).await;
+
+    let key = new_channel_key();
+    let members = vec![FirstMember {
+        invitee: Invitee {
+            member: carol.me(),
+            after_seq: own_last_seq(&carol),
+        },
+        siblings: Vec::new(),
+    }];
+    let channel =
+        private_channel_id_listing_devices(&phone.me(), &commitment(&key), "plans", &[], &members).unwrap();
+    let first = StoredKey {
+        channel: channel.clone(),
+        generation: 1,
+        key,
+    };
+    let mut forger = Forger::new(&phone);
+    let creation = [
+        forger.seal(forged_grant(&phone, &carol, &channel, 1, key)),
+        forger.seal(forged_grant(&phone, &bob, &channel, 1, key)),
+        forger.seal_private(
+            &first,
+            PrivateOp::CreateWithDevices {
+                name: "plans".into(),
+                commitment: commitment(&key),
+                creator_siblings: Vec::new(),
+                members,
+            },
+        ),
+    ];
+    for member in [&bob, &carol] {
+        for envelope in &creation {
+            member.receive(envelope.clone()).unwrap();
+        }
+        member.finish_view_work().unwrap();
+    }
+    bob.send_message(&channel, "from the laptop", None).unwrap();
+    settle(&[&bob, &carol]).await;
+
+    assert_eq!(texts(&carol, &channel), ["from the laptop"]);
+}
+
+/// Another person's devices, linked or not, write no owner op: theirs for
+/// the next position counts on no member, in either order and after a
+/// rebuild, and the owner's takes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_persons_devices_write_no_owner_op() {
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let erin = join(&admin, &root.path().join("erin"), &bucket, "Erin", false).await;
+    let daves_phone = link_device(&admin, &dave, &root.path().join("phone"), &bucket).await;
+    let everyone = [&admin, &bob, &carol, &dave, &erin, &daves_phone];
+    settle(&everyone).await;
+    let channel = bob
+        .create_private_channel("plans", &[carol.my_id(), dave.my_id(), erin.my_id()])
+        .unwrap();
+    settle(&everyone).await;
+    let key = newest_key(&carol, &channel);
+    let position = carol.state().store.next_position(&channel).unwrap();
+
+    let by_owner = forged_rotation(&mut Forger::new(&bob), &key, position);
+    for other in [&dave, &daves_phone] {
+        let forged = forged_rotation(&mut Forger::new(other), &key, position);
+        assert_claims_settle_alike(
+            [&carol, &erin],
+            [&forged, &by_owner],
+            &channel,
+            position,
+            &bob.me(),
+        );
+    }
+}
+
+/// After a hand-over, only the new owner's designated device writes the
+/// next owner op: another of theirs, linked before the hand-over, doesn't.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_hand_over_only_the_new_owners_designated_device_writes() {
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let erin = join(&admin, &root.path().join("erin"), &bucket, "Erin", false).await;
+    let phone = link_device(&admin, &carol, &root.path().join("phone"), &bucket).await;
+    let everyone = [&admin, &bob, &carol, &dave, &erin, &phone];
+    settle(&everyone).await;
+    let channel = bob
+        .create_private_channel("plans", &[carol.my_id(), dave.my_id(), erin.my_id()])
+        .unwrap();
+    settle(&everyone).await;
+    bob.hand_over_private_channel(&channel, &carol.my_id()).unwrap();
+    settle(&everyone).await;
+    let key = newest_key(&dave, &channel);
+    let position = dave.state().store.next_position(&channel).unwrap();
+
+    let by_phone = forged_rotation(&mut Forger::new(&phone), &key, position);
+    let by_carol = forged_rotation(&mut Forger::new(&carol), &key, position);
+    assert_claims_settle_alike(
+        [&dave, &erin],
+        [&by_phone, &by_carol],
+        &channel,
+        position,
+        &carol.me(),
+    );
 }
