@@ -1,10 +1,6 @@
 package dev.shynewt.shyspace
 
 import dev.shynewt.shyspace.ui.LastInput
-import dev.shynewt.shyspace.ui.recordsInput
-import androidx.compose.ui.Modifier
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import kotlinx.coroutines.launch
 import dev.shynewt.shyspace.features.onboarding.PickUpInterruptedLink
@@ -133,7 +129,7 @@ fun ShyspaceNavigation(core: ShyCore, settings: AppSettings, linkKeeper: LinkKee
     val tabBar: @Composable (MainTab) -> Unit = { selected ->
         MainTabBar(selected, activityCount = activityState.attention.size, onSelect = { tabs.select(it) })
     }
-    Box(modifier = Modifier.fillMaxSize().recordsInput(lastInput)) {
+    ScreenHost(lastInput) {
         NavDisplay(
             backStack = backStack,
             onBack = tabs::back,

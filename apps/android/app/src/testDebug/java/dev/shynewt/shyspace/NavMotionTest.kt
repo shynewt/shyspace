@@ -4,7 +4,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.focusable
 import org.robolectric.annotation.GraphicsMode
-import dev.shynewt.shyspace.ui.recordsInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performClick
@@ -35,6 +34,8 @@ import androidx.navigationevent.NavigationEventDispatcher
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import dev.shynewt.shyspace.ui.LastInput
 import dev.shynewt.shyspace.ui.theme.ShyMotion
+import dev.shynewt.shyspace.ui.theme.ShyPalette
+import dev.shynewt.shyspace.ui.theme.ShyTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -57,6 +58,7 @@ class NavMotionTest {
     private val backStack = mutableStateListOf("List")
     private val lastInput = LastInput()
     private var dispatcher: NavigationEventDispatcher? = null
+    private var isDark = false
 
     /** Something on the channel that takes keys, as its message box does. */
     private val keysFocus = FocusRequester()
@@ -65,15 +67,17 @@ class NavMotionTest {
         compose.mainClock.autoAdvance = false
         compose.setContent {
             dispatcher = LocalNavigationEventDispatcherOwner.current?.navigationEventDispatcher
-            Box(Modifier.fillMaxSize().recordsInput(lastInput)) {
-                NavDisplay(
-                    backStack = backStack,
-                    onBack = { backStack.removeLastOrNull() },
-                    transitionSpec = { openMotion(lastInput) },
-                    popTransitionSpec = { closeMotion(lastInput) },
-                    predictivePopTransitionSpec = { predictiveBackMotion() },
-                    entryProvider = { key -> NavEntry(key) { TestScreen(key) } },
-                )
+            ShyTheme(isDark = isDark) {
+                ScreenHost(lastInput) {
+                    NavDisplay(
+                        backStack = backStack,
+                        onBack = { backStack.removeLastOrNull() },
+                        transitionSpec = { openMotion(lastInput) },
+                        popTransitionSpec = { closeMotion(lastInput) },
+                        predictivePopTransitionSpec = { predictiveBackMotion() },
+                        entryProvider = { key -> NavEntry(key) { TestScreen(key) } },
+                    )
+                }
             }
         }
         compose.mainClock.advanceTimeByFrame()
@@ -244,6 +248,22 @@ class NavMotionTest {
         assertTrue("early on, the channel still shows: $early", early.green < 0.95f && early.red > 0.95f)
         assertTrue("at the swap, neither screen shows: $atSwap", atSwap.red > 0.95f && atSwap.green > 0.95f && atSwap.blue > 0.95f)
         assertTrue("late, the list shows: $late", late.blue > 0.95f && late.red < 0.5f)
+    }
+
+    @Test
+    fun midSwipeTheDarkThemesBackgroundShowsBetweenTheScreens() {
+        isDark = true
+        backStack.add("Channel")
+        show()
+        val gesture = DirectNavigationEventInput()
+        compose.runOnIdle { checkNotNull(dispatcher) { "the activity offers back events" }.addInput(gesture) }
+
+        val atSwap = colourAt(gesture, progress = 0.35f)
+
+        val background = ShyPalette.SHY.dark.bg
+        val isBackground = listOf(atSwap.red - background.red, atSwap.green - background.green, atSwap.blue - background.blue)
+            .all { difference -> kotlin.math.abs(difference) < 0.02f }
+        assertTrue("at the swap, the dark background shows, not a grey: $atSwap", isBackground)
     }
 
     /** Presses [key] on the channel, letting the clock run meanwhile. */

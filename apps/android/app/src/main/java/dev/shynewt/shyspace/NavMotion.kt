@@ -11,13 +11,30 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import dev.shynewt.shyspace.ui.LastInput
+import dev.shynewt.shyspace.ui.recordsInput
 import dev.shynewt.shyspace.ui.theme.ShyMotion
 
 /*
  * Moving between a list and what it opens happens many times a day, so it takes at most
  * ShyMotion.fastMillis, and only fades and moves (transform and opacity), never resizes.
  */
+
+/**
+ * Where the screens move. Part way through a swap neither screen is fully drawn, so what shows
+ * between them must be the theme's background, not the window's grey.
+ */
+@Composable
+internal fun ScreenHost(lastInput: LastInput, screens: @Composable BoxScope.() -> Unit) {
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).recordsInput(lastInput), content = screens)
+}
 
 /** Opening a deeper screen: it fades in from a little to the right while the list fades out. */
 internal fun forwardMotion(): ContentTransform {
