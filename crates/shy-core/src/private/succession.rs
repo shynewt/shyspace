@@ -14,8 +14,9 @@
 //!
 //! A claim must be written after the owner left the workspace, so nobody can
 //! plant one in advance, and by the successor's designated device as of
-//! the claim's epoch, so two of the successor's devices never race for the
-//! position.
+//! the epoch the last of the owner and those ranked earlier left by. Every
+//! member works that epoch out alike, so only one of the successor's devices
+//! can ever claim the position.
 
 use anyhow::{Result, bail};
 use iroh::PublicKey;
@@ -82,6 +83,7 @@ impl Store {
         // Someone ranked earlier holds the claim back until they too are
         // removed with their whole log here, which, as above, leaves nothing
         // of theirs that could still count.
+        let mut last_gone_epoch = last_owner_epoch;
         for earlier in &candidates[..rank] {
             let may_still_claim = !self.is_person_removal_settled(earlier)?
                 || self.has_waiting_owner_op(channel, earlier, position, context, |op| {
@@ -90,8 +92,13 @@ impl Store {
             if may_still_claim {
                 return Ok(Verdict::Wait);
             }
+            let Some(last_epoch) = self.last_person_epoch(earlier)? else {
+                return Ok(Verdict::Wait);
+            };
+            last_gone_epoch = last_gone_epoch.max(last_epoch);
         }
-        if self.designated_device_at(&claimant, epoch)? != *claiming {
+        let claimed_in = last_gone_epoch + 1;
+        if self.designated_device_if_any_at(&claimant, claimed_in)? != Some(*claiming) {
             return Ok(Verdict::Void(
                 "a claim from another device than the one that manages for its person",
             ));

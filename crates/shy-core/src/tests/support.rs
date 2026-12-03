@@ -666,7 +666,37 @@ pub async fn link_device_with(
     options: WorkspaceOptions,
 ) -> Workspace {
     let (enrollment, request) = begin_link(voucher, dir).await;
-    let certificate = vouch(voucher, &request);
+    finish_link_with(admin, voucher, enrollment, &request, bucket, options).await
+}
+
+/// Links a device whose link began earlier, vouched for by `voucher`.
+pub async fn finish_link(
+    admin: &Workspace,
+    voucher: &Workspace,
+    enrollment: DeviceEnrollment,
+    request: &DeviceRequest,
+    bucket: &Bucket,
+) -> Workspace {
+    finish_link_with(
+        admin,
+        voucher,
+        enrollment,
+        request,
+        bucket,
+        Networking::Offline.into(),
+    )
+    .await
+}
+
+async fn finish_link_with(
+    admin: &Workspace,
+    voucher: &Workspace,
+    enrollment: DeviceEnrollment,
+    request: &DeviceRequest,
+    bucket: &Bucket,
+    options: WorkspaceOptions,
+) -> Workspace {
+    let certificate = vouch(voucher, request);
     let welcome = admin
         .add_device(&request.key_package, &request.binding, &certificate)
         .await

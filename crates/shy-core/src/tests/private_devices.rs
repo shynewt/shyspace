@@ -2,10 +2,14 @@
 //! acts as the person.
 
 use super::{
-    private_attacks::{four_members, members_of, owner},
+    private_attacks::{four_members, members_of, newest_key, owner},
     support::*,
 };
-use crate::Workspace;
+use crate::{
+    Workspace,
+    ops::Envelope,
+    private::ops::{DeviceCut, Invitee, OwnerChange, PrivateOp},
+};
 
 fn texts(member: &Workspace, channel: &str) -> Vec<String> {
     member
@@ -280,5 +284,277 @@ async fn leaving_from_a_phone_ends_the_persons_time() {
         for device in [&bob, &phone] {
             assert!(!members_of(device, &channel).contains(&bob.my_id()));
         }
+    }
+}
+
+/// Who took `position` of `channel`'s owner log, as `member` sees it.
+fn taken_by(member: &Workspace, channel: &str, position: u64) -> Option<iroh::PublicKey> {
+    let store = &member.state().store;
+    store
+        .position_origin(channel, position)
+        .unwrap()
+        .map(|(author, _)| author)
+}
+
+/// Gives two members `claims` in opposite orders, and checks that both, also
+/// after a rebuild, count the claim from `winner`.
+fn assert_claims_settle_alike(
+    members: [&Workspace; 2],
+    claims: [&Envelope; 2],
+    channel: &str,
+    position: u64,
+    winner: &iroh::PublicKey,
+) {
+    let [first, second] = members;
+    for envelope in claims {
+        first.receive(envelope.clone()).unwrap();
+        first.finish_view_work().unwrap();
+    }
+    for envelope in claims.into_iter().rev() {
+        second.receive(envelope.clone()).unwrap();
+        second.finish_view_work().unwrap();
+    }
+    for moment in ["settled", "after a rebuild"] {
+        for member in members {
+            assert_eq!(taken_by(member, channel, position), Some(*winner), "{moment}");
+        }
+        for member in members {
+            rebuild(member);
+        }
+    }
+}
+
+/// A claim of `position` listing the claiming device's `siblings`.
+fn claim(position: u64, siblings: &[&Workspace]) -> PrivateOp {
+    let siblings = siblings
+        .iter()
+        .map(|sibling| DeviceCut {
+            device: sibling.me(),
+            seq: sibling.state().store.last_seq(&sibling.me()).unwrap(),
+        })
+        .collect();
+    PrivateOp::Owner {
+        position,
+        change: OwnerChange::Claim { siblings },
+    }
+}
+
+/// A channel of `owner`'s with `first` first in line, then `others`.
+fn carols_turn_first(owner: &Workspace, first: &Workspace, others: [&Workspace; 2]) -> String {
+    let channel = owner.create_private_channel("plans", &[first.my_id()]).unwrap();
+    for other in others {
+        owner.add_to_private_channel(&channel, &other.my_id()).unwrap();
+    }
+    channel
+}
+
+/// A successor's device that claimed and was removed since keeps the
+/// claim: its sibling, the successor's device once it is gone, can't claim
+/// the same position as well, whichever claim a member sees first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claim_from_a_successors_device_removed_since_still_wins() {
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let erin = join(&admin, &root.path().join("erin"), &bucket, "Erin", false).await;
+    let phone = link_device(&admin, &carol, &root.path().join("phone"), &bucket).await;
+    let everyone = [&admin, &bob, &carol, &dave, &erin, &phone];
+    settle(&everyone).await;
+    let channel = carols_turn_first(&bob, &carol, [&dave, &erin]);
+    settle(&everyone).await;
+    let key = newest_key(&dave, &channel);
+    let position = dave.state().store.next_position(&channel).unwrap();
+
+    admin.remove_member(&bob.my_id()).await.unwrap();
+    let (epoch, epoch_key) = current_key(&admin);
+    let by_laptop = Forger::new(&carol)
+        .in_epoch_with(epoch, epoch_key)
+        .seal_private(&key, claim(position, &[&phone]));
+    admin.receive(by_laptop.clone()).unwrap();
+    admin.remove_devices(&[carol.my_device_id()]).await.unwrap();
+    let (epoch, epoch_key) = current_key(&admin);
+    let by_phone = Forger::new(&phone)
+        .in_epoch_with(epoch, epoch_key)
+        .seal_private(&key, claim(position, &[]));
+    settle(&[&admin, &dave, &erin]).await;
+
+    assert_claims_settle_alike(
+        [&dave, &erin],
+        [&by_phone, &by_laptop],
+        &channel,
+        position,
+        &carol.me(),
+    );
+}
+
+/// A device linked to the successor after the owner left can't claim, even
+/// with a lower key than the device that was theirs then.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claim_from_a_device_linked_after_the_owner_left_never_counts() {
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let erin = join(&admin, &root.path().join("erin"), &bucket, "Erin", false).await;
+    let mut links = [
+        begin_link(&carol, &root.path().join("phone-a")).await,
+        begin_link(&carol, &root.path().join("phone-b")).await,
+    ];
+    links.sort_by_key(|(enrollment, _)| std::cmp::Reverse(*enrollment.identity().public().as_bytes()));
+    let [(earlier_link, earlier_request), (later_link, later_request)] = links;
+    let earlier = finish_link(&admin, &carol, earlier_link, &earlier_request, &bucket).await;
+    let everyone = [&admin, &bob, &carol, &dave, &erin, &earlier];
+    settle(&everyone).await;
+    let channel = carols_turn_first(&bob, &carol, [&dave, &erin]);
+    settle(&everyone).await;
+    let key = newest_key(&dave, &channel);
+    let position = dave.state().store.next_position(&channel).unwrap();
+
+    // The earlier phone is Carol's only device when Bob leaves.
+    admin.remove_devices(&[carol.my_device_id()]).await.unwrap();
+    admin.remove_member(&bob.my_id()).await.unwrap();
+    let (epoch, epoch_key) = current_key(&admin);
+    let by_earlier = Forger::new(&earlier)
+        .in_epoch_with(epoch, epoch_key)
+        .seal_private(&key, claim(position, &[]));
+    let later = finish_link(&admin, &earlier, later_link, &later_request, &bucket).await;
+    assert!(later.me().as_bytes() < earlier.me().as_bytes());
+    let (epoch, epoch_key) = current_key(&admin);
+    let by_later = Forger::new(&later)
+        .in_epoch_with(epoch, epoch_key)
+        .seal_private(&key, claim(position, &[&earlier]));
+    settle(&[&admin, &dave, &erin]).await;
+
+    assert_claims_settle_alike(
+        [&dave, &erin],
+        [&by_later, &by_earlier],
+        &channel,
+        position,
+        &earlier.me(),
+    );
+}
+
+/// With a person's first device gone, their device with the lowest key
+/// manages for them: it claims a channel they succeed to.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_first_device_the_lowest_key_claims_for_its_person() {
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let phone = link_device(&admin, &carol, &root.path().join("phone"), &bucket).await;
+    let tablet = link_device(&admin, &carol, &root.path().join("tablet"), &bucket).await;
+    settle(&[&admin, &bob, &carol, &dave, &phone, &tablet]).await;
+    let channel = carols_turn_first(&bob, &carol, [&dave, &admin]);
+    settle(&[&admin, &bob, &carol, &dave, &phone, &tablet]).await;
+
+    admin.remove_devices(&[carol.my_device_id()]).await.unwrap();
+    settle(&[&admin, &bob, &dave, &phone, &tablet]).await;
+    admin.remove_member(&bob.my_id()).await.unwrap();
+    settle(&[&admin, &dave, &phone, &tablet]).await;
+
+    let lowest = [phone.me(), tablet.me()]
+        .into_iter()
+        .min_by_key(|device| *device.as_bytes());
+    for member in [&dave, &phone, &tablet] {
+        assert_eq!(owner(member, &channel), Some(carol.my_id()));
+        assert_eq!(member.state().store.managing_device(&channel).unwrap(), lowest);
+    }
+}
+
+/// Owner ops the owner's phone forges while the laptop manages the channel
+/// count on no member, whatever order they arrive in and after a rebuild:
+/// the laptop's next op takes the position.
+#[tokio::test(flavor = "multi_thread")]
+async fn owner_ops_forged_by_a_device_not_managing_never_count() {
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
+    let everyone = [&admin, &bob, &carol, &dave, &phone];
+    settle(&everyone).await;
+    let channel = bob
+        .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
+        .unwrap();
+    settle(&everyone).await;
+    let key = newest_key(&carol, &channel);
+    let position = carol.state().store.next_position(&channel).unwrap();
+    let cut = |device: &Workspace| DeviceCut {
+        device: device.me(),
+        seq: carol.state().store.last_seq(&device.me()).unwrap(),
+    };
+    let invitee = Invitee {
+        member: admin.me(),
+        after_seq: cut(&admin).seq,
+    };
+    let mut forger = Forger::new(&phone);
+    let forged = [
+        PrivateOp::Add {
+            invitee,
+            from_generation: 1,
+            position,
+        },
+        PrivateOp::Owner {
+            position,
+            change: OwnerChange::Add {
+                invitee,
+                from_generation: 1,
+                siblings: Vec::new(),
+            },
+        },
+        PrivateOp::Owner {
+            position,
+            change: OwnerChange::HandOver {
+                to: carol.me(),
+                old_siblings: vec![cut(&bob)],
+                new_devices: vec![cut(&carol)],
+            },
+        },
+    ]
+    .map(|op| forger.seal_private(&key, op));
+    for envelope in &forged {
+        carol.receive(envelope.clone()).unwrap();
+    }
+    for envelope in forged.iter().rev() {
+        dave.receive(envelope.clone()).unwrap();
+    }
+    for member in [&carol, &dave] {
+        member.finish_view_work().unwrap();
+        assert_eq!(member.state().store.next_position(&channel).unwrap(), position);
+    }
+
+    bob.rotate_private_channel_key(&channel).unwrap();
+    settle(&[&bob, &carol, &dave]).await;
+    for moment in ["settled", "after a rebuild"] {
+        for member in [&carol, &dave] {
+            assert_eq!(taken_by(member, &channel, position), Some(bob.me()), "{moment}");
+            assert_eq!(owner(member, &channel), Some(bob.my_id()), "{moment}");
+            assert!(!members_of(member, &channel).contains(&admin.my_id()), "{moment}");
+            rebuild(member);
+        }
+    }
+}
+
+/// A claim the successor's phone forges while their first device is still
+/// theirs counts for nothing; the first device's claim takes the position.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claim_from_a_successors_device_not_designated_never_counts() {
+    let (root, bucket, admin, bob, carol, dave) = four_members().await;
+    let phone = link_device(&admin, &carol, &root.path().join("phone"), &bucket).await;
+    let everyone = [&admin, &bob, &carol, &dave, &phone];
+    settle(&everyone).await;
+    let channel = carols_turn_first(&bob, &carol, [&dave, &admin]);
+    settle(&everyone).await;
+    let key = newest_key(&dave, &channel);
+    let position = dave.state().store.next_position(&channel).unwrap();
+
+    admin.remove_member(&bob.my_id()).await.unwrap();
+    settle(&[&admin, &dave]).await;
+    let (epoch, epoch_key) = current_key(&admin);
+    let by_phone = Forger::new(&phone)
+        .in_epoch_with(epoch, epoch_key)
+        .seal_private(&key, claim(position, &[&carol]));
+    dave.receive(by_phone).unwrap();
+    dave.finish_view_work().unwrap();
+    assert_eq!(dave.state().store.next_position(&channel).unwrap(), position);
+    assert!(
+        dave.state().store.waiting_in(&channel).unwrap().is_empty(),
+        "settled as void"
+    );
+
+    settle(&[&admin, &carol, &dave]).await;
+    for moment in ["settled", "after a rebuild"] {
+        assert_eq!(taken_by(&dave, &channel, position), Some(carol.me()), "{moment}");
+        rebuild(&dave);
     }
 }

@@ -192,6 +192,13 @@ impl Store {
     /// device with the lowest key that was. Every member works it out the
     /// same way from the epochs' members.
     pub fn designated_device_at(&self, person: &PublicKey, epoch: u64) -> Result<PublicKey> {
+        self.designated_device_if_any_at(person, epoch)?
+            .context("a person with no device in the workspace can't manage a channel")
+    }
+
+    /// Like `designated_device_at`, or None if `person` had no device
+    /// among the members in `epoch`.
+    pub fn designated_device_if_any_at(&self, person: &PublicKey, epoch: u64) -> Result<Option<PublicKey>> {
         let mut current = Vec::new();
         for device in self.devices_of(person)? {
             if self.was_member_at(epoch, &device)? {
@@ -199,12 +206,9 @@ impl Store {
             }
         }
         if current.contains(person) {
-            return Ok(*person);
+            return Ok(Some(*person));
         }
-        current
-            .into_iter()
-            .min_by_key(|device| *device.as_bytes())
-            .context("a person with no device in the workspace can't manage a channel")
+        Ok(current.into_iter().min_by_key(|device| *device.as_bytes()))
     }
 
     /// The epochs in which one of `person`'s devices stopped being a member,
