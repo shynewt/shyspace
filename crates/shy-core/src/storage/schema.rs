@@ -549,7 +549,11 @@ mod tests {
 
     #[test]
     fn released_migrations_are_never_edited() {
-        let released = ["62e0a7c9d9b131e66b7c2bf74406100f17f7b660cff1f2f2dd9141f0f7267164"];
+        let released = [
+            "62e0a7c9d9b131e66b7c2bf74406100f17f7b660cff1f2f2dd9141f0f7267164",
+            "d22c77d212ac01ba741a46abb16974c334333121bb75cfca07974a2349368439",
+            "a538c248235898a7e2a1495b11bb0fd136802b46a7c58fbd9a86e3a8118f2734",
+        ];
         let hashes: Vec<String> = MIGRATIONS
             .iter()
             .take(released.len())

@@ -407,9 +407,6 @@ pub(crate) struct Inner {
     /// refused change would, after the batch's other ops were made.
     #[cfg(test)]
     pub refuse_next_sealed_write: std::sync::atomic::AtomicBool,
-    /// The next owner op reads its form as if no link had landed yet, as
-    /// when one lands between reading the form and sealing.
-    #[cfg(test)]
     /// The next read of the workspace's current devices sees them as just
     /// before the latest link: without linked devices, an epoch behind.
     #[cfg(test)]

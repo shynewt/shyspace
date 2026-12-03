@@ -738,7 +738,6 @@ impl Workspace {
                 #[cfg(test)]
                 refuse_next_sealed_write: Default::default(),
                 #[cfg(test)]
-                #[cfg(test)]
                 stale_present_once: Default::default(),
                 forget_on_close: super::reading::ForgetOnClose::new(tokio::runtime::Handle::current()),
             }),
