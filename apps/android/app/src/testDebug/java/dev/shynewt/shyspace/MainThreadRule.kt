@@ -51,7 +51,9 @@ class MainThreadRule : TestWatcher() {
             .also { viewModelWork += it.viewModelScope.coroutineContext.job }
 
     override fun finished(description: Description) {
-        viewModels.clear()
+        // On the main thread, as on a phone: cleared from elsewhere, a screen's handle could
+        // close part way through work the main thread is running on it.
+        executor.submit { viewModels.clear() }.get()
         // Clearing only cancels. A core call finishing meanwhile still resumes through the main
         // thread, which must not be reset under it.
         runBlocking { withTimeout(5_000) { viewModelWork.joinAll() } }
