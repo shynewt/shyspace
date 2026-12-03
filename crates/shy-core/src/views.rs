@@ -95,7 +95,7 @@ pub enum ChannelKind {
     Notes,
 }
 
-/// Who is in a private channel, and who owns it.
+/// Who is in a private channel, who owns it, and which device manages it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PrivateMembers {
     /// Member ids, earliest added first.
@@ -104,6 +104,11 @@ pub struct PrivateMembers {
     pub invited: Vec<String>,
     pub owner: Option<String>,
     pub is_owner: bool,
+    /// This device writes the channel's owner ops.
+    pub managed_here: bool,
+    /// The device id of the owner's device that writes them; `None` unless
+    /// you own the channel.
+    pub managing_device: Option<String>,
 }
 
 /// A personal, per-channel choice of which new messages alert you.

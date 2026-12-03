@@ -22,11 +22,15 @@ impl Workspace {
                 invited.push(member_id(member));
             }
         }
+        let is_owner = owner == Some(self.my_person());
+        let managing = state.store.managing_device(channel)?;
         Ok(PrivateMembers {
             members: members.iter().map(member_id).collect(),
             invited,
             owner: owner.map(|owner| hex::encode(owner.as_bytes())),
-            is_owner: owner == Some(self.my_person()),
+            is_owner,
+            managed_here: managing == Some(self.me()),
+            managing_device: managing.filter(|_| is_owner).as_ref().map(member_id),
         })
     }
 

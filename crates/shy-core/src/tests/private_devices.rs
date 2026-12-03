@@ -820,3 +820,23 @@ async fn after_a_hand_over_only_the_new_owners_designated_device_writes() {
         &carol.me(),
     );
 }
+
+/// The owner's devices see which of them manages a channel; other members
+/// see no device.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_owners_devices_see_which_device_manages_a_channel() {
+    let (root, bucket, admin, bob, carol, _dave) = four_members().await;
+    let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
+    settle(&[&admin, &bob, &carol, &phone]).await;
+    let channel = phone.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    settle(&[&admin, &bob, &carol, &phone]).await;
+
+    for (name, device, is_managed_here) in [("phone", &phone, true), ("laptop", &bob, false)] {
+        let members = device.private_members(&channel).unwrap();
+        assert_eq!(members.managed_here, is_managed_here, "{name}");
+        assert_eq!(members.managing_device, Some(phone.my_device_id()), "{name}");
+    }
+    let seen_by_carol = carol.private_members(&channel).unwrap();
+    assert!(!seen_by_carol.managed_here);
+    assert_eq!(seen_by_carol.managing_device, None);
+}

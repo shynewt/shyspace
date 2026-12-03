@@ -151,11 +151,14 @@ export class FakePrivate {
 
   private membersOf(channel: string): PrivateMembers {
     const found = this.require(channel);
+    const isOwner = found.owner === this.context.me();
     return {
       members: [...found.members],
       invited: found.members.filter((member) => !found.joined.includes(member)),
       owner: found.owner,
-      is_owner: found.owner === this.context.me(),
+      is_owner: isOwner,
+      managed_here: isOwner,
+      managing_device: isOwner ? this.context.me() : null,
     };
   }
 

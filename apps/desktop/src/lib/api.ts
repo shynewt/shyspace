@@ -114,7 +114,14 @@ export type ChannelKind = "public" | "private" | "dm" | "notes";
  * Who is in a private channel (member ids, earliest added first), and who owns it. `invited` are
  * members who haven't shown yet that they can read it: they never opened it, or never got its key.
  */
-export type PrivateMembers = { members: string[]; invited: string[]; owner: string | null; is_owner: boolean };
+export type PrivateMembers = {
+  members: string[];
+  invited: string[];
+  owner: string | null;
+  is_owner: boolean;
+  managed_here: boolean;
+  managing_device: string | null;
+};
 export type Channel = {
   id: string;
   kind: ChannelKind;
