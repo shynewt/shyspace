@@ -168,8 +168,10 @@ test("an agent can be messaged too, but not yourself", async ({ page }) => {
   await expect(card(page, "Claude").getByRole("button", { name: "Message" })).toBeVisible();
   await page.keyboard.press("Escape");
 
-  await page.getByLabel("Message #general").fill("Me here");
-  await page.getByLabel("Message #general").press("Enter");
+  const composer = page.getByLabel("Message #general");
+  await composer.fill("Me here");
+  await expect(composer).toHaveValue("Me here");
+  await composer.press("Enter");
   await nameButton(page, "Ada").click();
   await expect(card(page, "Ada").getByRole("button", { name: "Message" })).toHaveCount(0);
 });
