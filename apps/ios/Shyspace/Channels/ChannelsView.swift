@@ -12,6 +12,9 @@ struct ChannelsView: View {
 
     var body: some View {
         List {
+            if let line = privateAccessLine(model.privateAccess) {
+                Text(line).foregroundStyle(colors.textMuted)
+            }
             Section("Channels") {
                 rows(model.list.channels)
             }

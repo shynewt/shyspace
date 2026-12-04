@@ -15,8 +15,16 @@ struct ChannelsModelTests {
         #expect(model.list.channels.map(\.name) == ["general"])
         #expect(model.list.direct.isEmpty)
         #expect(model.members.map(\.name) == ["Ada"])
+        #expect(model.privateAccess == .ready)
         #expect(model.problem == nil)
         following.cancel()
         try await core.close()
+    }
+
+    @Test func eachWaitSaysWhatItWaitsFor() {
+        #expect(privateAccessLine(.notAdded) == "Private channels and DMs arrive once your workspace adds this phone.")
+        #expect(privateAccessLine(.awaitingSecrets) == "Private channels and DMs arrive shortly.")
+        #expect(privateAccessLine(.removed) == "This phone was removed from the workspace.")
+        #expect(privateAccessLine(.ready) == nil)
     }
 }

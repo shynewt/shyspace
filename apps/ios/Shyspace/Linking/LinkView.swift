@@ -77,7 +77,7 @@ struct LinkView: View {
                 .font(.system(size: 44, weight: .semibold, design: .monospaced))
                 .accessibilityLabel(number.map(String.init).joined(separator: " "))
             Text("Waiting for your computer…").foregroundStyle(colors.textMuted)
-            Text("This iPhone will see your workspace's history and channels. Private channels and direct messages come later.")
+            Text("This iPhone will see your workspace's history and channels. Private channels and DMs arrive once your workspace adds this phone.")
                 .font(.footnote)
                 .foregroundStyle(colors.textMuted)
         case .ended(let reason):
