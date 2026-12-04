@@ -4,7 +4,10 @@ use std::sync::Arc;
 
 use shy_core::{
     Workspace,
-    views::{Change, Channel, DeviceInfo, Inbox, LinkedMessage, Member, Message, MessageCursor},
+    private::person_secrets::PrivateAccess,
+    views::{
+        Change, Channel, DeviceInfo, Inbox, LinkedMessage, Member, Message, MessageCursor, PrivateMembers,
+    },
 };
 use tokio::{sync::broadcast::error::RecvError, task::AbortHandle};
 
@@ -15,7 +18,7 @@ use crate::{
 
 #[derive(uniffi::Object)]
 pub struct ShyWorkspace {
-    inner: Workspace,
+    pub(crate) inner: Workspace,
 }
 
 /// Told of every change in a workspace, on one of the core's threads. It must
@@ -149,6 +152,20 @@ impl ShyWorkspace {
     pub async fn mark_read(&self, channel: String, message: String) -> Result<(), ShyError> {
         let workspace = self.inner.clone();
         run_blocking(move || workspace.mark_read(&channel, &message)).await
+    }
+
+    /// Whether this device has its person's secrets yet, and so its private
+    /// channels and direct messages.
+    pub async fn private_access(&self) -> Result<PrivateAccess, ShyError> {
+        let workspace = self.inner.clone();
+        run_blocking(move || workspace.private_access()).await
+    }
+
+    /// Who is in a private channel you hold a key for, who owns it, and if
+    /// you do, whether this device can change who's in it.
+    pub async fn private_members(&self, channel: String) -> Result<PrivateMembers, ShyError> {
+        let workspace = self.inner.clone();
+        run_blocking(move || workspace.private_members(&channel)).await
     }
 
     /// Your devices in this workspace, this one first, each with whether

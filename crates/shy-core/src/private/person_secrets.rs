@@ -58,6 +58,7 @@ pub(crate) const REMOVED: &str =
 
 /// Whether this device has its person's secrets, as the app tells it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum PrivateAccess {
     /// Not yet added to the workspace: it reads, and gets nothing private.
     NotAdded,

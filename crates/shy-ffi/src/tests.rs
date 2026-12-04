@@ -4,7 +4,11 @@ use std::{
     time::Duration,
 };
 
-use shy_core::{Networking, views::Change};
+use shy_core::{
+    Networking,
+    private::person_secrets::PrivateAccess,
+    views::{Change, Management},
+};
 use tokio::sync::mpsc;
 
 use crate::{BucketSettings, ChangeListener, DeviceKeyStore, DeviceKeyStoreError, ShyApp, ShyError};
@@ -492,4 +496,25 @@ async fn your_only_device_is_listed_and_the_core_says_why_it_cant_be_removed() {
     else {
         panic!("removing your only device with its links must fail");
     };
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_made_here_has_private_access_and_manages_its_private_channels() {
+    let dir = tempfile::tempdir().unwrap();
+    let keystore = Arc::new(AppKeystore::default());
+    let app = app_in(&dir, &keystore);
+    let acme = create_acme(&app).await;
+    assert_eq!(acme.private_access().await.unwrap(), PrivateAccess::Ready);
+
+    let me = acme.members().await.unwrap()[0].id.clone();
+    let plans = acme
+        .inner
+        .create_private_channel("plans", std::slice::from_ref(&me))
+        .unwrap();
+    let members = acme.private_members(plans.to_string()).await.unwrap();
+
+    assert_eq!(members.members, std::slice::from_ref(&me));
+    assert_eq!(members.owner, Some(me));
+    assert!(members.is_owner);
+    assert_eq!(members.management, Some(Management::Here));
 }

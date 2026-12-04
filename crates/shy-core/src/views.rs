@@ -97,6 +97,7 @@ pub enum ChannelKind {
 
 /// Who is in a private channel, who owns it, and which device manages it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct PrivateMembers {
     /// Member ids, earliest added first.
     pub members: Vec<String>,
@@ -113,6 +114,7 @@ pub struct PrivateMembers {
 /// why. A change is refused exactly when this isn't `Here`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum Management {
     Here,
     /// This device was removed from the workspace.
