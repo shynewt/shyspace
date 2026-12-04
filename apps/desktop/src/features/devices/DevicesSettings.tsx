@@ -1,12 +1,13 @@
-import { Laptop, Monitor, Smartphone, Trash2, X } from "lucide-react";
+import { X } from "lucide-react";
 import { useState } from "react";
-import { api, type DeviceInfo, type Platform } from "../../lib/api";
+import { api, type DeviceInfo } from "../../lib/api";
 import { useLive } from "../../lib/useLive";
 import { useWorkspace } from "../../lib/workspace";
-import { Button, Card, IconButton, RelativeTime, StatusLine } from "../../ui";
+import { Button, Card, IconButton, StatusLine } from "../../ui";
 import { Setting } from "../settings/layout";
+import { DeviceRow } from "./DeviceRow";
 import { LinkDeviceDialog } from "./LinkDeviceDialog";
-import { deviceName, isPhone } from "./names";
+import { deviceName } from "./names";
 import { RemoveDeviceDialog } from "./RemoveDeviceDialog";
 import { StopLinkingButton } from "./StopLinkingButton";
 
@@ -44,16 +45,7 @@ function YourDevices() {
       >
         <ul className="flex flex-col divide-y divide-line">
           {devices.map((device) => (
-            <li key={device.id} className="flex items-center gap-3 py-2">
-              <PlatformIcon platform={device.platform} />
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-sm">{deviceName(device)}</div>
-                <div className="text-xs text-muted">
-                  <DeviceState device={device} />
-                </div>
-              </div>
-              <RemoveControl device={device} onRemove={() => setRemoving(device)} />
-            </li>
+            <DeviceRow key={device.id} device={device} name={deviceName(device)} onRemove={() => setRemoving(device)} />
           ))}
         </ul>
       </Setting>
@@ -70,49 +62,13 @@ function YourDevices() {
       {isLinking && <LinkDeviceDialog onClose={() => setLinking(false)} />}
       {removing && (
         <RemoveDeviceDialog
+          owner={{ kind: "you" }}
           device={removing}
           devices={devices}
           onClose={() => setRemoving(null)}
           onRemoved={() => setRemoved(!removing.is_linking)}
         />
       )}
-    </>
-  );
-}
-
-function PlatformIcon({ platform }: { platform: Platform | null }) {
-  const className = "shrink-0 text-decorative";
-  if (platform === null) return <Monitor size={16} className={className} />;
-  if (isPhone(platform)) return <Smartphone size={16} className={className} />;
-  return <Laptop size={16} className={className} />;
-}
-
-/** Remove, or why not: the core says which, by the rules a removal checks. */
-function RemoveControl({ device, onRemove }: { device: DeviceInfo; onRemove: () => void }) {
-  if (device.may_remove) {
-    return (
-      <IconButton
-        label={device.is_this_device ? "Remove this device" : `Remove ${deviceName(device)}`}
-        icon={<Trash2 size={15} />}
-        onClick={onRemove}
-      />
-    );
-  }
-  // This device's own reason (your only one, reading only) is plain from the rest of the screen.
-  if (device.is_this_device || device.is_removing || !device.why_not_removable) return null;
-  return <span className="max-w-48 text-right text-xs text-muted">{device.why_not_removable}</span>;
-}
-
-/** How a device stands, in one still line. */
-function DeviceState({ device }: { device: DeviceInfo }) {
-  if (device.is_linking) return <>Linking… It can send once your workspace adds it.</>;
-  if (device.is_removing)
-    return <>Removing… finishes when your workspace confirms. Until then it can still read and send.</>;
-  if (device.is_this_device || device.is_active_now) return <>Active now</>;
-  if (device.has_no_activity_seen || device.last_active_ms === null) return <>No activity seen yet</>;
-  return (
-    <>
-      Last active <RelativeTime ms={device.last_active_ms} />
     </>
   );
 }

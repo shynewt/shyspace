@@ -134,6 +134,35 @@ pub(crate) async fn remove_my_device_and_its_links(
 }
 
 #[tauri::command]
+pub(crate) async fn member_devices(
+    state: State<'_, AppState>,
+    member_id: String,
+) -> CommandResult<Vec<DeviceInfo>> {
+    current(&state).await?.member_devices(&member_id).map_err(failed)
+}
+
+#[tauri::command]
+pub(crate) async fn remove_member_device(state: State<'_, AppState>, id: String) -> CommandResult<()> {
+    current(&state)
+        .await?
+        .remove_member_device(&id)
+        .await
+        .map_err(failed)
+}
+
+#[tauri::command]
+pub(crate) async fn remove_member_device_and_its_links(
+    state: State<'_, AppState>,
+    id: String,
+) -> CommandResult<()> {
+    current(&state)
+        .await?
+        .remove_member_device_and_its_links(&id)
+        .await
+        .map_err(failed)
+}
+
+#[tauri::command]
 pub(crate) async fn device_notices(state: State<'_, AppState>) -> CommandResult<Vec<DeviceNotice>> {
     current(&state).await?.device_notices().map_err(failed)
 }

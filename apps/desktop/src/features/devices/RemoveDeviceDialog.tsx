@@ -2,33 +2,40 @@ import { useState } from "react";
 import { api, type DeviceInfo } from "../../lib/api";
 import { reportError, showToast } from "../../lib/toast";
 import { Button, Dialog, DialogActions } from "../../ui";
-import { deviceName } from "./names";
+import { deviceName, memberDeviceName } from "./names";
+
+/** Whose device it is: yours, which your workspace removes later, or a member's, which the admin removes at once. */
+export type DeviceOwner = { kind: "you" } | { kind: "member"; name: string };
 
 /**
- * Asks before removing one of your devices. If it linked others, it names
- * them: removing only this one stays the main button, removing those too the
+ * Asks before removing a device. If it linked others, it names them:
+ * removing only this one stays the main button, removing those too the
  * quieter one.
  */
 export function RemoveDeviceDialog({
+  owner,
   device,
   devices,
   onClose,
   onRemoved,
 }: {
+  owner: DeviceOwner;
   device: DeviceInfo;
   devices: DeviceInfo[];
   onClose: () => void;
   onRemoved?: () => void;
 }) {
   const [isBusy, setBusy] = useState(false);
-  const name = deviceName(device);
+  const nameOf = owner.kind === "you" ? deviceName : memberDeviceName;
+  const name = nameOf(device);
   const linked = devices.filter((candidate) => device.linked_devices.includes(candidate.id));
+  // Removing it with all the rest would leave nothing, which a removal never does.
+  const mayAlsoRemoveLinked = linked.length > 0 && linked.length + 1 < devices.length;
   const remove = async (withLinked: boolean) => {
     setBusy(true);
     try {
-      if (withLinked) await api.removeMyDeviceAndItsLinks(device.id);
-      else await api.removeMyDevice(device.id);
-      showToast(device.is_linking ? "The link was stopped." : "Removing… finishes when your workspace confirms.");
+      await removeDevice(owner, device.id, withLinked);
+      showToast(removedToast(owner, device));
       onRemoved?.();
       onClose();
     } catch (error) {
@@ -38,18 +45,24 @@ export function RemoveDeviceDialog({
     }
   };
   const title = device.is_this_device ? "Remove this device?" : `Remove "${name}"?`;
-  const description = device.is_linking
-    ? "It isn't added yet. Removing it stops the link."
-    : "Once your workspace confirms, it stops getting messages and can't send as you.";
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()} title={title} description={description} width={420}>
+    <Dialog
+      open
+      onOpenChange={(open) => !open && onClose()}
+      title={title}
+      description={removalDescription(owner, device)}
+      width={420}
+    >
       {device.has_no_activity_seen && <p className="text-sm text-muted">It hasn't been seen yet.</p>}
-      {linked.length > 0 && <p className="text-sm">It linked: {linked.map(deviceName).join(", ")}</p>}
+      {linked.length > 0 && <p className="text-sm">It linked: {linked.map(nameOf).join(", ")}</p>}
+      {linked.length > 0 && owner.kind === "member" && device.is_first_device && (
+        <p className="text-sm text-muted">The devices it linked keep working unless you remove them too.</p>
+      )}
       <DialogActions>
         <Button variant="ghost" onClick={onClose}>
           Cancel
         </Button>
-        {linked.length > 0 && (
+        {mayAlsoRemoveLinked && (
           <Button variant="secondary" disabled={isBusy} onClick={() => remove(true)}>
             Also remove the devices it linked
           </Button>
@@ -60,4 +73,22 @@ export function RemoveDeviceDialog({
       </DialogActions>
     </Dialog>
   );
+}
+
+function removeDevice(owner: DeviceOwner, id: string, withLinked: boolean): Promise<void> {
+  if (owner.kind === "member") {
+    return withLinked ? api.removeMemberDeviceAndItsLinks(id) : api.removeMemberDevice(id);
+  }
+  return withLinked ? api.removeMyDeviceAndItsLinks(id) : api.removeMyDevice(id);
+}
+
+function removalDescription(owner: DeviceOwner, device: DeviceInfo): string {
+  if (owner.kind === "member") return `It stops getting messages and can't send as ${owner.name}.`;
+  if (device.is_linking) return "It isn't added yet. Removing it stops the link.";
+  return "Once your workspace confirms, it stops getting messages and can't send as you.";
+}
+
+function removedToast(owner: DeviceOwner, device: DeviceInfo): string {
+  if (owner.kind === "member") return "Removed.";
+  return device.is_linking ? "The link was stopped." : "Removing… finishes when your workspace confirms.";
 }

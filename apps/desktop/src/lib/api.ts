@@ -581,6 +581,11 @@ export const api = {
   myDevices: () => invoke<DeviceInfo[]>("my_devices"),
   removeMyDevice: (id: string) => invoke<void>("remove_my_device", { id }),
   removeMyDeviceAndItsLinks: (id: string) => invoke<void>("remove_my_device_and_its_links", { id }),
+  /** Another member's devices, for the admin, with which may be removed. */
+  memberDevices: (memberId: string) => invoke<DeviceInfo[]>("member_devices", { memberId }),
+  /** The admin removes one of a member's devices at once. */
+  removeMemberDevice: (id: string) => invoke<void>("remove_member_device", { id }),
+  removeMemberDeviceAndItsLinks: (id: string) => invoke<void>("remove_member_device_and_its_links", { id }),
   deviceNotices: () => invoke<DeviceNotice[]>("device_notices"),
   /** The notices in one open workspace, shown or not. */
   workspaceDeviceNotices: (workspaceId: string) => invoke<DeviceNotice[]>("workspace_device_notices", { workspaceId }),

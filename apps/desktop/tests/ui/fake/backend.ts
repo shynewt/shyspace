@@ -52,6 +52,7 @@ import {
 import { FakeHuddles, NOT_HUDDLES } from "./huddles";
 import { FakeInvites } from "./invites";
 import { FakeLater } from "./later";
+import { FakeMemberDevices, NOT_MEMBER_DEVICES } from "./memberDevices";
 import { FakeNotifications, NOT_NOTIFICATIONS } from "./notifications";
 import { FakePageCursors, NOT_PAGE_CURSORS } from "./pageCursors";
 import { FakePageMentions, NOT_PAGE_MENTIONS } from "./pageMentions";
@@ -196,6 +197,15 @@ export class FakeBackend {
     },
   });
   private invites = new FakeInvites(() => this.notify({ kind: "invites" }));
+  readonly memberDevices = new FakeMemberDevices({
+    me: () => this.me(),
+    isAdmin: () => Boolean(this.session?.is_admin),
+    isMember: (id) => this.members.some((member) => member.id === id && member.active),
+    onRemoved: () => {
+      this.notify({ kind: "members" });
+      this.startStorageRotation();
+    },
+  });
   readonly devices = new FakeDevices({
     me: () => this.me(),
     workspaceId: () => this.session?.workspace_id ?? "",
@@ -568,6 +578,8 @@ export class FakeBackend {
     if (filesAnswer !== NOT_FILES) return filesAnswer;
     const devicesAnswer = this.devices.answer(command, args);
     if (devicesAnswer !== NOT_DEVICES) return devicesAnswer;
+    const memberDevicesAnswer = this.memberDevices.answer(command, args);
+    if (memberDevicesAnswer !== NOT_MEMBER_DEVICES) return memberDevicesAnswer;
     const cursorsAnswer = this.pageCursors.answer(command, args);
     if (cursorsAnswer !== NOT_PAGE_CURSORS) return cursorsAnswer;
     const huddlesAnswer = this.huddles.answer(command, args);
@@ -1073,7 +1085,11 @@ export class FakeBackend {
     if (!member) throw new Error(`fake backend: no member ${id}`);
     member.active = false;
     this.notify({ kind: "members" });
-    // As in the core: the removed member still holds the bucket key, so a new one is due.
+    this.startStorageRotation();
+  }
+
+  /** As in the core: a removed device still holds the bucket key, so a new one is due. */
+  private startStorageRotation(): void {
     this.rotation = {
       provider: this.storageProvider,
       has_new_key: false,

@@ -12,6 +12,7 @@ pub mod invite;
 pub(crate) mod keyring;
 pub mod link;
 pub mod link_answers;
+pub(crate) mod member_devices;
 pub mod mls;
 pub mod recovery;
 pub(crate) mod request_seal;

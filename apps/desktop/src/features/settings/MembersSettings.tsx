@@ -4,6 +4,7 @@ import { useMembers } from "../../lib/members";
 import type { MembersTab } from "../../lib/settings";
 import { useWorkspace } from "../../lib/workspace";
 import { cx, SectionLabel } from "../../ui";
+import { MemberDevicesButton } from "../devices/MemberDevicesDialog";
 import { CreateInvite, OpenInvites } from "../members/Invites";
 import { JoinRequestList, WaitingRequestsBadge } from "../members/JoinRequests";
 import { MemberRows, SearchableMemberList } from "../members/MemberList";
@@ -75,7 +76,14 @@ function MemberDirectory() {
       <SearchableMemberList
         label="Members"
         members={active}
-        actions={(member) => canRemove(member) && <RemoveMemberButton member={member} />}
+        actions={(member) =>
+          canRemove(member) && (
+            <>
+              <MemberDevicesButton member={member} />
+              <RemoveMemberButton member={member} />
+            </>
+          )
+        }
       />
       {former.length > 0 && (
         <div>

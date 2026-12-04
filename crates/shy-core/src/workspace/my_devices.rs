@@ -24,30 +24,11 @@ impl Workspace {
     /// one of your devices confirmed that the admin's app hasn't added yet.
     pub fn my_devices(&self) -> Result<Vec<DeviceInfo>> {
         let person = self.my_person();
-        let me = self.me();
+        let mine = self.my_member_devices()?;
         let mut devices = Vec::new();
-        for device in self.my_member_devices()? {
-            let linked_devices = self.linked_through(&device)?.iter().map(member_id).collect();
-            let state = self.state();
-            let store = &state.store;
-            devices.push((
-                device,
-                DeviceInfo {
-                    id: member_id(&device),
-                    is_this_device: device == me,
-                    is_first_device: device == person,
-                    platform: store.device_platform(&device)?,
-                    linked_ms: store.device_linked_ms(&device)?,
-                    is_active_now: device == me,
-                    last_active_ms: store.newest_message_ms(&device)?,
-                    has_no_activity_seen: device != me && store.last_seq(&device)? == 0,
-                    is_removing: false,
-                    is_linking: false,
-                    linked_devices,
-                    may_remove: false,
-                    why_not_removable: None,
-                },
-            ));
+        for device in &mine {
+            let linked = self.linked_among(device, &mine)?;
+            devices.push((*device, self.device_info(*device, person, &linked)?));
         }
         for (device, linked_ms) in self.my_linking_devices()? {
             // Cancelled, or refused (its voucher then names it too).
@@ -74,24 +55,7 @@ impl Workspace {
                 },
             ));
         }
-        let now = now_ms()?;
-        {
-            let presence = self
-                .inner
-                .presence
-                .lock()
-                .expect("presence lock poisoned by an earlier panic");
-            for (device, info) in devices
-                .iter_mut()
-                .filter(|(device, info)| *device != me && !info.is_linking)
-            {
-                let heard_ms = presence.last_heard_ms(device);
-                info.is_active_now = presence.is_reachable(device, now);
-                info.last_active_ms = info.last_active_ms.max(heard_ms);
-                info.has_no_activity_seen &= heard_ms.is_none();
-            }
-        }
-        let mine = self.my_member_devices()?;
+        self.add_presence(&mut devices)?;
         for (device, info) in &mut devices {
             info.is_removing = self.is_being_removed(device)?;
             let why_not = match info.is_removing {
@@ -103,6 +67,55 @@ impl Workspace {
         }
         devices.sort_by_key(|(_, info)| !info.is_this_device);
         Ok(devices.into_iter().map(|(_, info)| info).collect())
+    }
+
+    /// What is known of `device`, one of `person`'s devices in the
+    /// workspace, before presence and the removal rules are added.
+    pub(crate) fn device_info(
+        &self,
+        device: PublicKey,
+        person: PublicKey,
+        linked: &[PublicKey],
+    ) -> Result<DeviceInfo> {
+        let me = self.me();
+        let state = self.state();
+        let store = &state.store;
+        Ok(DeviceInfo {
+            id: member_id(&device),
+            is_this_device: device == me,
+            is_first_device: device == person,
+            platform: store.device_platform(&device)?,
+            linked_ms: store.device_linked_ms(&device)?,
+            is_active_now: device == me,
+            last_active_ms: store.newest_message_ms(&device)?,
+            has_no_activity_seen: device != me && store.last_seq(&device)? == 0,
+            is_removing: false,
+            is_linking: false,
+            linked_devices: linked.iter().map(member_id).collect(),
+            may_remove: false,
+            why_not_removable: None,
+        })
+    }
+
+    /// Adds what this run heard from each device: whether it is reachable
+    /// now, and when it was last heard from.
+    pub(crate) fn add_presence(&self, devices: &mut [(PublicKey, DeviceInfo)]) -> Result<()> {
+        let (me, now) = (self.me(), now_ms()?);
+        let presence = self
+            .inner
+            .presence
+            .lock()
+            .expect("presence lock poisoned by an earlier panic");
+        for (device, info) in devices
+            .iter_mut()
+            .filter(|(device, info)| *device != me && !info.is_linking)
+        {
+            let heard_ms = presence.last_heard_ms(device);
+            info.is_active_now = presence.is_reachable(device, now);
+            info.last_active_ms = info.last_active_ms.max(heard_ms);
+            info.has_no_activity_seen &= heard_ms.is_none();
+        }
+        Ok(())
     }
 
     /// What happened to your devices in the last 30 days, newest first: one
@@ -226,13 +239,18 @@ impl Workspace {
     /// The devices `device` linked, and those they linked in turn, that are
     /// yours now: never this device, nor what it linked.
     fn linked_through(&self, device: &PublicKey) -> Result<Vec<PublicKey>> {
-        let mine = self.my_member_devices()?;
+        self.linked_among(device, &self.my_member_devices()?)
+    }
+
+    /// The devices `device` linked, and those they linked in turn, among
+    /// `among`: never this device, nor what it linked.
+    pub(crate) fn linked_among(&self, device: &PublicKey, among: &[PublicKey]) -> Result<Vec<PublicKey>> {
         let mut found: Vec<PublicKey> = Vec::new();
         let mut to_follow = vec![*device];
         while let Some(voucher) = to_follow.pop() {
             for linked in self.state().store.devices_vouched_by(&voucher)? {
                 let is_new = linked != *device && !found.contains(&linked);
-                if is_new && mine.contains(&linked) && linked != self.me() {
+                if is_new && among.contains(&linked) && linked != self.me() {
                     found.push(linked);
                     to_follow.push(linked);
                 }
@@ -304,13 +322,6 @@ impl Workspace {
 
     /// Your devices that are members now, your first device first.
     fn my_member_devices(&self) -> Result<Vec<PublicKey>> {
-        let state = self.state();
-        let mut members = Vec::new();
-        for device in state.store.devices_of(&self.my_person())? {
-            if state.mls.is_member(&device)? {
-                members.push(device);
-            }
-        }
-        Ok(members)
+        self.devices_in_workspace(&self.my_person())
     }
 }

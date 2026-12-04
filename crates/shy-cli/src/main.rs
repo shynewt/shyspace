@@ -67,7 +67,7 @@ enum Command {
         #[arg(long, conflicts_with = "code")]
         cancel: bool,
     },
-    /// List your devices, or ask to remove one.
+    /// List and remove devices: your own, or as the admin a member's.
     Devices {
         #[command(subcommand)]
         command: Option<devices::DevicesCommand>,

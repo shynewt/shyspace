@@ -1,5 +1,6 @@
-//! Linking a device and managing your own, from the terminal: what to print
-//! and what to ask. Everything else is in the core.
+//! Linking a device and managing your own, and for the admin a member's,
+//! from the terminal: what to print and what to ask. Everything else is in
+//! the core.
 
 use std::{io::BufRead, time::Duration};
 
@@ -8,7 +9,7 @@ use clap::Subcommand;
 use shy_core::{
     DataDir, JoinCancel, Networking, Workspace,
     membership::link::Platform,
-    views::DeviceInfo,
+    views::{DeviceInfo, Member},
     workspace::{CheckOnNewDevice, DeviceLinking, ResumedLink},
 };
 
@@ -25,6 +26,20 @@ pub enum DevicesCommand {
     /// Ask the admin's app to remove one of your devices.
     Remove {
         /// The device's id, from `shy devices`.
+        id: String,
+        /// Also remove the devices it linked, and those they linked.
+        #[arg(long)]
+        with_linked: bool,
+    },
+    /// List a member's devices, with their ids (admin only).
+    Member {
+        /// The member's name or id.
+        member: String,
+    },
+    /// Remove one of a member's devices at once, as when it was stolen
+    /// (admin only).
+    RemoveMemberDevice {
+        /// The device's id, from `shy devices member`.
         id: String,
         /// Also remove the devices it linked, and those they linked.
         #[arg(long)]
@@ -176,8 +191,40 @@ pub async fn run(workspace: &Workspace, command: Option<DevicesCommand>) -> Resu
             workspace.sync().await;
             println!("Asked to remove it. It stops getting messages once your workspace confirms.");
         }
+        Some(DevicesCommand::Member { member }) => {
+            let id = member_id_for(&workspace.members()?, &member)?;
+            print_devices(&workspace.member_devices(&id)?);
+        }
+        Some(DevicesCommand::RemoveMemberDevice { id, with_linked }) => {
+            match with_linked {
+                true => workspace.remove_member_device_and_its_links(&id).await?,
+                false => workspace.remove_member_device(&id).await?,
+            }
+            workspace.sync().await;
+            println!("Removed. It stops getting messages. It knew the storage keys: change them in the app.");
+        }
     }
     Ok(())
+}
+
+/// The id of the current member `wanted` names, by id or by name; a name
+/// two members share is refused with both ids.
+fn member_id_for(members: &[Member], wanted: &str) -> Result<String> {
+    let matching: Vec<&Member> = members
+        .iter()
+        .filter(|member| member.active && (member.id == wanted || member.name == wanted))
+        .collect();
+    match matching.as_slice() {
+        [] => bail!("no current member is named {wanted}"),
+        [member] => Ok(member.id.clone()),
+        several => {
+            let ids: Vec<&str> = several.iter().map(|member| member.id.as_str()).collect();
+            bail!(
+                "more than one member is named {wanted}; use an id: {}",
+                ids.join(", ")
+            )
+        }
+    }
 }
 
 fn platform_name(platform: Platform) -> &'static str {
@@ -223,6 +270,36 @@ fn print_devices(devices: &[DeviceInfo]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn member(id: &str, name: &str, active: bool) -> Member {
+        Member {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            is_bot: false,
+            is_admin: false,
+            active,
+            status: None,
+            presence: Default::default(),
+            details: Default::default(),
+            picture: None,
+            safety_code: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_member_is_named_by_id_or_by_a_name_only_they_have() {
+        let members = [
+            member("aa", "Ada", true),
+            member("bb", "Sam", true),
+            member("cc", "Sam", true),
+            member("dd", "Lee", false),
+        ];
+        assert_eq!(member_id_for(&members, "Ada").unwrap(), "aa");
+        assert_eq!(member_id_for(&members, "cc").unwrap(), "cc");
+        let ambiguous = member_id_for(&members, "Sam").unwrap_err().to_string();
+        assert!(ambiguous.contains("bb, cc"), "{ambiguous}");
+        assert!(member_id_for(&members, "Lee").is_err(), "a former member");
+    }
 
     #[test]
     fn a_pick_is_a_choice_or_none_and_anything_else_asks_again() {

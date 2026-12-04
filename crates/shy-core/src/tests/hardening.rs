@@ -8676,3 +8676,55 @@ async fn a_refused_codes_stop_goes_up_after_a_new_code_replaces_it() {
         "{told:#}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_admin_sees_or_removes_another_members_devices() {
+    let (root, bucket, admin, bob, carol) = bob_and_carol().await;
+    let phone = link_device(&admin, &carol, &root.path().join("phone"), &bucket).await;
+    sync_all(&[&admin, &bob, &carol, &phone]).await;
+
+    assert!(bob.member_devices(&carol.my_id()).is_err());
+    assert!(bob.remove_member_device(&phone.my_device_id()).await.is_err());
+    assert!(
+        bob.remove_member_device_and_its_links(&carol.my_device_id())
+            .await
+            .is_err()
+    );
+    sync_all(&[&admin, &bob, &carol, &phone]).await;
+    let members = admin.current_members().unwrap();
+    assert!(members.contains(&phone.me()) && members.contains(&carol.me()));
+}
+
+/// Every device of a person descends from their first through who linked
+/// whom, so a first device's links are all the rest.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_admin_never_removes_a_members_last_device_through_its_links() {
+    let (root, bucket, admin, bob, _carol) = bob_and_carol().await;
+    let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
+    sync_all(&[&admin, &bob, &phone]).await;
+
+    let refused = admin
+        .remove_member_device_and_its_links(&bob.my_device_id())
+        .await;
+
+    let error = format!("{:#}", refused.expect_err("refused"));
+    assert!(error.contains("remove them from the workspace"), "{error}");
+    let members = admin.current_members().unwrap();
+    assert!(members.contains(&bob.me()) && members.contains(&phone.me()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_admin_cannot_remove_a_device_that_already_left_as_a_members() {
+    let (root, bucket, admin, bob, _carol) = bob_and_carol().await;
+    let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
+    let tablet = link_device(&admin, &bob, &root.path().join("tablet"), &bucket).await;
+    sync_all(&[&admin, &bob, &phone, &tablet]).await;
+    admin.remove_member_device(&phone.my_device_id()).await.unwrap();
+    let epoch = epoch_of(&admin);
+
+    let refused = admin.remove_member_device(&phone.my_device_id()).await;
+
+    let error = format!("{:#}", refused.expect_err("refused"));
+    assert!(error.contains("not a member"), "{error}");
+    assert_eq!(epoch_of(&admin), epoch, "no commit for it");
+}

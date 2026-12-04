@@ -75,17 +75,6 @@ impl Workspace {
         Ok(state.mls.is_member(&change.author)? && state.store.frozen_last_seq(&change.author)?.is_none())
     }
 
-    fn member_devices_of(&self, person: &PublicKey) -> Result<Vec<PublicKey>> {
-        let state = self.state();
-        let mut members = Vec::new();
-        for device in state.store.devices_of(person)? {
-            if state.mls.is_member(&device)? {
-                members.push(device);
-            }
-        }
-        Ok(members)
-    }
-
     /// Removes, in one commit, what the removals ask for, taking the first
     /// devices' and the admin's requests first and skipping a request whose
     /// author the batch already removes. A named key that isn't a member
@@ -127,7 +116,7 @@ impl Workspace {
             }
             // Removing a person's last device would be leaving the workspace.
             let is_last = self
-                .member_devices_of(&change.person)?
+                .devices_in_workspace(&change.person)?
                 .iter()
                 .all(|device| batch.contains(device) || targets.contains(device));
             if is_last && !targets.is_empty() {
@@ -213,7 +202,7 @@ impl Workspace {
         if epoch.saturating_sub(certificate.epoch) > CERTIFICATE_LIFETIME_EPOCHS {
             return Ok(Some(Reason::Stale));
         }
-        if self.member_devices_of(&certificate.person)?.len() >= MAX_DEVICES_PER_PERSON {
+        if self.devices_in_workspace(&certificate.person)?.len() >= MAX_DEVICES_PER_PERSON {
             return Ok(Some(Reason::TooManyDevices));
         }
         if self.is_past_daily_limit(&certificate.person)? {

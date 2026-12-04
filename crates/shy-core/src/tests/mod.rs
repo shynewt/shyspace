@@ -18,6 +18,7 @@ mod key_handoff;
 mod key_rotation;
 mod later;
 mod linking;
+mod member_devices;
 mod mentions;
 mod my_devices;
 mod notes;

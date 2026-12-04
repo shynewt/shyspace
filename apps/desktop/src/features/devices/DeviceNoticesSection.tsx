@@ -72,7 +72,12 @@ export function DeviceNoticesSection() {
         </Button>
       </div>
       {removing && (
-        <RemoveDeviceDialog device={removing.device} devices={removing.devices} onClose={() => setRemoving(null)} />
+        <RemoveDeviceDialog
+          owner={{ kind: "you" }}
+          device={removing.device}
+          devices={removing.devices}
+          onClose={() => setRemoving(null)}
+        />
       )}
     </section>
   );
