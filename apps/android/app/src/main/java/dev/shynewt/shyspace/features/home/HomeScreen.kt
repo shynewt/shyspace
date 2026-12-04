@@ -218,7 +218,7 @@ private fun OpenFailed(state: HomeState.Failed, onRetry: () -> Unit, onRemove: (
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.fillMaxSize().padding(24.dp),
     ) {
-        Text(stringResource(R.string.open_failed_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(stringResource(R.string.open_failed_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = colors.text)
         Text(state.reason, style = MaterialTheme.typography.bodyMedium, color = colors.textMuted, textAlign = TextAlign.Center)
         Button(onClick = onRetry) { Text(stringResource(R.string.try_again)) }
         state.removable.forEach { workspace ->

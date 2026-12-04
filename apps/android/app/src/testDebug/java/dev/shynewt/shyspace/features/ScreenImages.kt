@@ -46,6 +46,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.MaterialTheme
 import dev.shynewt.shyspace.ui.theme.LocalShyColors
 import uniffi.shy_core.NotifyLevel
 import dev.shynewt.shyspace.sampleChannel
@@ -72,7 +74,12 @@ class ScreenImages {
     private fun capture(name: String, content: @Composable () -> Unit) {
         for (isDark in listOf(false, true)) {
             val theme = if (isDark) "dark" else "light"
-            captureRoboImage("build/outputs/roborazzi/$name-$theme.png") { ShyTheme(isDark = isDark) { content() } }
+            captureRoboImage("build/outputs/roborazzi/$name-$theme.png") {
+                ShyTheme(isDark = isDark) {
+                    // As in the app, where every screen sits on the theme's background.
+                    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) { content() }
+                }
+            }
         }
     }
 
