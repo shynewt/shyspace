@@ -1440,13 +1440,7 @@ async fn finishing_with_another_handle_open_lets_the_store_go_once_it_closes() {
 
     assert_eq!(phone.state().store.person_of(&phone.me()).unwrap(), bob.me());
     drop(kept_by_the_app);
-    for _ in 0..50 {
-        if !linking_store_of(&dir).exists() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    assert!(!linking_store_of(&dir).exists());
+    wait_until_deleted(&linking_store_of(&dir)).await;
     assert!(!dir.with_extension("key.linking").exists());
 }
 
@@ -2088,13 +2082,7 @@ async fn the_app_shows_the_reading_workspace_then_the_real_one_in_its_place() {
             .path()
             .join("app/workspaces")
             .join(format!("{}.linking", code.workspace_id));
-        for _ in 0..50 {
-            if !linking_folder.exists() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
-        assert!(!linking_folder.exists());
+        wait_until_deleted(&linking_folder).await;
     })
     .await;
 }
@@ -2109,20 +2097,23 @@ async fn stopping_a_link_in_the_app_closes_the_reading_workspace_and_wipes() {
             panic!("the number to show");
         };
         bob.confirm_link(&shown).await.unwrap();
-        drop(device.wait_for_link_handover().await.unwrap());
+        // Stands in for background work that hasn't let go of its handle
+        // yet: the linking store goes once the last one closes.
+        let still_held = device.wait_for_link_handover().await.unwrap();
 
         device.cancel_link().await.unwrap();
 
         assert!(device.open_workspaces().is_empty());
         let folder = root.path().join("app/workspaces").join(&code.workspace_id);
         assert!(!folder.join(crate::workspace::STORE_FILE).exists());
-        assert!(
-            !root
+        drop(still_held);
+        wait_until_deleted(
+            &root
                 .path()
                 .join("app/workspaces")
-                .join(format!("{}.linking", code.workspace_id))
-                .exists()
-        );
+                .join(format!("{}.linking", code.workspace_id)),
+        )
+        .await;
     })
     .await;
 }
@@ -3612,4 +3603,17 @@ async fn an_overwritten_hand_over_is_put_back() {
         );
     })
     .await;
+}
+
+/// Waits up to five seconds for `path` to be deleted: a linking store goes
+/// once the last handle to it closes, and background work lets go of its
+/// handles in its own time.
+async fn wait_until_deleted(path: &std::path::Path) {
+    for _ in 0..50 {
+        if !path.exists() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("{} is still there", path.display());
 }
