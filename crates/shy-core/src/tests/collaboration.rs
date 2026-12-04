@@ -1451,6 +1451,52 @@ async fn removing_one_device_leaves_its_siblings_working() {
     assert!(texts_in(&admin, &general).contains(&"still here".to_string()));
 }
 
+/// A phone the admin removed learns it on its own next check, says so, and
+/// stops checking the bucket rather than retrying for ever.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_the_admin_removed_says_so_and_stops_checking_the_bucket() {
+    let root = tempfile::tempdir().unwrap();
+    let (store, bucket) = super::capacity::counting_store::counting_bucket();
+    let admin = create_admin(&root.path().join("ada"), &bucket).await;
+    let bob = join(&admin, &root.path().join("bob"), &bucket, "Bob", false).await;
+    let phone = link_device_with(
+        &admin,
+        &bob,
+        &root.path().join("phone"),
+        &bucket,
+        Networking::Online.into(),
+    )
+    .await;
+    sync_all(&[&admin, &bob, &phone]).await;
+
+    admin.remove_devices(&[phone.my_device_id()]).await.unwrap();
+    admin.sync().await;
+    phone.inner.wake.notify_one();
+    let learned = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !phone.status().removed {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(learned.is_ok(), "the phone's own check never saw its removal");
+    assert_eq!(
+        phone.private_access().unwrap(),
+        crate::private::person_secrets::PrivateAccess::Removed
+    );
+
+    let before = store.requests();
+    for _ in 0..3 {
+        phone.inner.wake.notify_one();
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    assert_eq!(
+        store.requests().since(&before),
+        super::capacity::counting_store::Requests::default(),
+        "a removed device kept checking the bucket"
+    );
+    phone.shutdown().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_linked_device_writes_and_everyone_sees_it_under_the_persons_name() {
     let (root, bucket, admin, bob) = admin_and_bob().await;
