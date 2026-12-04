@@ -182,12 +182,22 @@ impl Store {
     /// removed key let in again (only an admin's app skipping its checks
     /// does that) doesn't move it, whenever this device learns of that.
     pub fn first_membership_end(&self, member: &PublicKey) -> Result<Option<u64>> {
-        Ok(self.db.query_row(
-            "SELECT MIN(m.epoch) FROM epoch_members m WHERE m.member = ?1 AND NOT EXISTS
-                 (SELECT 1 FROM epoch_members n WHERE n.epoch = m.epoch + 1 AND n.member = ?1)",
-            [member.as_bytes()],
-            |row| row.get(0),
-        )?)
+        let mut statement = self
+            .db
+            .prepare_cached("SELECT epoch FROM epoch_members WHERE member = ?1 ORDER BY epoch")?;
+        let mut epochs = statement.query_map([member.as_bytes()], |row| row.get::<_, u64>(0))?;
+        let Some(first) = epochs.next().transpose()? else {
+            return Ok(None);
+        };
+        let mut end = first;
+        for epoch in epochs {
+            let epoch = epoch?;
+            if epoch != end + 1 {
+                break;
+            }
+            end = epoch;
+        }
+        Ok(Some(end))
     }
 
     pub fn is_beyond_frozen_log(&self, member: &PublicKey, seq: u64) -> Result<bool> {
@@ -300,5 +310,26 @@ mod tests {
             .map(|member| store.has_membership_gap(&member).unwrap());
 
         assert_eq!(gaps, [false, true, true, false, false]);
+    }
+
+    #[test]
+    fn a_members_first_membership_ends_at_its_first_missing_epoch() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("db"), TEST_DB_KEY).unwrap();
+        let [stays, came_back, left, joined_late, never] = [(); 5].map(|()| SecretKey::generate().public());
+        for epoch in 0..10u64 {
+            let mut members = vec![stays];
+            members.extend((epoch != 6 && epoch != 8).then_some(came_back));
+            members.extend((epoch < 8).then_some(left));
+            members.extend((epoch >= 4).then_some(joined_late));
+            store
+                .put_epoch(epoch, &[0; crate::crypto::EPOCH_KEY_LEN], &members)
+                .unwrap();
+        }
+
+        let ends = [stays, came_back, left, joined_late, never]
+            .map(|member| store.first_membership_end(&member).unwrap());
+
+        assert_eq!(ends, [Some(9), Some(5), Some(7), Some(9), None]);
     }
 }
