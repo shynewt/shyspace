@@ -246,6 +246,8 @@ CREATE TABLE private_closures (
 CREATE INDEX private_closures_by_member ON private_closures (channel, member);
 CREATE TABLE forks (author BLOB NOT NULL, seq INTEGER NOT NULL, proof BLOB NOT NULL, PRIMARY KEY (author, seq));
 CREATE TABLE fork_proofs_checked (path TEXT PRIMARY KEY, waiting_for_epoch INTEGER);
+CREATE TABLE fork_proof_failures (path TEXT PRIMARY KEY, failures INTEGER NOT NULL, retry_after_ms INTEGER NOT NULL);
+CREATE TABLE fork_proof_copies (author BLOB NOT NULL, seq INTEGER NOT NULL, path TEXT NOT NULL, version TEXT, PRIMARY KEY (author, seq));
 CREATE TABLE profile_details (
     member BLOB PRIMARY KEY, title TEXT NOT NULL, pronouns TEXT NOT NULL, bio TEXT NOT NULL,
     email TEXT NOT NULL, phone TEXT NOT NULL, website TEXT NOT NULL, location TEXT NOT NULL,

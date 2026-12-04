@@ -9,7 +9,14 @@ use rusqlite::backup::Backup;
 use super::{CATCHING_UP_META, open_encrypted, private::PRIVATE_STATE_TABLES, rebuild::SHARED_VIEW_TABLES};
 
 /// The op log and how far we've read the bucket: a restore reads them again.
-const OP_LOG_TABLES: &[&str] = &["ops", "pending_ops", "forks", "fork_proofs_checked"];
+const OP_LOG_TABLES: &[&str] = &[
+    "ops",
+    "pending_ops",
+    "forks",
+    "fork_proofs_checked",
+    "fork_proof_failures",
+    "fork_proof_copies",
+];
 
 /// This device's own state (read positions, alerts, follows, drafts,
 /// Later), which a new device starts without. The sidebar's sections and

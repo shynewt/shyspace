@@ -2,12 +2,23 @@
 //! version counts on any device, so everyone ends up alike whichever one
 //! they saw. Rebuilds keep these rows; the bucket's proofs give them back.
 
+use std::collections::HashMap;
+
 use anyhow::Result;
 use iroh::PublicKey;
 use rusqlite::{OptionalExtension, params};
 
 use super::{ApplyContext, Store, private::read_key};
 use crate::ops::Envelope;
+
+const FIRST_RETRY_MS: i64 = 10 * 60 * 1000;
+const LONGEST_RETRY_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// Failed downloads of one fork proof object.
+pub(crate) struct ProofFailures {
+    pub count: u32,
+    pub retry_after_ms: i64,
+}
 
 /// A fork whose proof checked out.
 pub(crate) struct CheckedFork {
@@ -79,6 +90,89 @@ impl Store {
         self.db.execute(
             "INSERT OR REPLACE INTO fork_proofs_checked (path, waiting_for_epoch) VALUES (?, ?)",
             params![path, waiting_for_epoch],
+        )?;
+        Ok(())
+    }
+
+    /// Proof objects whose downloads failed, by path: how often, and when
+    /// one may be tried again.
+    pub(crate) fn fork_proof_failures(&self) -> Result<HashMap<String, ProofFailures>> {
+        let mut statement = self
+            .db
+            .prepare("SELECT path, failures, retry_after_ms FROM fork_proof_failures")?;
+        let failures = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    ProofFailures {
+                        count: row.get(1)?,
+                        retry_after_ms: row.get(2)?,
+                    },
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(failures)
+    }
+
+    /// Counts a failed download of the proof object at `path`; the next try
+    /// waits ten minutes, twice as long after each failure, up to a day.
+    pub(crate) fn note_fork_proof_failure(&self, path: &str, now_ms: i64) -> Result<()> {
+        let failures: u32 = self.db.query_row(
+            "INSERT INTO fork_proof_failures (path, failures, retry_after_ms) VALUES (?1, 1, 0)
+             ON CONFLICT (path) DO UPDATE SET failures = failures + 1
+             RETURNING failures",
+            [path],
+            |row| row.get(0),
+        )?;
+        let wait_ms = (FIRST_RETRY_MS << failures.saturating_sub(1).min(16)).min(LONGEST_RETRY_MS);
+        self.db.execute(
+            "UPDATE fork_proof_failures SET retry_after_ms = ? WHERE path = ?",
+            params![now_ms.saturating_add(wait_ms), path],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn forget_fork_proof_failures(&self, path: &str) -> Result<()> {
+        self.db
+            .execute("DELETE FROM fork_proof_failures WHERE path = ?", [path])?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn make_fork_proof_retries_due(&self) -> Result<()> {
+        self.db
+            .execute("UPDATE fork_proof_failures SET retry_after_ms = 0", [])?;
+        Ok(())
+    }
+
+    /// The object in the bucket last known to hold a proof of `author`'s
+    /// fork at `seq`, and its version then (`None` when the bucket didn't
+    /// give one).
+    pub(crate) fn fork_proof_copy(
+        &self,
+        author: &PublicKey,
+        seq: u64,
+    ) -> Result<Option<(String, Option<String>)>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT path, version FROM fork_proof_copies WHERE author = ? AND seq = ?",
+                params![author.as_bytes(), seq],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    pub(crate) fn put_fork_proof_copy(
+        &self,
+        author: &PublicKey,
+        seq: u64,
+        path: &str,
+        version: Option<&str>,
+    ) -> Result<()> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO fork_proof_copies (author, seq, path, version) VALUES (?, ?, ?, ?)",
+            params![author.as_bytes(), seq, path, version],
         )?;
         Ok(())
     }

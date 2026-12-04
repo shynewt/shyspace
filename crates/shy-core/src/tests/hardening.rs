@@ -8898,11 +8898,12 @@ mod fork_proof_names {
         assert!(carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
     }
 
-    /// A real proof whose downloads fail for a while (a slow link, or
-    /// someone filling other failure counts) is tried again in a later run,
-    /// never given up on for good.
+    /// A real proof whose downloads fail for a while (a slow link, or a
+    /// bucket refusing it) waits longer after each failure, also across a
+    /// restart, and is tried again once the wait is over, never given up
+    /// on for good.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_proof_that_failed_to_download_is_tried_again_in_a_later_run() {
+    async fn a_proof_that_failed_to_download_is_tried_again_after_a_wait() {
         let root = tempfile::tempdir().unwrap();
         let (store, bucket, admin, bob, carol) = on_a_flaky_store(root.path()).await;
         let (one, other) = two_versions(&admin, &bob);
@@ -8920,8 +8921,75 @@ mod fork_proof_names {
             carol.sync().await;
         }
         assert!(!carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
-
         store.unreadable.lock().unwrap().clear();
+        drop(carol);
+        let carol = Workspace::open_with(
+            &data_dir(&root.path().join("carol")),
+            connector(&bucket),
+            Networking::Offline,
+        )
+        .await
+        .unwrap();
+        store.downloads.lock().unwrap().clear();
+
+        carol.sync().await;
+        assert_eq!(
+            proof_downloads(&store, &bob),
+            0,
+            "still waiting after the restart"
+        );
+        carol.state().store.make_fork_proof_retries_due().unwrap();
+        carol.sync().await;
+
+        assert!(carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
+    }
+
+    /// Objects are fetched oldest first, by the bucket's clock, so junk put
+    /// after the proof, however much and however small, can't keep it out
+    /// of a pass.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn junk_put_after_the_proof_cant_hold_it_back() {
+        let root = tempfile::tempdir().unwrap();
+        let (_store, bucket, admin, bob, carol) = on_a_flaky_store(root.path()).await;
+        let (one, other) = two_versions(&admin, &bob);
+        admin.receive(one.clone()).unwrap();
+        admin.receive(other).unwrap();
+        carol.receive(one.clone()).unwrap();
+        admin.sync().await;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        for index in 0..1_001 {
+            let name = format!("ops/forks/{}/{:020}/junk-{index}", bob.my_id(), one.seq);
+            bucket.put_raw(&name, Vec::new()).await.unwrap();
+        }
+
+        carol.sync().await;
+
+        assert!(carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
+    }
+
+    /// Junk put before the proof that can't be downloaded costs each reader
+    /// one try per name and holds the proof back one pass per thousand, and
+    /// its failures are remembered across a restart, so it doesn't cost the
+    /// same passes again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unreadable_junk_put_before_the_proof_delays_it_once() {
+        let root = tempfile::tempdir().unwrap();
+        let (store, bucket, admin, bob, carol) = on_a_flaky_store(root.path()).await;
+        let (one, other) = two_versions(&admin, &bob);
+        for index in 0..1_000 {
+            let name = format!("ops/forks/{}/{:020}/junk-{index}", bob.my_id(), one.seq);
+            bucket.put_raw(&name, Vec::new()).await.unwrap();
+            store.unreadable.lock().unwrap().insert(name);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        admin.receive(one.clone()).unwrap();
+        admin.receive(other).unwrap();
+        carol.receive(one.clone()).unwrap();
+        admin.sync().await;
+        store.downloads.lock().unwrap().clear();
+
+        carol.sync().await;
+        assert!(!carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
         drop(carol);
         let carol = Workspace::open_with(
             &data_dir(&root.path().join("carol")),
@@ -8933,5 +9001,103 @@ mod fork_proof_names {
         carol.sync().await;
 
         assert!(carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
+        assert_eq!(proof_downloads(&store, &bob), 1_001, "each junk name tried once");
+    }
+
+    /// Bob knows the proof's hash, so he can name any amount of junk after
+    /// it. A device holding the proof never downloads any of it, and keeps
+    /// one copy up however often it syncs or restarts.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_holder_never_fetches_junk_named_after_its_proof() {
+        let root = tempfile::tempdir().unwrap();
+        let (store, bucket, admin, bob, _carol) = on_a_flaky_store(root.path()).await;
+        let (one, other) = two_versions(&admin, &bob);
+        for (order, proof) in [(one.clone(), other.clone()), (other.clone(), one.clone())]
+            .iter()
+            .enumerate()
+        {
+            let hash = blake3::hash(&postcard::to_stdvec(proof).unwrap()).to_hex();
+            for index in 0..500 {
+                let name = format!(
+                    "ops/forks/{}/{:020}/{hash}-junk-{order}-{index}",
+                    bob.my_id(),
+                    one.seq
+                );
+                bucket.put_raw(&name, b"junk".to_vec()).await.unwrap();
+            }
+        }
+        admin.receive(one).unwrap();
+        admin.receive(other).unwrap();
+
+        for _ in 0..3 {
+            admin.sync().await;
+        }
+        drop(admin);
+        let admin = Workspace::open_with(
+            &data_dir(&root.path().join("ada")),
+            connector(&bucket),
+            Networking::Offline,
+        )
+        .await
+        .unwrap();
+        admin.sync().await;
+
+        assert_eq!(proof_downloads(&store, &bob), 0);
+        let copies: Vec<_> = store
+            .keys_under(&format!("ops/forks/{}/", bob.my_id()))
+            .await
+            .into_iter()
+            .filter(|key| !key.contains("-junk-"))
+            .collect();
+        assert_eq!(copies.len(), 1, "{copies:?}");
+    }
+
+    /// Several copies of one proof are listed; a reader downloads one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pass_downloads_one_copy_of_a_proof() {
+        let root = tempfile::tempdir().unwrap();
+        let (store, bucket, admin, bob, carol) = on_a_flaky_store(root.path()).await;
+        let (one, other) = two_versions(&admin, &bob);
+        let proof = postcard::to_stdvec(&(one.clone(), other)).unwrap();
+        for _ in 0..3 {
+            bucket
+                .put_fork_proof(&bob.me(), one.seq, proof.clone())
+                .await
+                .unwrap();
+        }
+
+        carol.sync().await;
+
+        assert!(carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
+        assert_eq!(proof_downloads(&store, &bob), 1);
+    }
+
+    /// In a bucket without a lock, junk put over the copy a holder counts
+    /// on, even junk nobody can download, holds the proof back only until
+    /// the holder's next pass, which puts up a new copy, once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn junk_put_over_a_holders_copy_doesnt_keep_the_proof_out() {
+        let root = tempfile::tempdir().unwrap();
+        let (store, bucket, admin, bob, carol) = on_a_flaky_store(root.path()).await;
+        let (one, other) = two_versions(&admin, &bob);
+        admin.receive(one.clone()).unwrap();
+        admin.receive(other).unwrap();
+        admin.sync().await;
+        let copy = store
+            .keys_under(&format!("ops/forks/{}/", bob.my_id()))
+            .await
+            .pop()
+            .unwrap();
+        bucket.put_raw(&copy, b"junk".to_vec()).await.unwrap();
+        store.unreadable.lock().unwrap().insert(copy.clone());
+
+        for _ in 0..3 {
+            admin.sync().await;
+        }
+        carol.sync().await;
+
+        assert!(carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
+        let copies = store.keys_under(&format!("ops/forks/{}/", bob.my_id())).await;
+        assert_eq!(copies.len(), 2, "{copies:?}");
     }
 }

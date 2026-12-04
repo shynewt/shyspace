@@ -6,7 +6,7 @@
 //! the author signed, not just in their encryption, which anyone holding the
 //! epoch key could redo.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 
 use anyhow::Result;
 use bytes::Bytes;
@@ -17,22 +17,29 @@ use tracing::warn;
 use super::receive::{AuthorKey, MAX_PENDING_EPOCHS_AHEAD, author_epoch_key};
 use crate::{
     crypto,
-    ops::Envelope,
+    ops::{Envelope, now_ms},
     storage::CheckedFork,
     transport::bucket::{ListedProof, MAX_FORK_PROOF_BYTES},
     views::Change,
     workspace::{State, Workspace},
 };
 
-/// Bytes of new fork proof objects fetched a pass, smallest first, and at
-/// least one: each object is fetched once, ever, so this only spreads out
-/// the work junk listed under many names costs.
-const PROOF_BYTES_PER_PASS: u64 = MAX_FORK_PROOF_BYTES;
+/// New fork proof objects fetched a pass, oldest first, and at least one.
+/// Each is fetched once, ever, so this only spreads out the work junk
+/// listed under many names costs; oldest first, junk put after a proof
+/// can't hold it back.
 const PROOF_FETCHES_PER_PASS: usize = 1_000;
-/// Downloads of one proof object that may fail in a run before it waits
-/// for the next run: a failure is never taken as an answer, as the network
-/// may be to blame.
-const PROOF_FETCH_TRIES: u32 = 3;
+const PROOF_BYTES_PER_PASS: u64 = MAX_FORK_PROOF_BYTES;
+/// Objects whose downloads failed before, tried again a pass, once their
+/// wait is over, fewest failures first. A failure is never taken as an
+/// answer: the network may be to blame.
+const PROOF_RETRIES_PER_PASS: usize = 20;
+
+enum Fetched {
+    Bytes(Bytes),
+    Gone,
+    Failed,
+}
 
 /// Two versions of one op, each one byte-for-byte as it arrived.
 #[derive(Serialize, Deserialize)]
@@ -90,43 +97,30 @@ impl Workspace {
         }
     }
 
-    /// Learns the forks proved in the bucket, and puts there the proofs of
-    /// ours it lacks (also bringing back any that went missing). Each object
-    /// is fetched once, ever: its name is new for every copy put, and what
-    /// it held is remembered in the store, so junk under many names costs
-    /// one download each. Smallest first, a share of bytes a pass.
+    /// Learns the forks proved in the bucket, and makes sure each fork we
+    /// know of has a proof there. Objects of forks we already know are
+    /// never fetched, so junk named after a proof we hold costs us nothing.
     pub(super) async fn share_forks(&self) -> Result<()> {
-        let bucket = self.bucket();
-        let mut listed = bucket.fork_proofs().await?;
-        listed.sort_by_key(|listing| listing.size);
-        let mut bytes_left = PROOF_BYTES_PER_PASS;
-        let mut fetches_left = PROOF_FETCHES_PER_PASS;
-        let mut has_fetched = false;
+        let listed = self.bucket().fork_proofs().await?;
         let mut proved = Vec::new();
-        for listing in &listed {
+        let mut proved_slots = HashSet::new();
+        for listing in self.proof_objects_to_fetch(&listed)? {
             let ListedProof {
                 author, seq, path, ..
             } = listing;
-            let should_fetch = {
-                let store = &self.state().store;
-                !store.is_forked(author, *seq)? && store.should_fetch_fork_proof(path)?
-            };
-            if !should_fetch || self.has_failed_too_often(listing) {
+            if proved_slots.contains(&(*author, *seq)) {
                 continue;
             }
-            if fetches_left == 0 || (has_fetched && listing.size > bytes_left) {
-                continue;
-            }
-            has_fetched = true;
-            fetches_left -= 1;
-            bytes_left = bytes_left.saturating_sub(listing.size);
-            let Some(proof) = self.fetch_fork_proof(listing).await? else {
+            let Fetched::Bytes(proof) = self.fetch_fork_proof(listing).await? else {
                 continue;
             };
             let state = self.state();
             match judge(&state, author, *seq, &proof)? {
                 Verdict::Forked => {
-                    self.found_ours(listing);
+                    proved_slots.insert((*author, *seq));
+                    state
+                        .store
+                        .put_fork_proof_copy(author, *seq, path, Some(&listing.version))?;
                     proved.push(CheckedFork {
                         author: *author,
                         seq: *seq,
@@ -146,59 +140,80 @@ impl Workspace {
                 self.emit(change);
             }
         }
-        self.put_back_fork_proofs(&listed).await
+        self.put_up_missing_fork_proofs(&listed).await
     }
 
-    /// Puts each of our proofs in the bucket unless an object listed for it
-    /// (one named after its hash) holds exactly it. Each such object is
-    /// checked once: one found holding it is remembered for this run, one
-    /// that doesn't is remembered in the store. One that can't be put
+    /// This pass's share of the objects that might prove a fork we don't
+    /// know yet: never-tried ones oldest first, up to a count and a size,
+    /// then a few that failed before and whose wait is over.
+    fn proof_objects_to_fetch<'a>(&self, listed: &'a [ListedProof]) -> Result<Vec<&'a ListedProof>> {
+        let now = now_ms()?;
+        let store = &self.state().store;
+        let failures = store.fork_proof_failures()?;
+        let mut untried = Vec::new();
+        let mut retries = Vec::new();
+        for listing in listed {
+            if store.is_forked(&listing.author, listing.seq)?
+                || !store.should_fetch_fork_proof(&listing.path)?
+            {
+                continue;
+            }
+            if listing.size > MAX_FORK_PROOF_BYTES {
+                store.mark_fork_proof_checked(&listing.path, None)?;
+                continue;
+            }
+            match failures.get(&listing.path) {
+                None => untried.push(listing),
+                Some(failed) if failed.retry_after_ms <= now => retries.push((failed.count, listing)),
+                Some(_) => {}
+            }
+        }
+        untried.sort_by(|one, other| (one.modified_ms, &one.path).cmp(&(other.modified_ms, &other.path)));
+        retries.sort_by(|(one_count, one), (other_count, other)| {
+            (one_count, one.modified_ms, &one.path).cmp(&(other_count, other.modified_ms, &other.path))
+        });
+        let mut picked = Vec::new();
+        let mut bytes_left = PROOF_BYTES_PER_PASS;
+        for listing in untried {
+            if picked.len() == PROOF_FETCHES_PER_PASS || (!picked.is_empty() && listing.size > bytes_left) {
+                break;
+            }
+            bytes_left = bytes_left.saturating_sub(listing.size);
+            picked.push(listing);
+        }
+        picked.extend(
+            retries
+                .into_iter()
+                .take(PROOF_RETRIES_PER_PASS)
+                .map(|(_, listing)| listing),
+        );
+        Ok(picked)
+    }
+
+    /// Puts up a new copy of each fork's proof unless the object last known
+    /// to hold one still does: listed at the version we knew, or, listed at
+    /// another, found holding a proof when fetched. One that can't be put
     /// doesn't stop the others; the first error is returned at the end.
-    async fn put_back_fork_proofs(&self, listed: &[ListedProof]) -> Result<()> {
-        let bucket = self.bucket();
+    async fn put_up_missing_fork_proofs(&self, listed: &[ListedProof]) -> Result<()> {
         let known = self.state().store.fork_proofs()?;
         let mut first_failure = None;
         for (author, seq, proof) in known {
-            let hash = blake3::hash(&proof).to_hex();
-            let copies: Vec<&ListedProof> = listed
-                .iter()
-                .filter(|listing| listing.author == author && listing.seq == seq)
-                .filter(|listing| {
-                    listing
-                        .path
-                        .rsplit('/')
-                        .next()
-                        .is_some_and(|name| name.starts_with(hash.as_str()))
-                })
-                .collect();
-            let mut is_there = copies.iter().any(|listing| self.is_ours(listing));
-            for listing in copies {
-                if is_there {
-                    break;
-                }
-                if !self.state().store.should_fetch_fork_proof(&listing.path)?
-                    || self.has_failed_too_often(listing)
-                {
+            let is_up = match self.is_fork_proof_up(listed, &author, seq).await {
+                Ok(is_up) => is_up,
+                Err(error) => {
+                    first_failure.get_or_insert(error);
                     continue;
                 }
-                match self.fetch_fork_proof(listing).await? {
-                    Some(stored) if *stored == proof => {
-                        self.found_ours(listing);
-                        is_there = true;
-                    }
-                    Some(_) => self.state().store.mark_fork_proof_checked(&listing.path, None)?,
-                    None => {}
-                }
-            }
-            if is_there {
+            };
+            if is_up {
                 continue;
             }
-            match bucket.put_fork_proof(&author, seq, proof).await {
-                Ok((path, Some(version))) => {
-                    self.seen_fork_proofs().insert(path, version);
+            match self.bucket().put_fork_proof(&author, seq, proof).await {
+                Ok((path, version)) => {
+                    self.state()
+                        .store
+                        .put_fork_proof_copy(&author, seq, &path, version.as_deref())?;
                 }
-                // Without a version to know it by, it's checked next time.
-                Ok((_, None)) => {}
                 Err(error) => {
                     first_failure.get_or_insert(error);
                 }
@@ -207,58 +222,61 @@ impl Workspace {
         first_failure.map_or(Ok(()), Err)
     }
 
-    /// The object's bytes, or `None` if there are none to judge: gone or
-    /// larger than any proof (remembered in the store, as it will never be
-    /// read), or failing to download (counted for this run only).
-    async fn fetch_fork_proof(&self, listing: &ListedProof) -> Result<Option<Bytes>> {
+    async fn is_fork_proof_up(&self, listed: &[ListedProof], author: &PublicKey, seq: u64) -> Result<bool> {
+        let Some((path, version)) = self.state().store.fork_proof_copy(author, seq)? else {
+            return Ok(false);
+        };
+        let Some(listing) = listed.iter().find(|listing| listing.path == path) else {
+            return Ok(false);
+        };
+        if version.as_ref() == Some(&listing.version) {
+            return Ok(true);
+        }
+        // Written again since (never by us: each copy we put has a new
+        // name), or the bucket names versions differently when listing than
+        // when putting: what it holds now decides, and if that can't be
+        // read, a new copy goes up.
+        let Fetched::Bytes(stored) = self.fetch_fork_proof(listing).await? else {
+            return Ok(false);
+        };
+        let state = self.state();
+        let holds_a_proof = matches!(judge(&state, author, seq, &stored)?, Verdict::Forked);
+        if holds_a_proof {
+            state
+                .store
+                .put_fork_proof_copy(author, seq, &path, Some(&listing.version))?;
+        }
+        Ok(holds_a_proof)
+    }
+
+    /// Downloads a proof object. One that's gone is remembered for good, as
+    /// names are never reused; a failure is counted in the store, to be
+    /// tried again later.
+    async fn fetch_fork_proof(&self, listing: &ListedProof) -> Result<Fetched> {
         match self.bucket().fork_proof(&listing.path).await {
-            Ok(Some(proof)) => Ok(Some(proof)),
+            Ok(Some(proof)) => {
+                self.state().store.forget_fork_proof_failures(&listing.path)?;
+                Ok(Fetched::Bytes(proof))
+            }
             Ok(None) => {
-                self.state().store.mark_fork_proof_checked(&listing.path, None)?;
-                Ok(None)
+                let store = &self.state().store;
+                store.forget_fork_proof_failures(&listing.path)?;
+                store.mark_fork_proof_checked(&listing.path, None)?;
+                Ok(Fetched::Gone)
             }
             // Anyone with the bucket keys can put one a plain GET is
-            // refused; it waits for the next run after a few tries.
+            // refused; it waits longer after each failure.
             Err(error) => {
                 warn!(
                     "passing over the fork proof {} for now: it can't be fetched: {error:#}",
                     listing.path
                 );
-                let mut failures = self.fork_proof_failures();
-                let count = failures.entry(listing.path.clone()).or_insert(0);
-                *count = count.saturating_add(1);
-                Ok(None)
+                self.state()
+                    .store
+                    .note_fork_proof_failure(&listing.path, now_ms()?)?;
+                Ok(Fetched::Failed)
             }
         }
-    }
-
-    fn has_failed_too_often(&self, listing: &ListedProof) -> bool {
-        self.fork_proof_failures()
-            .get(&listing.path)
-            .is_some_and(|count| *count >= PROOF_FETCH_TRIES)
-    }
-
-    fn fork_proof_failures(&self) -> std::sync::MutexGuard<'_, HashMap<String, u32>> {
-        self.inner
-            .fork_proof_failures
-            .lock()
-            .expect("fork proof failures lock poisoned by an earlier panic")
-    }
-
-    fn is_ours(&self, listing: &ListedProof) -> bool {
-        self.seen_fork_proofs().get(&listing.path) == Some(&listing.version)
-    }
-
-    fn found_ours(&self, listing: &ListedProof) {
-        self.seen_fork_proofs()
-            .insert(listing.path.clone(), listing.version.clone());
-    }
-
-    fn seen_fork_proofs(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
-        self.inner
-            .seen_fork_proofs
-            .lock()
-            .expect("fork proofs lock poisoned by an earlier panic")
     }
 
     fn record_forks(&self, state: &State, forks: &[CheckedFork]) -> Result<Vec<Change>> {

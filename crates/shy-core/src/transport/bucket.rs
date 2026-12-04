@@ -338,6 +338,9 @@ pub struct ListedProof {
     /// Changes whenever the object is written again.
     pub version: String,
     pub size: u64,
+    /// When the bucket last wrote it, by the bucket's clock: whoever puts
+    /// an object can't set it.
+    pub modified_ms: i64,
 }
 /// Two versions as large as a segment may hold, and their framing.
 pub const MAX_FORK_PROOF_BYTES: u64 = 2 * MAX_OBJECT_SIZE + 4096;
@@ -622,6 +625,7 @@ impl Bucket {
                     path: meta.location.to_string(),
                     version,
                     size: meta.size,
+                    modified_ms: meta.last_modified.timestamp_millis(),
                 });
             }
         }
