@@ -42,7 +42,9 @@ struct ChannelView: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            Composer(placeholder: "Message \(title)", box: model.box, screenProblem: model.problem)
+            GatedComposer(gate: model.writeGate, title: title) {
+                Composer(placeholder: "Message \(title)", box: model.box, screenProblem: model.problem)
+            }
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)

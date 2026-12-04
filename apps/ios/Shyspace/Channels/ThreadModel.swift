@@ -14,6 +14,7 @@ final class ThreadModel {
     private(set) var isGone = false
     /// Why the thread couldn't load or be marked read.
     private(set) var problem: String?
+    private(set) var writeGate = WriteGate.open
     let box: MessageBox
     @ObservationIgnored private let workspace: ShyWorkspace
     @ObservationIgnored private let channelId: String
@@ -35,7 +36,7 @@ final class ThreadModel {
             switch change {
             case .messages(let channel) where channel == channelId:
                 await reload()
-            case .sync:
+            case .channels, .members, .sync:
                 await reload()
             default:
                 continue
@@ -59,6 +60,7 @@ final class ThreadModel {
             root = thread.first
             replies = Array(thread.dropFirst())
             box.stopEditingUnlessAmong(thread)
+            writeGate = try await workspace.writeGate(of: channelId)
             problem = nil
         } catch let threadFailure {
             await explain(threadFailure)

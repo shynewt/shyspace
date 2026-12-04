@@ -51,7 +51,9 @@ struct ThreadView: View {
             .defaultScrollAnchor(.bottom)
             .defaultScrollAnchor(.bottom, for: .sizeChanges)
             .safeAreaInset(edge: .bottom) {
-                Composer(placeholder: "Reply…", box: model.box, screenProblem: model.problem)
+                GatedComposer(gate: model.writeGate, title: channelTitle) {
+                    Composer(placeholder: "Reply…", box: model.box, screenProblem: model.problem)
+                }
             }
         } else if model.isLoading {
             ProgressView()

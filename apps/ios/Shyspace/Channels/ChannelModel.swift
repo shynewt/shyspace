@@ -9,6 +9,7 @@ final class ChannelModel {
     private(set) var isLoading = true
     /// Why the messages couldn't load or be marked read.
     private(set) var problem: String?
+    private(set) var writeGate = WriteGate.open
     let box: MessageBox
     @ObservationIgnored private let workspace: ShyWorkspace
     @ObservationIgnored private let channelId: String
@@ -28,7 +29,7 @@ final class ChannelModel {
             switch change {
             case .messages(let channel) where channel == channelId:
                 await reload()
-            case .sync:
+            case .channels, .members, .sync:
                 await reload()
             default:
                 continue
@@ -49,6 +50,7 @@ final class ChannelModel {
         do {
             messages = try await workspace.shown(workspace.messages(channel: channelId, before: nil, limit: Self.pageSize))
             box.stopEditingUnlessAmong(messages)
+            writeGate = try await workspace.writeGate(of: channelId)
             problem = nil
         } catch {
             problem = reason(of: error)

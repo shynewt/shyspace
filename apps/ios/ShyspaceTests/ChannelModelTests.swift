@@ -19,6 +19,7 @@ struct ChannelModelTests {
         try await eventually("the message to show") { !model.messages.isEmpty }
         #expect(model.messages.map(\.text) == ["lunch at noon?"])
         #expect(model.messages.first?.authorName == "Ada")
+        #expect(model.writeGate == .open)
         following.cancel()
         try await core.close()
     }
