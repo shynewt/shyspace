@@ -1,4 +1,4 @@
-.PHONY: image debug release test unit check screens device-test gradle dependency-checksums wrapper debug-keystore clean
+.PHONY: image debug release release-keystore signed-release sign-release test unit check screens device-test gradle dependency-checksums wrapper debug-keystore clean
 
 # Everything builds inside a container, so the host needs no JDK, Android SDK, NDK or Android
 # Rust targets. The whole repository is mounted, since the app builds the Rust core.
@@ -52,6 +52,35 @@ release: image
 	$(call gradle,assembleRelease -PversionName=$(VERSION) -PversionCode=$(shell ./version-code.sh "$(VERSION)"))
 	$(RUN) $(BUILD_TOOLS)/zipalign -c -P 16 4 $(RELEASE_APK)
 	@ls -lh $(RELEASE_APK)
+
+# The release signing key lives outside the repository, backed up with its password; only the
+# person who makes releases holds it. The containers below see only that one file.
+KEYSTORE ?= $(HOME)/.local/share/shyspace-signing/android-release.p12
+KEYSTORE_PATH = $(abspath $(KEYSTORE))
+# As the invoking user under Docker too, so the key and what's signed stay theirs to read.
+SIGNING = $(CONTAINER) run --rm -i $(TTY) --security-opt label=disable \
+	$(if $(findstring podman,$(shell $(CONTAINER) --version 2>/dev/null)),,--user $(HOST_UID):$(HOST_GID)) \
+	-v $(REPO):/repo -w /repo/apps/android
+
+# Makes the key at KEYSTORE, asking for its password, and writes its certificate's SHA-256 to
+# release-cert.sha256 to commit.
+release-keystore: image
+	@case "$(KEYSTORE_PATH)/" in "$(REPO)"/*) echo "keep the key outside the repository"; exit 1;; esac
+	mkdir -p -m 700 $(dir $(KEYSTORE_PATH))
+	$(SIGNING) -v $(dir $(KEYSTORE_PATH)):/keys $(IMAGE) ./new-release-key.sh /keys/$(notdir $(KEYSTORE_PATH))
+
+# The release APK of VERSION, built and signed with the key at KEYSTORE.
+signed-release: release
+	$(MAKE) sign-release
+
+# Signs the release APK already built for VERSION: shyspace-VERSION-android.apk and its .sha256,
+# beside the unsigned one. The password comes from ANDROID_KEYSTORE_PASSWORD, or is asked for.
+sign-release: image
+	@test -n "$(VERSION)" || { echo "make sign-release VERSION=0.1.6"; exit 1; }
+	@./version-code.sh "$(VERSION)" >/dev/null
+	@test -r "$(KEYSTORE_PATH)" || { echo "no signing key at $(KEYSTORE_PATH)"; exit 1; }
+	$(SIGNING) -v $(KEYSTORE_PATH):/keys/android-release.p12:ro -e ANDROID_KEYSTORE_PASSWORD $(IMAGE) \
+		./sign-release.sh $(VERSION) $(BUILD_TOOLS)
 
 test: image
 	$(call gradle,testDebugUnitTest)

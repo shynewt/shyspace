@@ -148,6 +148,26 @@ gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --env release
 cat ~/.tauri/shyspace-updater.key.pub
 ```
 
+### The Android app
+
+The release workflow builds the Android release APK on every run, unsigned. Once the repository variable `SHIP_ANDROID` is `true`, a tag's build then signs it with the release key (`make sign-release`, which fails unless the APK carries the certificate in `apps/android/release-cert.sha256`) and attaches `shyspace-<version>-android.apk`, its `.sha256`, and a copy named `shyspace-android.apk` for `releases/latest/download/` links and apps like Obtainium.
+
+The release key is made once, by the person who makes releases. Every release must be signed with it: Android installs an update only over an app signed with the same key, so without it no phone can update again, short of uninstalling, which deletes its workspaces. Back the file and its password up together, somewhere safe, before anything else; on another computer, put the backup back in `~/.local/share/shyspace-signing/` rather than making a new key (`make release-keystore` refuses while `release-cert.sha256` is committed). Run these in a terminal, since two of them ask for the password:
+
+```sh
+# 1. The key, in ~/.local/share/shyspace-signing/ (never in the repository); it asks for a
+#    password twice, and writes the certificate's SHA-256 to apps/android/release-cert.sha256.
+make -C apps/android release-keystore
+# 2. Commit apps/android/release-cert.sha256: signing checks every APK against it.
+# 3. The key and its password, as secrets of the `release` environment (the second one asks).
+base64 -w0 ~/.local/share/shyspace-signing/android-release.p12 | gh secret set ANDROID_KEYSTORE_BASE64 --env release
+gh secret set ANDROID_KEYSTORE_PASSWORD --env release
+# 4. When the phones ship: from the next tag on, releases carry the signed APK.
+gh variable set SHIP_ANDROID --body true
+```
+
+To try a signed build on a phone first, `make -C apps/android signed-release VERSION=0.1.6` builds and signs it locally (it asks for the password) as `apps/android/app/build/outputs/apk/release/shyspace-0.1.6-android.apk`. Anyone can check a downloaded APK with `apksigner verify --print-certs shyspace-android.apk`: its certificate SHA-256 must match `release-cert.sha256`.
+
 ## Building the macOS app by hand
 
 The release workflow builds the `.dmg`, but anyone with a Mac (Apple Silicon) can also build it, for example to try a branch. It takes about 15 minutes the first time, mostly installing tools and compiling.
