@@ -233,23 +233,7 @@ async fn an_outsiders_beacon_doesnt_get_them_heard() {
     sync_all(&[&ada.workspace, &bob.workspace, &carol.workspace]).await;
     ada.workspace.join_huddle(&plans, false).unwrap();
 
-    // Carol's own app could sign a beacon for a channel she isn't in.
-    let carol_inner = &carol.workspace.inner;
-    let forged = Beacon::sign(
-        &carol_inner.identity,
-        &carol_inner.config.workspace_id,
-        BeaconBody {
-            member: carol.workspace.me(),
-            endpoint: carol.workspace.me(),
-            channel: plans.clone(),
-            session: [9; 16],
-            seq: 0,
-            sent_ms: now_ms().unwrap(),
-            state: joined_state(),
-            media_wire: MEDIA_WIRE,
-        },
-    )
-    .unwrap();
+    let forged = outsiders_beacon(&carol.workspace, &plans);
     let error = ada
         .workspace
         .receive_beacon(&forged, Via::Direct(carol.workspace.me()))
@@ -257,6 +241,48 @@ async fn an_outsiders_beacon_doesnt_get_them_heard() {
     assert!(format!("{error:#}").contains("may not be in this huddle"));
     assert!(ada.media.peers().is_empty());
     assert_eq!(in_huddle(&bob.workspace, &plans), Vec::<String>::new());
+}
+
+/// Someone outside a DM can work out its id and send the two people's
+/// devices a beacon signed by their own app: it's never heard, nor rings.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_outsiders_beacon_in_a_dm_doesnt_get_them_heard() {
+    let (_root, [ada, bob, carol]) = three_members().await;
+    let dm = ada.workspace.open_dm(&[bob.workspace.my_id()]).unwrap();
+    sync_all(&[&ada.workspace, &bob.workspace, &carol.workspace]).await;
+    ada.workspace.join_huddle(&dm, false).unwrap();
+
+    let forged = outsiders_beacon(&carol.workspace, &dm);
+    for member in [&ada, &bob] {
+        let error = member
+            .workspace
+            .receive_beacon(&forged, Via::Direct(carol.workspace.me()))
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("may not be in this huddle"));
+    }
+    assert!(ada.media.peers().is_empty());
+    assert_eq!(bob.media.rings_playing(), 0);
+    assert_eq!(in_huddle(&bob.workspace, &dm), Vec::<String>::new());
+}
+
+/// A beacon `outsider`'s own app signs for `channel`, which they may not
+/// be in.
+fn outsiders_beacon(outsider: &Workspace, channel: &str) -> Beacon {
+    Beacon::sign(
+        &outsider.inner.identity,
+        &outsider.inner.config.workspace_id,
+        BeaconBody {
+            member: outsider.me(),
+            endpoint: outsider.me(),
+            channel: channel.to_owned(),
+            session: [9; 16],
+            seq: 0,
+            sent_ms: now_ms().unwrap(),
+            state: joined_state(),
+            media_wire: MEDIA_WIRE,
+        },
+    )
+    .unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -952,6 +978,78 @@ async fn answering_a_call_from_a_phone_lets_its_person_ring_again() {
 
     call_from(bob);
     assert_eq!(ada_media.rings_playing(), 1, "Bob may ring again");
+}
+
+/// Calls answered on one of someone's devices let the caller ring all of
+/// them again: the limit on alerts counts unanswered calls to the person.
+#[tokio::test(flavor = "multi_thread")]
+async fn calls_answered_on_the_laptop_let_the_phone_ring_again() {
+    let devices = bob_on_two_devices().await;
+    let TwoDevices {
+        ada,
+        bob,
+        phone,
+        phone_media,
+        ..
+    } = &devices;
+    let dm = ada_and_bobs_dm(&devices).await;
+
+    for call in 0..=CALLER_ALERTS {
+        ada.join_huddle(&dm, false).unwrap();
+        carry(ada, &[bob, phone], Via::Direct(ada.me()));
+        assert_eq!(phone_media.rings_playing(), 1, "call {call}");
+        bob.join_huddle(&dm, false).unwrap();
+        carry(bob, &[ada, phone], Via::Direct(bob.me()));
+        bob.leave_huddle().unwrap();
+        carry(bob, &[ada, phone], Via::Direct(bob.me()));
+        ada.leave_huddle().unwrap();
+        carry(ada, &[bob, phone], Via::Direct(ada.me()));
+    }
+}
+
+/// Two of someone's devices in one call don't exchange audio, which would
+/// echo: each hears only the others.
+#[tokio::test(flavor = "multi_thread")]
+async fn my_two_devices_in_one_call_dont_hear_each_other() {
+    let TwoDevices {
+        ada,
+        ada_media,
+        bob,
+        bob_media,
+        phone,
+        phone_media,
+        general,
+        ..
+    } = bob_on_two_devices().await;
+    all_join(&[&ada, &bob, &phone], &general);
+
+    let heard_by = |media: &FakeMedia| media.peers().into_keys().collect::<Vec<_>>();
+    assert_eq!(heard_by(&bob_media), [ada.me()]);
+    assert_eq!(heard_by(&phone_media), [ada.me()]);
+    assert_eq!(heard_by(&ada_media).len(), 2, "Ada hears both of Bob's devices");
+}
+
+/// A new device can't be in calls while it only reads, and says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_not_added_yet_is_told_it_can_join_calls_once_added() {
+    let (root, bucket, _admin, bob) = admin_and_bob().await;
+    let general = channel_id(&bob, "general");
+    let device = super::linking::app_on_new_device(root.path(), &bucket);
+    let code = bob.create_test_link_code().unwrap();
+    let crate::workspace::CheckOnNewDevice::Code(shown) =
+        super::linking::begin_in_app(&device, &bob, &code).await
+    else {
+        panic!("the number to show");
+    };
+    bob.confirm_link(&shown).await.unwrap();
+    let reading = device.wait_for_link_handover().await.unwrap();
+
+    let refused = reading.join_huddle(&general, false).unwrap_err();
+
+    assert_eq!(
+        refused.to_string(),
+        "This device can join calls once your workspace adds it."
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

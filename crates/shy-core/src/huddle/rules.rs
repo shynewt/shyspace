@@ -63,16 +63,19 @@ pub fn huddle_members(
     }))
 }
 
-/// The devices this device exchanges audio with: every other verified
-/// participant who may be in the huddle, at the path their session names.
+/// The devices this device exchanges audio with: every verified participant
+/// who may be in the huddle, at the path their session names, but for
+/// `my_devices` (this one and its person's others, which would echo).
 pub fn hearing_set(
     roster: &[Participant],
-    my_device: &PublicKey,
+    my_devices: &[PublicKey],
     allowed: &[PublicKey],
 ) -> BTreeMap<PublicKey, String> {
     roster
         .iter()
-        .filter(|participant| participant.endpoint != *my_device && allowed.contains(&participant.member))
+        .filter(|participant| {
+            !my_devices.contains(&participant.member) && allowed.contains(&participant.member)
+        })
         .take(MAX_LINKS)
         .map(|participant| {
             (
@@ -107,9 +110,21 @@ mod tests {
     fn you_hear_the_others_who_may_be_there_and_not_yourself() {
         let [me, bob, carol] = [(); 3].map(|()| SecretKey::generate().public());
         let roster = [participant(&me, 1), participant(&bob, 2), participant(&carol, 3)];
-        let heard = hearing_set(&roster, &me, &[me, bob]);
+        let heard = hearing_set(&roster, &[me], &[me, bob]);
         assert_eq!(heard.keys().copied().collect::<Vec<_>>(), [bob]);
         assert_eq!(heard[&bob], media_path_name(&bob, &[2; 16]));
+    }
+
+    #[test]
+    fn you_dont_hear_your_own_other_devices() {
+        let [me, my_phone, bob] = [(); 3].map(|()| SecretKey::generate().public());
+        let roster = [
+            participant(&me, 1),
+            participant(&my_phone, 2),
+            participant(&bob, 3),
+        ];
+        let heard = hearing_set(&roster, &[me, my_phone], &[me, my_phone, bob]);
+        assert_eq!(heard.keys().copied().collect::<Vec<_>>(), [bob]);
     }
 
     #[test]
@@ -119,6 +134,6 @@ mod tests {
             .map(|_| SecretKey::generate().public())
             .collect();
         let roster: Vec<Participant> = crowd.iter().map(|member| participant(member, 1)).collect();
-        assert_eq!(hearing_set(&roster, &me, &crowd).len(), MAX_LINKS);
+        assert_eq!(hearing_set(&roster, &[me], &crowd).len(), MAX_LINKS);
     }
 }

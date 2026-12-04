@@ -298,6 +298,10 @@ impl Workspace {
 
     /// Joins `channel`'s huddle, leaving any other first.
     pub fn join_huddle(&self, channel: &str, muted: bool) -> Result<()> {
+        ensure!(
+            !self.is_reading_only(),
+            "This device can join calls once your workspace adds it."
+        );
         let media = self
             .inner
             .huddle_media
@@ -651,9 +655,29 @@ impl Workspace {
         };
         self.after_roster_change(expired.channels)?;
         self.after_roster_change(received?.channels)?;
+        self.note_if_answered_elsewhere(&body.channel, &body.member, &allowed)?;
         if is_start {
             self.ring_if_wanted(&body.channel, &body.member, body.seq == 0)?;
         }
+        Ok(())
+    }
+
+    /// A beacon from `device`, one of this person's others, in a DM's call
+    /// means the person took it: its callers may alert this device again.
+    fn note_if_answered_elsewhere(
+        &self,
+        channel: &str,
+        device: &PublicKey,
+        allowed: &[PublicKey],
+    ) -> Result<()> {
+        if private_kind(channel) != Some(PrivateKind::Dm) {
+            return Ok(());
+        }
+        let persons = persons_of(&self.state().store, allowed)?;
+        if persons.get(device) != Some(&self.my_person()) {
+            return Ok(());
+        }
+        self.huddles().answer(channel, &persons);
         Ok(())
     }
 
@@ -811,7 +835,14 @@ impl Workspace {
             // Removed from the channel, or it's gone.
             return Ok(Audience::Lost(session));
         };
-        let heard = hearing_set(&roster, &me, &allowed);
+        let my_person = self.my_person();
+        let my_devices: Vec<PublicKey> = persons
+            .iter()
+            .filter(|(_, person)| **person == my_person)
+            .map(|(device, _)| *device)
+            .chain([me])
+            .collect();
+        let heard = hearing_set(&roster, &my_devices, &allowed);
         let was_speaking = mine.speaking_persons();
         mine.links.retain(|peer, _| heard.contains_key(peer));
         mine.speaking.retain(|peer| heard.contains_key(peer));
@@ -819,7 +850,6 @@ impl Workspace {
         // A speaking device that left while another of its person's stays
         // changes what the person is doing; nobody else would say so.
         let is_speaking = mine.speaking_persons();
-        let my_person = self.my_person();
         let speaking_changes: Vec<Change> = was_speaking
             .symmetric_difference(&is_speaking)
             .filter(|person| **person != my_person)
