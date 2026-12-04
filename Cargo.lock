@@ -9318,6 +9318,7 @@ dependencies = [
  "openmls_traits",
  "postcard",
  "pulldown-cmark",
+ "quick-xml 0.41.0",
  "rand",
  "reqwest",
  "rusqlite",

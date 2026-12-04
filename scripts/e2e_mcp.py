@@ -3,7 +3,8 @@
 
 An admin and a bot member talk over MCP. Checks joining, live delivery over
 gossip, page creation and search across members, then the admin linking a
-laptop of theirs by code and removing it.
+laptop of theirs by code and removing it, and restoring the admin, with junk
+in the bucket named so the S3 client can't read it.
 
 Needs a running S3-compatible bucket (see docs/development.md) and a built CLI
 (`cargo build -p shy-cli`). Settings come from the environment:
@@ -12,14 +13,20 @@ Needs a running S3-compatible bucket (see docs/development.md) and a built CLI
   E2E_DIR   working directory (default: .local/e2e, wiped on each run)
 """
 
+import datetime
+import hashlib
+import hmac
+import http.client
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -91,6 +98,60 @@ def member_args(name: str) -> list[str]:
     """A member's data directory and key file. Key files keep test runs out
     of the real system keychain."""
     return ["--dir", str(WORK_DIR / name), "--key-file", str(WORK_DIR / f"{name}.key")]
+
+
+def bucket_request(method: str, key: str = "", query: dict[str, str] | None = None) -> tuple[int, str]:
+    """One SigV4-signed request to the bucket for a key exactly as given,
+    which the S3 client in `shy` can't send for the names it can't read."""
+    settings = {**LOCAL_BUCKET, **os.environ}
+    endpoint = urllib.parse.urlsplit(settings["SHY_S3_ENDPOINT"])
+    region = settings.get("SHY_S3_REGION", "us-east-1")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    amz_date, date = now.strftime("%Y%m%dT%H%M%SZ"), now.strftime("%Y%m%d")
+    path = "/" + "/".join(urllib.parse.quote(part, safe="-_.~") for part in [settings["SHY_S3_BUCKET"], *key.split("/")])
+    canonical_query = "&".join(f"{urllib.parse.quote(name, safe='-_.~')}={urllib.parse.quote(value, safe='-_.~')}"
+                               for name, value in sorted((query or {}).items()))
+    body = b"junk" if method == "PUT" else b""
+    headers = {"host": endpoint.netloc, "x-amz-content-sha256": hashlib.sha256(body).hexdigest(), "x-amz-date": amz_date}
+    signed_headers = ";".join(sorted(headers))
+    canonical = "\n".join([method, path, canonical_query, "".join(f"{name}:{headers[name]}\n" for name in sorted(headers)),
+                           signed_headers, headers["x-amz-content-sha256"]])
+    scope = f"{date}/{region}/s3/aws4_request"
+    signing_key = ("AWS4" + settings["SHY_S3_SECRET_ACCESS_KEY"]).encode()
+    for part in (date, region, "s3", "aws4_request"):
+        signing_key = hmac.new(signing_key, part.encode(), hashlib.sha256).digest()
+    to_sign = "\n".join(["AWS4-HMAC-SHA256", amz_date, scope, hashlib.sha256(canonical.encode()).hexdigest()])
+    signature = hmac.new(signing_key, to_sign.encode(), hashlib.sha256).hexdigest()
+    headers["authorization"] = (f"AWS4-HMAC-SHA256 Credential={settings['SHY_S3_ACCESS_KEY_ID']}/{scope}, "
+                                f"SignedHeaders={signed_headers}, Signature={signature}")
+    connection_type = http.client.HTTPSConnection if endpoint.scheme == "https" else http.client.HTTPConnection
+    connection = connection_type(endpoint.netloc, timeout=30)
+    connection.request(method, path + (f"?{canonical_query}" if canonical_query else ""), body=body, headers=headers)
+    response = connection.getresponse()
+    return response.status, response.read().decode(errors="replace")
+
+
+def unreadable_names(workspace_id: str) -> list[str]:
+    """A name the S3 client can't read (a tab in it) in every folder sync
+    lists. Before the fix, one such object stopped every listing of its
+    folder for every device."""
+    status, listed = bucket_request("GET", query={"list-type": "2", "prefix": f"{workspace_id}/ops/", "delimiter": "/"})
+    check(status == 200, "listed the authors' folders in the bucket")
+    authors = re.findall(rf"<Prefix>{re.escape(workspace_id)}/ops/([0-9a-f]{{64}})/</Prefix>", listed)
+    folders = [f"ops/{author}" for author in authors] + [f"files/{author}" for author in authors]
+    folders += ["ops/forks", "heads", "mls/commit", "peers"]
+    return [f"{workspace_id}/{folder}/junk\tname" for folder in folders]
+
+
+def put_names(names: list[str]) -> None:
+    refused = [(status, refusal[:120]) for status, refusal in map(lambda name: bucket_request("PUT", name), names)
+               if status != 200]
+    check(not refused, f"put a name the S3 client can't read in each of the {len(names)} folders sync lists {refused}")
+
+
+def delete_names(names: list[str]) -> None:
+    statuses = [bucket_request("DELETE", name)[0] for name in names]
+    check(all(status in (200, 204) for status in statuses), f"deleted the unreadable names {statuses}")
 
 
 def check(condition: bool, message: str) -> None:
@@ -349,13 +410,30 @@ def main() -> int:
             joiner.kill()
         for member in members:
             member.close()
-    link_a_device()
-    kit = run_shy(*member_args("admin"), "recovery-kit").strip()
-    check(kit.startswith("shyrec1_"), "admin exported a recovery kit")
-    restored = run_shy(*member_args("admin-restored"), "restore", stdin=kit)
-    check("Restored the admin" in restored, "a new device restored the admin from the kit")
-    invites = run_shy(*member_args("admin-restored"), "invite", "list")
-    check("Accepted" in invites, "the restored admin still knows its invites")
+    workspace_id = json.loads((WORK_DIR / "admin/workspace.json").read_text())["workspace_id"]
+    unreadable = unreadable_names(workspace_id)
+    try:
+        put_names(unreadable)
+        link_a_device()
+        kit = run_shy(*member_args("admin"), "recovery-kit").strip()
+        check(kit.startswith("shyrec1_"), "admin exported a recovery kit")
+        restored = run_shy(*member_args("admin-restored"), "restore", stdin=kit)
+        check("Restored the admin" in restored, "a new device restored the admin from the kit")
+        invites = run_shy(*member_args("admin-restored"), "invite", "list")
+        check("Accepted" in invites, "the restored admin still knows its invites")
+        member = McpMember("admin-restored")
+        try:
+            deadline = time.monotonic() + DELIVERY_TIMEOUT_SECONDS
+            history = member.tool("read_messages", channel="general")
+            while "Hello from the laptop" not in history and time.monotonic() < deadline:
+                time.sleep(0.5)
+                history = member.tool("read_messages", channel="general")
+            check("Hello from the agent" in history and "Hello from the laptop" in history,
+                  "the restored admin reads every author's messages from the bucket, past names it can't read")
+        finally:
+            member.close()
+    finally:
+        delete_names(unreadable)
     print("all end-to-end checks passed")
     return 0
 

@@ -20,6 +20,7 @@ use iroh::PublicKey;
 use object_store::{
     GetOptions, ObjectStore, ObjectStoreExt, PutPayload,
     aws::AmazonS3Builder,
+    client::ReqwestConnector,
     path::Path,
     prefix::PrefixStore,
     signer::{Method, Signer},
@@ -256,6 +257,7 @@ impl BucketConfig {
             .with_bucket_name(&self.bucket)
             .with_access_key_id(&self.access_key_id)
             .with_secret_access_key(&self.secret_access_key)
+            .with_http_connector(readable_listings::ReadableListings(ReqwestConnector::default()))
             .build()
             .context("invalid bucket settings")?;
         let s3 = Arc::new(s3);
@@ -1009,6 +1011,8 @@ impl Bucket {
 }
 
 pub mod read_only;
+
+mod readable_listings;
 
 #[cfg(test)]
 pub(crate) mod probe;

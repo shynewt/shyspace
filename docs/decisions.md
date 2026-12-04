@@ -2,6 +2,9 @@
 
 Why things are the way they are. Add an entry when you make a choice that someone might later question. Newest first.
 
+## Listings drop names the S3 client can't read, in an HTTP connector (2026-12)
+`object_store` parses every name on a listing page and fails the whole page on one it can't read (an empty, `.` or `..` segment, or a control character), so one such object, which anyone with the bucket keys can put, would stop every listing of its folder for good. The bucket's connection goes through our own HTTP connector, `object_store`'s public hook for this, which cuts those entries out of listing replies before the client parses them. That fixes every listing in one place, with no change to callers; forking or patching `object_store`, or writing our own S3 client, would cost far more to keep up. The page is read with `quick-xml`, the version `object_store` already builds for the same job, rather than by hand.
+
 ## Notices about your devices: the inbox always, an alert only when new (2026-11)
 A device linked or removed shows in the inbox of the person's other devices until they mark it seen, and as a desktop alert when it arrives while the app runs, in every open workspace, shown or not. Notices already there when a workspace opens show only in its inbox: alerting them at every start would nag about the same change, and the inbox keeps them in sight. The notice is the defense against someone using one of the person's devices to link or remove others, so it never waits for the person to open that workspace or look in Settings.
 

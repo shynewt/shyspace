@@ -34,6 +34,8 @@ openmls_sqlite_storage = "0.3"
 openmls_traits = "0.6"
 postcard = { version = "1", features = ["use-std"] }
 pulldown-cmark = { version = "0.13", default-features = false }
+# The version object_store already uses to parse bucket listings.
+quick-xml = "0.41"
 rand = "0.10.4"
 reqwest = { version = "0.13", default-features = false }
 rusqlite = { version = "0.37", features = ["bundled-sqlcipher", "backup"] }
