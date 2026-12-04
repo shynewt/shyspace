@@ -3574,7 +3574,12 @@ async fn an_unreadable_copy_of_our_fork_proof_is_put_back() {
 
     let mut readable = 0;
     for path in store.keys_under(&format!("ops/forks/{}/", bob.my_id())).await {
-        readable += usize::from(matches!(bucket.fork_proof(&path).await, Ok(Some(_))));
+        readable += usize::from(matches!(
+            bucket
+                .fork_proof(&path, crate::transport::bucket::MAX_FORK_PROOF_BYTES)
+                .await,
+            Ok(Some(_))
+        ));
     }
     assert_eq!(readable, 1, "a readable copy is back");
 }
@@ -8803,9 +8808,8 @@ mod fork_proof_names {
         assert!(carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
     }
 
-    /// Junk names, even empty ones that sort before any real proof, cost
-    /// one download each, ever, also across a restart, and don't hold the
-    /// real proof back.
+    /// Junk names, even empty ones, cost one download each, ever, also
+    /// across a restart, and don't hold the real proof back.
     #[tokio::test(flavor = "multi_thread")]
     async fn junk_names_cost_one_download_each_ever() {
         let root = tempfile::tempdir().unwrap();
@@ -8945,8 +8949,8 @@ mod fork_proof_names {
     }
 
     /// Objects are fetched oldest first, by the bucket's clock, so junk put
-    /// after the proof, however much and however small, can't keep it out
-    /// of a pass.
+    /// after the proof, however much, however small and however it sorts by
+    /// name, can't keep it out of a pass.
     #[tokio::test(flavor = "multi_thread")]
     async fn junk_put_after_the_proof_cant_hold_it_back() {
         let root = tempfile::tempdir().unwrap();
@@ -8958,7 +8962,7 @@ mod fork_proof_names {
         admin.sync().await;
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         for index in 0..1_001 {
-            let name = format!("ops/forks/{}/{:020}/junk-{index}", bob.my_id(), one.seq);
+            let name = format!("ops/forks/{}/{:020}/0-junk-{index}", bob.my_id(), one.seq);
             bucket.put_raw(&name, Vec::new()).await.unwrap();
         }
 
@@ -9099,5 +9103,215 @@ mod fork_proof_names {
         assert!(carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
         let copies = store.keys_under(&format!("ops/forks/{}/", bob.my_id())).await;
         assert_eq!(copies.len(), 2, "{copies:?}");
+    }
+
+    /// A seq or an epoch too large for the store, in a name or inside a
+    /// proof, is refused like any junk; it never stops the pass, so other
+    /// proofs are still learned and put up.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn numbers_too_large_for_the_store_dont_stop_fork_proofs() {
+        let root = tempfile::tempdir().unwrap();
+        let (_store, bucket, admin, bob, carol) = on_a_flaky_store(root.path()).await;
+        let (one, other) = two_versions(&admin, &bob);
+        let huge_seq = format!("ops/forks/{}/{}/0-junk", bob.my_id(), u64::MAX);
+        bucket.put_raw(&huge_seq, b"junk".to_vec()).await.unwrap();
+        // Bob can sign two versions of an op at any seq, so that proof checks out.
+        let general = channel_id(&admin, "general");
+        let at_the_end = |text: &str| {
+            let mut forger = Forger::new(&bob);
+            forger.next_seq = u64::MAX - 1;
+            forger.seal_at(
+                1,
+                Op::Message {
+                    id: crate::ops::new_owned_id(&bob.me()),
+                    channel: general.clone(),
+                    text: text.into(),
+                    reply_to: None,
+                },
+            )
+        };
+        let signed_at_the_end = postcard::to_stdvec(&(at_the_end("one"), at_the_end("another"))).unwrap();
+        bucket
+            .put_fork_proof(&bob.me(), u64::MAX - 1, signed_at_the_end)
+            .await
+            .unwrap();
+        let mut far_off = other.clone();
+        far_off.epoch = u64::MAX;
+        let huge_epoch = postcard::to_stdvec(&(one.clone(), far_off)).unwrap();
+        let huge_epoch_name = format!("ops/forks/{}/{:020}/0-junk", bob.my_id(), one.seq);
+        bucket.put_raw(&huge_epoch_name, huge_epoch).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        admin.receive(one.clone()).unwrap();
+        admin.receive(other).unwrap();
+        carol.receive(one.clone()).unwrap();
+
+        admin.sync().await;
+        carol.sync().await;
+        carol.sync().await;
+
+        assert!(carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
+    }
+
+    /// A pass fetches up to two of the largest segments' worth of bytes, so
+    /// a large object put before the proof takes a pass to itself.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pass_fetches_a_bounded_number_of_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let (_store, bucket, admin, bob, carol) = on_a_flaky_store(root.path()).await;
+        let (one, other) = two_versions(&admin, &bob);
+        let large = vec![0; usize::try_from(crate::transport::bucket::MAX_FORK_PROOF_BYTES).unwrap()];
+        let name = format!("ops/forks/{}/{:020}/0-junk", bob.my_id(), one.seq);
+        bucket.put_raw(&name, large).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        admin.receive(one.clone()).unwrap();
+        admin.receive(other).unwrap();
+        carol.receive(one.clone()).unwrap();
+        admin.sync().await;
+
+        carol.sync().await;
+        assert!(!carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
+        carol.sync().await;
+
+        assert!(carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
+    }
+
+    /// An object listed larger than any proof is never downloaded.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_object_listed_larger_than_any_proof_is_never_downloaded() {
+        let root = tempfile::tempdir().unwrap();
+        let (store, bucket, admin, bob, carol) = on_a_flaky_store(root.path()).await;
+        let (one, _other) = two_versions(&admin, &bob);
+        let too_large = vec![0; usize::try_from(crate::transport::bucket::MAX_FORK_PROOF_BYTES + 1).unwrap()];
+        let name = format!("ops/forks/{}/{:020}/0-junk", bob.my_id(), one.seq);
+        bucket.put_raw(&name, too_large).await.unwrap();
+
+        carol.sync().await;
+        carol.sync().await;
+
+        assert_eq!(proof_downloads(&store, &bob), 0);
+    }
+
+    /// The copy a holder relies on, written again with a proof in it (or
+    /// listed under another form of version), is fetched once and still
+    /// counts: no new copy goes up.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_copy_written_again_with_the_proof_still_counts() {
+        let root = tempfile::tempdir().unwrap();
+        let (store, bucket, admin, bob, _carol) = on_a_flaky_store(root.path()).await;
+        let (one, other) = two_versions(&admin, &bob);
+        admin.receive(one).unwrap();
+        admin.receive(other).unwrap();
+        admin.sync().await;
+        let copy = store
+            .keys_under(&format!("ops/forks/{}/", bob.my_id()))
+            .await
+            .pop()
+            .unwrap();
+        let proof = bucket
+            .fork_proof(&copy, crate::transport::bucket::MAX_FORK_PROOF_BYTES)
+            .await
+            .unwrap()
+            .unwrap();
+        bucket.put_raw(&copy, proof.to_vec()).await.unwrap();
+        store.downloads.lock().unwrap().clear();
+
+        for _ in 0..3 {
+            admin.sync().await;
+        }
+
+        assert_eq!(proof_downloads(&store, &bob), 1);
+        let copies = store.keys_under(&format!("ops/forks/{}/", bob.my_id())).await;
+        assert_eq!(copies, vec![copy]);
+    }
+
+    /// A real proof whose first download failed waits behind no more junk
+    /// that failed before it than a pass of new objects does.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn junk_that_failed_before_cant_starve_a_proofs_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let (store, bucket, admin, bob, carol) = on_a_flaky_store(root.path()).await;
+        let (one, other) = two_versions(&admin, &bob);
+        for index in 0..1_000 {
+            let name = format!("ops/forks/{}/{:020}/0-junk-{index}", bob.my_id(), one.seq);
+            bucket.put_raw(&name, Vec::new()).await.unwrap();
+            store.unreadable.lock().unwrap().insert(name);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        admin.receive(one.clone()).unwrap();
+        admin.receive(other).unwrap();
+        carol.receive(one.clone()).unwrap();
+        admin.sync().await;
+        let proof = store
+            .keys_under(&format!("ops/forks/{}/", bob.my_id()))
+            .await
+            .into_iter()
+            .find(|key| !key.contains("-junk-"))
+            .unwrap();
+        carol.sync().await;
+        store.unreadable_once.lock().unwrap().insert(proof);
+        carol.sync().await;
+        assert!(!carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
+
+        for _ in 0..2 {
+            carol.state().store.make_fork_proof_retries_due().unwrap();
+            carol.sync().await;
+        }
+
+        assert!(carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
+    }
+
+    /// A device keeps its proofs in the bucket even when learning from the
+    /// bucket fails, say on a disk error.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_holder_puts_its_proof_up_even_when_learning_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let (store, bucket, admin, bob, _carol) = on_a_flaky_store(root.path()).await;
+        let (one, other) = two_versions(&admin, &bob);
+        let junk = format!("ops/forks/{}/{:020}/0-junk", bob.my_id(), one.seq + 1);
+        bucket.put_raw(&junk, b"junk".to_vec()).await.unwrap();
+        admin.receive(one).unwrap();
+        admin.receive(other).unwrap();
+        admin.state().store.execute_for_test(
+            "CREATE TRIGGER failing BEFORE INSERT ON fork_proofs_checked
+             BEGIN SELECT RAISE(ABORT, 'the disk is full'); END",
+        );
+
+        admin.sync().await;
+
+        let copies: Vec<_> = store
+            .keys_under(&format!("ops/forks/{}/", bob.my_id()))
+            .await
+            .into_iter()
+            .filter(|key| *key != junk)
+            .collect();
+        assert_eq!(copies.len(), 1, "{copies:?}");
+    }
+
+    /// What a device learned about objects the bucket no longer lists is
+    /// forgotten, so its store doesn't keep every name junk ever had.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_device_forgets_objects_the_bucket_no_longer_lists() {
+        let root = tempfile::tempdir().unwrap();
+        let (store, bucket, admin, bob, carol) = on_a_flaky_store(root.path()).await;
+        let (one, _other) = two_versions(&admin, &bob);
+        let mut names = Vec::new();
+        for index in 0..3 {
+            let name = format!("ops/forks/{}/{:020}/0-junk-{index}", bob.my_id(), one.seq);
+            bucket.put_raw(&name, b"junk".to_vec()).await.unwrap();
+            names.push(name);
+        }
+        let unreadable = names[2].clone();
+        store.unreadable.lock().unwrap().insert(unreadable);
+        carol.sync().await;
+        assert_eq!(carol.state().store.settled_fork_proofs().unwrap().len(), 2);
+        assert_eq!(carol.state().store.fork_proof_failures().unwrap().len(), 1);
+
+        for name in &names {
+            bucket.delete_raw(name).await.unwrap();
+        }
+        carol.sync().await;
+
+        assert!(carol.state().store.settled_fork_proofs().unwrap().is_empty());
+        assert!(carol.state().store.fork_proof_failures().unwrap().is_empty());
     }
 }

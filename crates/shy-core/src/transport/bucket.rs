@@ -338,8 +338,8 @@ pub struct ListedProof {
     /// Changes whenever the object is written again.
     pub version: String,
     pub size: u64,
-    /// When the bucket last wrote it, by the bucket's clock: whoever puts
-    /// an object can't set it.
+    /// When the bucket dates it, by the bucket's clock. An uploader can make
+    /// it earlier only by starting the upload earlier.
     pub modified_ms: i64,
 }
 /// Two versions as large as a segment may hold, and their framing.
@@ -617,7 +617,10 @@ impl Bucket {
             let [_, _, author, seq, _] = parts.as_slice() else {
                 continue;
             };
-            if let (Ok(author), Ok(seq)) = (parse_member_id(author), seq.parse()) {
+            // A seq past what the store can hold names no op anyone wrote.
+            if let (Ok(author), Ok(seq)) = (parse_member_id(author), seq.parse::<u64>())
+                && i64::try_from(seq).is_ok()
+            {
                 let version = object_version(&meta);
                 proofs.push(ListedProof {
                     author,
@@ -649,8 +652,11 @@ impl Bucket {
         self.delete(&Path::from(path)).await
     }
 
-    pub async fn fork_proof(&self, path: &str) -> Result<Option<Bytes>> {
-        self.get_at_most(&Path::from(path), MAX_FORK_PROOF_BYTES).await
+    /// A fork proof object's bytes, if it holds at most `size` of them:
+    /// the size its listing gave, so one that grew since costs nothing.
+    pub async fn fork_proof(&self, path: &str, size: u64) -> Result<Option<Bytes>> {
+        self.get_at_most(&Path::from(path), size.min(MAX_FORK_PROOF_BYTES))
+            .await
     }
 
     /// Commits are signed by the admin (checked by readers), so a plain put

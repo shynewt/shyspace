@@ -2,7 +2,7 @@
 //! version counts on any device, so everyone ends up alike whichever one
 //! they saw. Rebuilds keep these rows; the bucket's proofs give them back.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 use iroh::PublicKey;
@@ -66,24 +66,6 @@ impl Store {
         })
     }
 
-    /// Whether the fork proof at `path` in the bucket is worth fetching:
-    /// one we haven't checked, or one waiting for an epoch key we now have.
-    pub(crate) fn should_fetch_fork_proof(&self, path: &str) -> Result<bool> {
-        let checked: Option<Option<u64>> = self
-            .db
-            .query_row(
-                "SELECT waiting_for_epoch FROM fork_proofs_checked WHERE path = ?",
-                [path],
-                |row| row.get(0),
-            )
-            .optional()?;
-        Ok(match checked {
-            None => true,
-            Some(None) => false,
-            Some(Some(epoch)) => self.epoch_key(epoch)?.is_some(),
-        })
-    }
-
     /// Remembers a fork proof that proved nothing (`waiting_for_epoch` is
     /// `None`) or that needs that epoch's key first.
     pub(crate) fn mark_fork_proof_checked(&self, path: &str, waiting_for_epoch: Option<u64>) -> Result<()> {
@@ -92,6 +74,56 @@ impl Store {
             params![path, waiting_for_epoch],
         )?;
         Ok(())
+    }
+
+    /// Forgets what was learned about proof objects the bucket no longer
+    /// lists: names are never reused, so it can't matter again, and the
+    /// store then holds no more of them than the listing does.
+    pub(crate) fn forget_fork_proofs_not_listed(&self, listed: &HashSet<&str>) -> Result<()> {
+        let mut gone = Vec::new();
+        for table in ["fork_proofs_checked", "fork_proof_failures"] {
+            let mut statement = self.db.prepare(&format!("SELECT path FROM {table}"))?;
+            let paths = statement.query_map([], |row| row.get::<_, String>(0))?;
+            for path in paths {
+                let path = path?;
+                if !listed.contains(path.as_str()) {
+                    gone.push((table, path));
+                }
+            }
+        }
+        if gone.is_empty() {
+            return Ok(());
+        }
+        self.atomically(|store| {
+            for (table, path) in &gone {
+                store
+                    .db
+                    .execute(&format!("DELETE FROM {table} WHERE path = ?"), [path])?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Every op slot proved forked.
+    pub(crate) fn forked_slots(&self) -> Result<HashSet<(PublicKey, u64)>> {
+        let mut statement = self.db.prepare("SELECT author, seq FROM forks")?;
+        let slots = statement
+            .query_map([], |row| Ok((read_key(row.get(0)?)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(slots)
+    }
+
+    /// Proof objects not worth fetching again: they proved nothing, or
+    /// still wait for an epoch key we don't have.
+    pub(crate) fn settled_fork_proofs(&self) -> Result<HashSet<String>> {
+        let mut statement = self.db.prepare(
+            "SELECT path FROM fork_proofs_checked c WHERE c.waiting_for_epoch IS NULL
+                 OR NOT EXISTS (SELECT 1 FROM epoch_keys k WHERE k.epoch = c.waiting_for_epoch)",
+        )?;
+        let paths = statement
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(paths)
     }
 
     /// Proof objects whose downloads failed, by path: how often, and when

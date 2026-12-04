@@ -129,7 +129,7 @@ async fn a_copy_encrypted_again_frames_nobody() {
         .unwrap();
     sync_all(&[admin, carol]).await;
     assert_eq!(texts(carol, general), ["version for the admin"]);
-    assert!(!carol.state().store.should_fetch_fork_proof(&path).unwrap());
+    assert!(carol.state().store.settled_fork_proofs().unwrap().contains(&path));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -194,7 +194,7 @@ async fn a_proof_for_an_epoch_far_ahead_is_refused_and_not_fetched_again() {
 
     sync_all(&[carol]).await;
     assert_eq!(texts(carol, general), ["version for the admin"]);
-    assert!(!carol.state().store.should_fetch_fork_proof(&path).unwrap());
+    assert!(carol.state().store.settled_fork_proofs().unwrap().contains(&path));
 }
 
 #[tokio::test(flavor = "multi_thread")]
