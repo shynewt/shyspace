@@ -163,6 +163,21 @@ impl Store {
             .query_row("SELECT MAX(epoch) FROM epoch_members", [], |row| row.get(0))?)
     }
 
+    /// Whether `member` is missing from some epoch between its first and the
+    /// latest: it was removed, even if it came back. One pass over the
+    /// member's own epochs in the `(member, epoch)` index.
+    pub fn has_membership_gap(&self, member: &PublicKey) -> Result<bool> {
+        let (first, last, count): (Option<u64>, Option<u64>, u64) = self.db.query_row(
+            "SELECT MIN(epoch), MAX(epoch), COUNT(*) FROM epoch_members WHERE member = ?1",
+            [member.as_bytes()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let (Some(first), Some(last), Some(latest)) = (first, last, self.latest_epoch()?) else {
+            return Ok(false);
+        };
+        Ok(last < latest || count != last - first + 1)
+    }
+
     /// The last epoch `member` belonged to before it was first removed. A
     /// removed key let in again (only an admin's app skipping its checks
     /// does that) doesn't move it, whenever this device learns of that.
@@ -264,5 +279,26 @@ mod tests {
         assert!(store.set_current_members(&[ada, cyd]).is_err());
 
         assert_eq!(active_members(&store), before);
+    }
+
+    #[test]
+    fn a_gap_anywhere_before_the_latest_epoch_marks_a_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("db"), TEST_DB_KEY).unwrap();
+        let [stays, came_back, left, joined_late, never] = [(); 5].map(|()| SecretKey::generate().public());
+        for epoch in 0..10u64 {
+            let mut members = vec![stays];
+            members.extend((epoch != 6).then_some(came_back));
+            members.extend((epoch < 8).then_some(left));
+            members.extend((epoch >= 4).then_some(joined_late));
+            store
+                .put_epoch(epoch, &[0; crate::crypto::EPOCH_KEY_LEN], &members)
+                .unwrap();
+        }
+
+        let gaps = [stays, came_back, left, joined_late, never]
+            .map(|member| store.has_membership_gap(&member).unwrap());
+
+        assert_eq!(gaps, [false, true, true, false, false]);
     }
 }

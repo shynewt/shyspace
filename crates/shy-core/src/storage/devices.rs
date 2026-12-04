@@ -102,10 +102,7 @@ impl Store {
         if self.frozen_last_seq(device)?.is_some() {
             return Ok(true);
         }
-        let (Some(end), Some(latest)) = (self.first_membership_end(device)?, self.latest_epoch()?) else {
-            return Ok(false);
-        };
-        Ok(end < latest)
+        self.has_membership_gap(device)
     }
 
     /// When this device recorded `device` as linked; `None` for a person's
