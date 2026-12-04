@@ -39,27 +39,3 @@ struct MainTabs<Destination: View>: View {
         .task { await activity.follow() }
     }
 }
-
-/// Your settings: for now, the devices you use shyspace on.
-private struct YouView: View {
-    let workspaceId: String
-    @Environment(\.shyColors) private var colors
-
-    var body: some View {
-        List {
-            Section("Devices") {
-                NavigationLink(value: Route.devices(workspaceId: workspaceId)) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Your devices")
-                        Text("The phones and computers you use shyspace on")
-                            .font(.footnote)
-                            .foregroundStyle(colors.textMuted)
-                    }
-                }
-            }
-        }
-        .scrollContentBackground(.hidden)
-        .background(colors.bg)
-        .navigationTitle("You")
-    }
-}
