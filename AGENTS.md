@@ -56,7 +56,7 @@ Inside `shy-core`, each file has one job (see the file map in `docs/architecture
 - No `unwrap`, `dbg!`, `todo!`, `unimplemented!` or `unsafe` outside tests; lints deny them. `expect` only for true invariants, with a message saying why it can't fail.
 - Treat everything from gossip, the bucket or another member as hostile: verify before storing, bound sizes and counts, never panic on it.
 - Never hold a lock across `.await`. Keep `Mutex` sections short and synchronous.
-- SQL is always parameterized. Schema changes are a new migration in `storage/schema.rs`; never edit a released one.
+- SQL is always parameterized. Schema changes edit `storage/schema.rs` in place; a store made under another schema refuses to open (see `docs/decisions.md`).
 - Writes that must happen together go through `Store::atomically`.
 - Every op type must merge the same way in any order and when applied twice. Add a test proving it.
 
