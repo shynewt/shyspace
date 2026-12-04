@@ -15,6 +15,7 @@ import uniffi.shy_core.Channel
 import uniffi.shy_core.Member
 import uniffi.shy_core.WorkspaceItem
 import uniffi.shy_ffi.BucketSettings
+import uniffi.shy_core.PrivateAccess
 import uniffi.shy_ffi.OpenFailure
 import uniffi.shy_ffi.ShyWorkspace
 
@@ -32,6 +33,8 @@ sealed interface HomeState {
         val members: List<Member> = emptyList(),
         /** Workspaces here that couldn't open, and why. */
         val openFailures: List<OpenFailure>,
+        /** Whether this phone has its private channels and direct messages yet. */
+        val privateAccess: PrivateAccess = PrivateAccess.READY,
     ) : HomeState
 
     /**
@@ -132,12 +135,14 @@ class HomeViewModel(private val core: ShyCore) : ViewModel() {
     private suspend fun showReady(workspace: ShyWorkspace, failures: List<OpenFailure>) {
         val channels = coreCall(::fail) { workspace.channels() } ?: return
         val members = coreCall(::fail) { workspace.members() } ?: return
+        val privateAccess = coreCall(::fail) { workspace.privateAccess() } ?: return
         mutableState.value = HomeState.Ready(
             workspaceId = workspace.workspaceId(),
             workspaceName = workspace.name(),
             channels = channels,
             members = members,
             openFailures = failures,
+            privateAccess = privateAccess,
         )
     }
 

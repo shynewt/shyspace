@@ -32,7 +32,7 @@
     <string name="link_taking_long">Taking a while. Check that this phone is online and Link a device is still open on your computer. Still trying…</string>
     <string name="link_tap_this">On your computer, tap this number</string>
     <string name="link_waiting">Waiting for your computer…</string>
-    <string name="link_gets">This phone will see your workspace\'s history and channels. Private channels and direct messages come later.</string>
+    <string name="link_gets">This phone will see your workspace\'s history and channels. Private channels and DMs arrive once your workspace adds this phone.</string>
     <string name="start_again">Start again</string>
     <string name="open_failed">Some workspaces couldn\'t open</string>
     <string name="notes">Notes</string>
@@ -68,6 +68,9 @@
     <string name="remove_named_from_device">Remove %1$s from this device</string>
     <string name="remove_from_device_title">Remove %1$s from this device?</string>
     <string name="remove_from_device_detail">Its messages, pages and files are deleted from this device only. Everyone else keeps it, and you can join it again with a new invite. If you\'re its admin, you\'ll need your recovery kit to get the admin role back.</string>
+    <string name="private_arrive_once_added">Private channels and DMs arrive once your workspace adds this phone.</string>
+    <string name="private_arrive_shortly">Private channels and DMs arrive shortly.</string>
+    <string name="phone_removed">This phone was removed from the workspace.</string>
     <string name="privacy">Privacy</string>
     <string name="hide_screen_content">Hide screen content</string>
     <string name="setting_not_saved">Couldn\'t save this change; the setting stays as it was.</string>

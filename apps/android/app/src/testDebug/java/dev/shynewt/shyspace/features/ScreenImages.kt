@@ -62,6 +62,7 @@ import org.robolectric.annotation.GraphicsMode
 import uniffi.shy_core.ChannelKind
 import uniffi.shy_core.Reaction
 import uniffi.shy_core.Platform
+import uniffi.shy_core.PrivateAccess
 
 /**
  * Every screen as a picture, light and dark, at a large phone's size. Renders only with
@@ -322,6 +323,24 @@ class ScreenImages {
     @Test
     fun linkStopped() = capture("link-stopped") {
         LinkScreen(isLinkCode = { false }, step = LinkStep.Ended("Your other device stopped the link. Nothing was shared."), onCodeChange = {}, onCodeSubmitted = {}, onStartAgain = {}, onBack = {})
+    }
+
+    @Test
+    fun homeWaitingForPrivateChannels() = capture("home-waiting") {
+        HomeScreen(
+            state = HomeState.Ready(
+                workspaceId = "w1",
+                workspaceName = "Acme",
+                channels = listOf(sampleChannel("general", unread = 4u), sampleChannel("design"), sampleChannel("random")),
+                openFailures = emptyList(),
+                privateAccess = PrivateAccess.NOT_ADDED,
+            ),
+            onOpenChannel = { _, _ -> },
+            onRetry = {},
+            onRemoveFromDevice = {},
+            bottomBar = { MainTabBar(MainTab.HOME, activityCount = 0, onSelect = {}) },
+            noWorkspaceContent = {},
+        )
     }
 
     @Test

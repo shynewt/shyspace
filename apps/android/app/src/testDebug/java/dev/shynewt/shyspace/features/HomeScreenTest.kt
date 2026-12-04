@@ -30,6 +30,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import dev.shynewt.shyspace.R
+import dev.shynewt.shyspace.features.home.privateAccessLine
+import uniffi.shy_core.PrivateAccess
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -213,6 +216,24 @@ class HomeScreenTest {
                 HomeScreen(state = shown, onOpenChannel = { _, _ -> }, onRetry = {}, onRemoveFromDevice = {}, bottomBar = {}, noWorkspaceContent = {})
             }
         }
+    }
+
+    @Test
+    fun homeSaysPrivateChannelsAreComingUntilThisPhoneHasThem() {
+        showHomeWith(listOf(sampleChannel("general")), emptyList())
+        compose.onNodeWithText("Private channels and DMs", substring = true).assertDoesNotExist()
+
+        shown = (shown as HomeState.Ready).copy(privateAccess = PrivateAccess.AWAITING_SECRETS)
+
+        compose.onNodeWithText("Private channels and DMs arrive shortly.").assertExists()
+    }
+
+    @Test
+    fun eachWaitSaysWhatItWaitsFor() {
+        assertEquals(R.string.private_arrive_once_added, privateAccessLine(PrivateAccess.NOT_ADDED))
+        assertEquals(R.string.private_arrive_shortly, privateAccessLine(PrivateAccess.AWAITING_SECRETS))
+        assertEquals(R.string.phone_removed, privateAccessLine(PrivateAccess.REMOVED))
+        assertEquals(null, privateAccessLine(PrivateAccess.READY))
     }
 
     @Test

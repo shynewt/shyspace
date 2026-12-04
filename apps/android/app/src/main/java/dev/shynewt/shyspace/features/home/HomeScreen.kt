@@ -59,6 +59,7 @@ import uniffi.shy_core.Member
 import uniffi.shy_ffi.BucketSettings
 import uniffi.shy_core.ChannelKind
 import uniffi.shy_core.NotifyLevel
+import uniffi.shy_core.PrivateAccess
 
 /** The workspace's channels, or what to do when there's none. */
 @Composable
@@ -126,6 +127,16 @@ private fun ChannelList(state: HomeState.Ready, onOpenChannel: (Channel, String)
                     Text(
                         stringResource(R.string.open_failed) + ": " + state.openFailures.joinToString { it.reason },
                         color = LocalShyColors.current.palette.dangerText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+            privateAccessLine(state.privateAccess)?.let { line ->
+                item {
+                    Text(
+                        stringResource(line),
+                        color = LocalShyColors.current.palette.textMuted,
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.padding(12.dp),
                     )
@@ -269,3 +280,11 @@ typealias WorkspaceCreator = @Composable (
     isCreating: Boolean,
     onCreate: (workspaceName: String, memberName: String, bucket: BucketSettings) -> Unit,
 ) -> Unit
+
+/** What Home says while this phone waits for its private channels and direct messages; null once it has them. */
+internal fun privateAccessLine(access: PrivateAccess): Int? = when (access) {
+    PrivateAccess.NOT_ADDED -> R.string.private_arrive_once_added
+    PrivateAccess.AWAITING_SECRETS -> R.string.private_arrive_shortly
+    PrivateAccess.REMOVED -> R.string.phone_removed
+    PrivateAccess.READY -> null
+}

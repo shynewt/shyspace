@@ -19,6 +19,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import uniffi.shy_core.WorkspaceItem
 import uniffi.shy_ffi.OpenFailure
+import uniffi.shy_core.PrivateAccess
 
 class HomeViewModelTest {
     @get:Rule
@@ -78,6 +79,7 @@ class HomeViewModelTest {
         assertEquals("Acme", ready.workspaceName)
         assertEquals(listOf("Ada"), ready.members.map { it.name })
         assertEquals(listOf("general"), ready.channels.map { it.name })
+        assertEquals(PrivateAccess.READY, ready.privateAccess)
     }
 
     @Test
