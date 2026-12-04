@@ -15,6 +15,8 @@ final class AppModel {
     private(set) var state = State.starting
     /// Why waiting to be added after a link stopped, in the core's words.
     private(set) var linkProblem: String?
+    /// Why the last removal of a workspace from this iPhone failed.
+    private(set) var removeProblem: String?
     /// Goes up when a linked workspace gives way to the joined one, so screens holding the
     /// reading one look it up again.
     private(set) var generation = 0
@@ -53,6 +55,24 @@ final class AppModel {
         guard case .ready(let workspaces, let failures) = state,
               let id = workspaceToShow(listed: workspaces, failures: failures) else { return nil }
         return workspace(id: id)
+    }
+
+    /// Deletes a workspace that couldn't open from this iPhone (its folder, then its device key),
+    /// then opens the workspaces again. Everyone else keeps it.
+    func removeFromDevice(_ workspaceId: String) async {
+        guard let app else { preconditionFailure("only a started core lists workspaces to remove") }
+        do {
+            try await app.leave(workspaceId: workspaceId)
+            removeProblem = nil
+        } catch {
+            removeProblem = reason(of: error)
+        }
+        do {
+            let failures = try await app.openAll()
+            state = .ready(workspaces: try await app.workspaces(), failures: failures)
+        } catch {
+            state = .failed(reason: reason(of: error))
+        }
     }
 
     /// The core's link calls, once it has started.

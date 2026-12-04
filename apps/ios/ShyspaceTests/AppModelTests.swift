@@ -29,6 +29,41 @@ struct AppModelTests {
         #expect(model.state == .ready(workspaces: [], failures: []))
         #expect(madeCore != nil, "the model keeps its core running")
     }
+
+    @Test func aWorkspaceThatWontOpenCanBeRemovedFromThisIPhone() async throws {
+        defer {
+            try? keys.deleteAll()
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let before = ShyApp.withMemoryBucket(dataDir: folder.path, keyStore: keys, networking: .offline)
+        let unused = BucketSettings(endpoint: "http://unused", region: "us-east-1", bucket: "unused", accessKeyId: "unused", secretAccessKey: "unused-secret")
+        let workspaceId = try await before.createWorkspace(workspaceName: "Acme", memberName: "Ada", bucket: unused).workspaceId()
+        try await before.closeAll()
+        // Without its device key, the workspace can't open.
+        try keys.deleteAll()
+        let model = AppModel(folder: folder, keys: keys) { dataDir, keys in
+            ShyApp.withMemoryBucket(dataDir: dataDir, keyStore: keys, networking: .offline)
+        }
+        await model.start()
+        guard case .ready(let workspaces, let failures) = model.state else {
+            Issue.record("the core didn't start: \(model.state)")
+            return
+        }
+        #expect(workspaces.map(\.name) == ["Acme"])
+        #expect(failures.map(\.workspaceId) == [workspaceId])
+
+        await model.removeFromDevice(workspaceId)
+
+        #expect(model.removeProblem == nil)
+        #expect(model.state == .ready(workspaces: [], failures: []))
+    }
+}
+
+struct RemoveLabelTests {
+    @Test func theButtonNamesItsWorkspaceOnlyWhenSeveralWontOpen() {
+        #expect(removeLabel(name: "Acme", amongFailed: 1) == "Remove from this device")
+        #expect(removeLabel(name: "Acme", amongFailed: 2) == "Remove Acme from this device")
+    }
 }
 
 struct WorkspaceToShowTests {

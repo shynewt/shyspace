@@ -5,6 +5,8 @@ import SwiftUI
 struct WorkspacesView: View {
     let model: AppModel
     @State private var path: [Route] = []
+    /// The workspace that couldn't open whose removal waits for a confirm.
+    @State private var removing: Removable?
     @Environment(\.shyColors) private var colors
 
     var body: some View {
@@ -38,19 +40,45 @@ struct WorkspacesView: View {
             WelcomeView(problem: model.linkProblem) { path.append(.link(resuming: nil)) }
         case .ready(_, let failures) where failures.isEmpty && model.linkProblem == nil:
             notOpen
-        case .ready(_, let failures):
+        case .ready(let workspaces, let failures):
             List {
-                ForEach(failures, id: \.workspaceId) { failure in
-                    Label(failure.reason, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(colors.dangerText)
+                Section("Couldn't open your workspaces") {
+                    ForEach(failures, id: \.workspaceId) { failure in
+                        Label(failure.reason, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(colors.dangerText)
+                    }
+                    if let linkProblem = model.linkProblem {
+                        Label(linkProblem, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(colors.dangerText)
+                    }
                 }
-                if let linkProblem = model.linkProblem {
-                    Label(linkProblem, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(colors.dangerText)
+                Section {
+                    ForEach(failures, id: \.workspaceId) { failure in
+                        let workspace = Removable(id: failure.workspaceId, name: workspaces.first { $0.workspaceId == failure.workspaceId }?.name ?? failure.workspaceId)
+                        Button(removeLabel(name: workspace.name, amongFailed: failures.count), role: .destructive) {
+                            removing = workspace
+                        }
+                    }
+                } footer: {
+                    if let removeProblem = model.removeProblem {
+                        Text(removeProblem).foregroundStyle(colors.dangerText)
+                    }
                 }
             }
             .scrollContentBackground(.hidden)
             .background(colors.bg)
+            .confirmationDialog(
+                "Remove \(removing?.name ?? "") from this device?",
+                isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                titleVisibility: .visible,
+                presenting: removing
+            ) { workspace in
+                Button("Remove", role: .destructive) {
+                    Task { await model.removeFromDevice(workspace.id) }
+                }
+            } message: { _ in
+                Text("Its messages, pages and files are deleted from this device only. Everyone else keeps it, and you can join it again with a new invite. If you're its admin, you'll need your recovery kit to get the admin role back.")
+            }
         }
     }
 
@@ -93,4 +121,15 @@ struct WorkspacesView: View {
     private var notOpen: some View {
         ContentUnavailableView("This workspace isn't open", systemImage: "exclamationmark.triangle")
     }
+}
+
+/// A workspace on this iPhone that couldn't open.
+struct Removable: Identifiable {
+    let id: String
+    let name: String
+}
+
+/// The button's words: the workspace is named only when several couldn't open.
+func removeLabel(name: String, amongFailed count: Int) -> String {
+    count == 1 ? "Remove from this device" : "Remove \(name) from this device"
 }
