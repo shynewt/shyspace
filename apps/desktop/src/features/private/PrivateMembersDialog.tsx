@@ -172,6 +172,8 @@ function managementText(management: Exclude<Management, { kind: "here" }>, devic
   switch (management.kind) {
     case "not_added":
       return "This device can read now. It can change who's in this channel once your workspace adds it.";
+    case "removed":
+      return "This device was removed from the workspace, so it can't change who's in this channel.";
     case "awaiting_secrets":
       return "This device is still getting your private channels from your other devices, so it can't change who's in this one yet.";
     case "being_removed":

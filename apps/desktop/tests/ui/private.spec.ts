@@ -301,6 +301,7 @@ test("an owner's device that can't change a channel yet, or any more, says why",
     ["awaiting_secrets", "This device is still getting your private channels from your other devices"],
     ["being_removed", "This device is being removed, so it can't change who's in this channel."],
     ["not_added", "It can change who's in this channel once your workspace adds it."],
+    ["removed", "This device was removed from the workspace, so it can't change who's in this channel."],
   ] as const) {
     await page.evaluate((kind) => window.fake.setManagementOf("ops", { kind }), kind);
 

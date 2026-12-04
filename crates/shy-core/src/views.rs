@@ -117,6 +117,8 @@ pub enum Management {
     Here,
     /// This device can only read until your workspace adds it.
     NotAdded,
+    /// This device was removed from the workspace.
+    Removed,
     /// This device waits for your person's secrets from another of yours.
     AwaitingSecrets,
     /// Your person asked to remove this device.

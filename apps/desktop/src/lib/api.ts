@@ -126,6 +126,8 @@ export type Management =
   | { kind: "here" }
   /** This device can only read until your workspace adds it. */
   | { kind: "not_added" }
+  /** This device was removed from the workspace. */
+  | { kind: "removed" }
   | { kind: "awaiting_secrets" }
   /** Your person asked to remove this device. */
   | { kind: "being_removed" }

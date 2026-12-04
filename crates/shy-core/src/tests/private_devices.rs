@@ -878,12 +878,12 @@ async fn a_channel_says_why_it_cant_be_changed_here_as_the_refusal_does() {
         .expect("nobody can tend it, and that's no failure to report every pass");
 }
 
-/// A device the workspace no longer counts says, for its person's
-/// channels, what the refusal says. One that only reads before its add
-/// can't see who owns a channel at all, as private ops are sealed for
-/// devices that were added.
+/// A device removed from the workspace says so for its person's channels,
+/// as the refusal does, not that it waits to be added. (One that only
+/// reads before its add can't see who owns a channel at all, as private
+/// ops are sealed for devices that were added.)
 #[tokio::test(flavor = "multi_thread")]
-async fn a_channel_says_a_device_outside_the_workspace_cant_change_it() {
+async fn a_removed_device_says_it_was_removed_not_that_it_waits_to_be_added() {
     let (root, bucket, admin, bob, carol, _dave) = four_members().await;
     let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
     settle(&[&admin, &bob, &carol, &phone]).await;
@@ -893,7 +893,14 @@ async fn a_channel_says_a_device_outside_the_workspace_cant_change_it() {
     admin.remove_devices(&[phone.my_device_id()]).await.unwrap();
     settle(&[&admin, &phone]).await;
 
-    assert_refused_as_shown(&phone, &channel, &carol, Management::NotAdded);
+    assert_refused_as_shown(&phone, &channel, &carol, Management::Removed);
+    let refused = phone
+        .create_private_channel("more", &[carol.my_id()])
+        .unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "This device was removed from the workspace, so it can't change anything here."
+    );
 }
 
 fn management(member: &Workspace, channel: &str) -> Option<Management> {
@@ -908,7 +915,9 @@ fn assert_refused_as_shown(device: &Workspace, channel: &str, member: &Workspace
         .unwrap_err()
         .to_string();
     let expected = match shown {
-        Management::NotAdded => crate::workspace::READING_ONLY,
+        Management::Removed => {
+            "This device was removed from the workspace, so it can't change anything here."
+        }
         Management::AwaitingSecrets => "Private channels and DMs arrive shortly.",
         Management::BeingRemoved => "This device is being removed, so it can't change who's in this channel.",
         Management::DeviceRemoved => {

@@ -53,12 +53,16 @@ impl Drop for SealedSecret {
 
 /// What a device says while its person's secrets are on their way.
 pub(crate) const SECRETS_AWAITED: &str = "Private channels and DMs arrive shortly.";
+pub(crate) const REMOVED: &str =
+    "This device was removed from the workspace, so it can't change anything here.";
 
 /// Whether this device has its person's secrets, as the app tells it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrivateAccess {
     /// Not yet added to the workspace: it reads, and gets nothing private.
     NotAdded,
+    /// Removed from the workspace: it keeps what it has, and changes nothing.
+    Removed,
     /// Added, waiting for a sibling to hand it the person's secrets:
     /// "Private channels and DMs arrive shortly."
     AwaitingSecrets,
@@ -250,7 +254,10 @@ impl Workspace {
         let me = self.me();
         let state = self.state();
         if !state.mls.is_active() || !state.mls.is_member(&me)? {
-            return Ok(PrivateAccess::NotAdded);
+            return Ok(match self.is_reading_only() {
+                true => PrivateAccess::NotAdded,
+                false => PrivateAccess::Removed,
+            });
         }
         let person = self.my_person();
         let holds_it = match state.store.counted_person_key(&person)? {

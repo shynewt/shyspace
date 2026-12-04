@@ -15,7 +15,7 @@ use super::{
         DeviceCut, FirstMember, GrantBody, Invitee, MAX_WRAPS_PER_GRANT, OwnerChange, PrivateBody, PrivateOp,
     },
     owner_log::Verdict,
-    person_secrets::{PrivateAccess, SECRETS_AWAITED},
+    person_secrets::{PrivateAccess, REMOVED, SECRETS_AWAITED},
 };
 use crate::{
     ops::{EntityId, Op, normalize_channel_name},
@@ -32,6 +32,7 @@ impl Workspace {
             PrivateAccess::Ready => Ok(()),
             PrivateAccess::AwaitingSecrets => bail!(SECRETS_AWAITED),
             PrivateAccess::NotAdded => bail!(READING_ONLY),
+            PrivateAccess::Removed => bail!(REMOVED),
         }
     }
 
@@ -843,6 +844,7 @@ impl Workspace {
         match self.management(channel)? {
             Management::Here => Ok(()),
             Management::NotAdded => bail!(READING_ONLY),
+            Management::Removed => bail!(REMOVED),
             Management::AwaitingSecrets => bail!(SECRETS_AWAITED),
             Management::BeingRemoved => bail!(BEING_REMOVED),
             Management::Elsewhere { .. } => bail!("This channel is managed from another of your devices."),
@@ -859,6 +861,7 @@ impl Workspace {
     pub(crate) fn management(&self, channel: &str) -> Result<Management> {
         match self.private_access()? {
             PrivateAccess::NotAdded => return Ok(Management::NotAdded),
+            PrivateAccess::Removed => return Ok(Management::Removed),
             PrivateAccess::AwaitingSecrets => return Ok(Management::AwaitingSecrets),
             PrivateAccess::Ready => {}
         }
