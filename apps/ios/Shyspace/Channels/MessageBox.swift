@@ -3,13 +3,18 @@ import Observation
 import ShyCore
 
 /// The box under a channel or a thread: what's typed, the message being edited instead, and the
-/// core's last refusal; and what can be done to a message from there.
+/// core's last refusal; and what can be done to a message from there. Editing sets what was typed
+/// aside and brings it back when the edit ends, so nothing typed is lost.
 @Observable
 final class MessageBox {
     var draft = ""
     /// The message the box edits instead of sending a new one.
     private(set) var editingId: String?
     private(set) var problem: String?
+    /// A send or save is on its way; another tap does nothing until it's done.
+    private(set) var isSending = false
+    /// What was typed before the edit began.
+    @ObservationIgnored private var setAside = ""
     @ObservationIgnored private let workspace: ShyWorkspace
     @ObservationIgnored private let channelId: String
     /// The thread new messages go into; nil for the channel itself.
@@ -26,7 +31,9 @@ final class MessageBox {
     /// it; an edit stays in the box until it's saved.
     func submit() async {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty, !isSending else { return }
+        isSending = true
+        defer { isSending = false }
         if let editingId {
             await save(text, over: editingId)
         } else {
@@ -36,20 +43,27 @@ final class MessageBox {
 
     /// Puts `message`'s text in the box to change it.
     func startEditing(_ message: ShownMessage) {
+        if editingId == nil { setAside = draft }
         editingId = message.id
         draft = message.markdown
         problem = nil
     }
 
+    /// Ends the edit, bringing back what was typed before it.
     func stopEditing() {
         editingId = nil
-        draft = ""
+        draft = setAside
+        setAside = ""
     }
 
-    /// Stops editing a message that's no longer among `messages`: deleted, here or elsewhere.
+    /// Stops editing a message that's no longer among `messages` (deleted, here or elsewhere),
+    /// keeping both what was typed before and the edited text.
     func stopEditingUnlessAmong(_ messages: [ShownMessage]) {
         guard let editingId, !messages.contains(where: { $0.id == editingId }) else { return }
-        stopEditing()
+        let edited = draft
+        self.editingId = nil
+        draft = [setAside, edited].filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n\n")
+        setAside = ""
     }
 
     func react(to message: String, with emoji: String, isAdding: Bool) async {

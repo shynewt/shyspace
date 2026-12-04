@@ -50,16 +50,56 @@ struct MessageBoxTests {
         try await core.close()
     }
 
-    @Test func deletingTheMessageBeingEditedStopsTheEdit() async throws {
+    @Test func deletingTheMessageBeingEditedStopsTheEditKeepingBothTexts() async throws {
         let (core, model, following) = try await channelWithOneMessage()
         let message = try #require(model.messages.first)
+        model.box.draft = "half-written"
         model.box.startEditing(message)
+        model.box.draft = "lunch at one?"
 
         await model.box.delete(message.id)
 
         try await eventually("the message to go") { model.messages.isEmpty }
         #expect(model.box.editingId == nil)
-        #expect(model.box.draft == "")
+        #expect(model.box.draft == "half-written\n\nlunch at one?")
+        following.cancel()
+        try await core.close()
+    }
+
+    @Test func whatWasTypedComesBackWhenAnEditEnds() async throws {
+        let (core, model, following) = try await channelWithOneMessage()
+        let message = try #require(model.messages.first)
+
+        model.box.draft = "half-written"
+        model.box.startEditing(message)
+        model.box.stopEditing()
+        #expect(model.box.draft == "half-written")
+
+        model.box.startEditing(message)
+        model.box.draft = "lunch at one?"
+        await model.box.submit()
+        #expect(model.box.editingId == nil)
+        #expect(model.box.draft == "half-written")
+        following.cancel()
+        try await core.close()
+    }
+
+    @MainActor
+    @Test func aSecondTapWhileSavingDoesNothing() async throws {
+        let (core, model, following) = try await channelWithOneMessage()
+        let message = try #require(model.messages.first)
+        model.box.draft = "half-written"
+        model.box.startEditing(message)
+        model.box.draft = "lunch at one?"
+
+        // Queued on the main actor, the second tap runs only once the first waits on the core.
+        let secondTap = Task { await model.box.submit() }
+        await model.box.submit()
+        await secondTap.value
+
+        #expect(model.box.isSending == false)
+        #expect(model.box.draft == "half-written")
+        try await eventually("the edit to show") { model.messages.first?.text == "lunch at one?" }
         following.cancel()
         try await core.close()
     }

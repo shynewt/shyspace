@@ -31,7 +31,7 @@ struct Composer: View {
                     Image(systemName: box.editingId == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill").font(.title2)
                 }
                 .accessibilityLabel(box.editingId == nil ? "Send" : "Save")
-                .disabled(box.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(box.isSending || box.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding()
