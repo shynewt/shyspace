@@ -31,6 +31,23 @@ test("alt shift and the arrows jump to the next unread channel", async ({ page }
   await expect(page.getByLabel("Message #random")).toBeVisible();
 });
 
+test("the unread jump works the moment a channel shows unread", async ({ page }) => {
+  // Presses the keys as soon as the row says it's unread, before anything after the paint.
+  await page.evaluate(() => {
+    const observer = new MutationObserver(() => {
+      if (!document.querySelector('[aria-label="random, 1 unread"]')) return;
+      observer.disconnect();
+      document.body.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", altKey: true, shiftKey: true, bubbles: true }),
+      );
+    });
+    observer.observe(document.body, { subtree: true, childList: true, attributes: true });
+    window.fake.receiveMessage(window.fake.addMember("Grace"), "random", "news");
+  });
+
+  await expect(page.getByLabel("Message #random")).toBeVisible();
+});
+
 test("shortcuts open the inbox and the cheat sheet", async ({ page }) => {
   await page.keyboard.press("Control+Shift+A");
   await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();

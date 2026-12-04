@@ -1,6 +1,6 @@
 import { UserX } from "lucide-react";
 import { motion } from "motion/react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, type Session } from "../../lib/api";
 import { useMembersWithCurrentStatus } from "../../lib/members";
 import type { SettingsTarget } from "../../lib/settings";
@@ -71,7 +71,8 @@ export function Shell({ session }: { session: Session }) {
   }, [view, listedIds, channels, replace]);
 
   const { toggle: toggleSidebar } = sidebar;
-  useEffect(() => {
+  // Before paint, so a key pressed once a row shows unread sees that state, not the one before.
+  useLayoutEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       // Keys something focused already used, like the page editor's Alt+↓, stay theirs.
       if (event.defaultPrevented) return;
