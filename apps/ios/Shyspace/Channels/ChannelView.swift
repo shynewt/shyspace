@@ -7,6 +7,7 @@ struct ChannelView: View {
     @State private var model: ChannelModel
     /// The messages on screen now, so the channel is read only once its newest one shows.
     @State private var visibleMessages: Set<String> = []
+    @State private var isShowingMembers = false
     private let workspaceId: String
     private let channelId: String
     @Environment(\.shyColors) private var colors
@@ -48,6 +49,17 @@ struct ChannelView: View {
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if model.channelMembers != nil {
+                Button("Members", systemImage: "person.2") { isShowingMembers = true }
+            }
+        }
+        .sheet(isPresented: $isShowingMembers) {
+            if let channelMembers = model.channelMembers {
+                PrivateMembersView(title: title, channel: channelMembers)
+                    .presentationDetents([.medium, .large])
+            }
+        }
         .task { await model.follow() }
         .task(id: newestSeen) {
             if let newestSeen { await model.markSeen(newestSeen) }

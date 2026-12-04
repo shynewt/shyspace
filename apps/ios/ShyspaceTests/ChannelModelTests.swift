@@ -20,6 +20,8 @@ struct ChannelModelTests {
         #expect(model.messages.map(\.text) == ["lunch at noon?"])
         #expect(model.messages.first?.authorName == "Ada")
         #expect(model.writeGate == .open)
+        // Only private channels have a members sheet.
+        #expect(model.channelMembers == nil)
         following.cancel()
         try await core.close()
     }

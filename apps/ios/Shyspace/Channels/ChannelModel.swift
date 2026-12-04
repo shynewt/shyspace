@@ -10,6 +10,8 @@ final class ChannelModel {
     /// Why the messages couldn't load or be marked read.
     private(set) var problem: String?
     private(set) var writeGate = WriteGate.open
+    /// Who's in it, for a private channel you're in; nil otherwise.
+    private(set) var channelMembers: ChannelMembers?
     let box: MessageBox
     @ObservationIgnored private let workspace: ShyWorkspace
     @ObservationIgnored private let channelId: String
@@ -50,7 +52,10 @@ final class ChannelModel {
         do {
             messages = try await workspace.shown(workspace.messages(channel: channelId, before: nil, limit: Self.pageSize))
             box.stopEditingUnlessAmong(messages)
-            writeGate = try await workspace.writeGate(of: channelId)
+            let channel = try await workspace.channels().first { $0.id == channelId }
+            let people = try await workspace.members()
+            writeGate = Shyspace.writeGate(channel, members: people)
+            channelMembers = try await workspace.channelMembers(channel, people: people)
             problem = nil
         } catch {
             problem = reason(of: error)
