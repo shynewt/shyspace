@@ -3,12 +3,8 @@ import SwiftUI
 
 /// Mentions of you, new replies in threads you follow, and channels with unread messages.
 struct ActivityView: View {
-    @State private var model: ActivityModel
+    let model: ActivityModel
     @Environment(\.shyColors) private var colors
-
-    init(workspace: ShyWorkspace) {
-        _model = State(initialValue: ActivityModel(workspace: workspace))
-    }
 
     var body: some View {
         List {
@@ -47,8 +43,6 @@ struct ActivityView: View {
             }
         }
         .navigationTitle("Activity")
-        .navigationBarTitleDisplayMode(.inline)
-        .task { await model.follow() }
     }
 
     private func unreadRow(_ channel: Channel) -> some View {

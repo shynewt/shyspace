@@ -48,6 +48,13 @@ final class AppModel {
         return app?.workspace(workspaceId: id)
     }
 
+    /// The workspace the tabs show; nil while starting, when there's none, or when it failed to open.
+    var shownWorkspace: ShyWorkspace? {
+        guard case .ready(let workspaces, let failures) = state,
+              let id = workspaceToShow(listed: workspaces, failures: failures) else { return nil }
+        return workspace(id: id)
+    }
+
     /// The core's link calls, once it has started.
     var linking: (any PhoneLinking)? {
         app.map(makeLinking)
@@ -157,4 +164,11 @@ final class AppModel {
             state = .failed(reason: reason(of: error))
         }
     }
+}
+
+/// The workspace the tabs open on: one this iPhone is still reading, as a link just opened it, or
+/// else the first listed. Nil when that one failed to open, or there's none.
+func workspaceToShow(listed: [WorkspaceItem], failures: [OpenFailure]) -> String? {
+    guard let chosen = listed.first(where: \.isReading) ?? listed.first else { return nil }
+    return failures.contains { $0.workspaceId == chosen.workspaceId } ? nil : chosen.workspaceId
 }

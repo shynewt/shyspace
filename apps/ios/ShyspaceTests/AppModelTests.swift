@@ -30,3 +30,19 @@ struct AppModelTests {
         #expect(madeCore != nil, "the model keeps its core running")
     }
 }
+
+struct WorkspaceToShowTests {
+    private func item(_ id: String, isReading: Bool = false) -> WorkspaceItem {
+        WorkspaceItem(workspaceId: id, name: id, icon: nil, isLive: true, isMuted: false, isReading: isReading)
+    }
+
+    @Test func aWorkspaceStillBeingReadShowsBeforeTheFirstListed() {
+        #expect(workspaceToShow(listed: [item("acme"), item("linked", isReading: true)], failures: []) == "linked")
+        #expect(workspaceToShow(listed: [item("acme"), item("beta")], failures: []) == "acme")
+    }
+
+    @Test func nothingShowsWhenThereIsNoneOrTheChosenOneFailedToOpen() {
+        #expect(workspaceToShow(listed: [], failures: []) == nil)
+        #expect(workspaceToShow(listed: [item("acme"), item("beta")], failures: [OpenFailure(workspaceId: "acme", reason: "locked")]) == nil)
+    }
+}
