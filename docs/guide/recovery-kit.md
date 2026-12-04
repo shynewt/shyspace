@@ -27,9 +27,11 @@ Only do this if the old computer is gone. Two admins at once would make conflict
 
 The app finds the workspace in the bucket and syncs it from there.
 
-## If a member loses their computer
+## If a member loses a device
 
-Members have no recovery kit yet. Remove their old membership in **Workspace settings › Members**, then invite them again. As a new member they can read the workspace's history again, but things only they could see, such as their drafts and saved items, are gone. They also lose their direct messages, whose member list can't change, and their private channels until the channel's owner adds them again.
+If they have another device in the workspace, they carry on with it. Remove the lost one as [Your devices](devices.md#a-lost-or-stolen-device) explains.
+
+If it was their only device: members have no recovery kit yet. Remove their old membership in **Workspace settings › Members**, then invite them again. As a new member they can read the workspace's history again, but things only they could see, such as their drafts and saved items, are gone. They also lose their direct messages, whose member list can't change, and their private channels until the channel's owner adds them again.
 
 ## A size limit for large teams
 

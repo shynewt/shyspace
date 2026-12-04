@@ -37,6 +37,14 @@ The admin lets people in from their own app, so it has to be open. Ask the admin
 
 You were removed from the workspace and its history is still on this computer. Choose **Leave workspace** on the notice that says you were removed (or, after **Keep reading**, in the menu under the workspace's name), then join with the new invite.
 
+## "This workspace was made by a different version of shyspace"
+
+The workspace on this device was saved in a format this version of Shyspace can't read. Shyspace doesn't carry workspaces over a change of format yet.
+
+1. Make sure Shyspace is up to date, then choose **Try again**.
+2. If it still won't open, choose **Remove from this device**. This deletes the workspace from this device only.
+3. A change of format reaches every device at once, and the recovery kit can't restore the old workspace either. The admin creates a new workspace and invites everyone again. The old history doesn't come along.
+
 ## Someone can't sync after a key change
 
 If the old key was deleted before their app moved to the new one, their app can't reach the bucket. It gets the new key from another member as soon as one is online, without anyone doing anything; until then their app says the storage key on this device no longer works. If their app says it has been away too long to get the new key, they choose **Leave workspace…** on their computer, then join again with a new invite. Their old membership stays listed until you remove it, and removing it starts another key change. Next time, wait until everyone shows **Moved** before you delete the old key.

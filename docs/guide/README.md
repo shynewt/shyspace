@@ -19,6 +19,7 @@ How to set up Shyspace for your team and keep it running. If you're new, start w
 ## Your workspace
 
 - [Invite and remove people](people.md)
+- [Your devices](devices.md)
 - [Recovery kit](recovery-kit.md)
 
 ## How it works

@@ -5,9 +5,8 @@ summary: What Shyspace can't do yet, so you know before your team relies on it.
 
 ## Devices
 
-- Shyspace runs on computers only: macOS (Apple silicon), Windows and Linux. Phone apps are planned ([#19](https://github.com/shynewt/shyspace/issues/19)).
-- Each person can use one computer per workspace. A second computer for the same membership isn't possible yet ([#53](https://github.com/shynewt/shyspace/issues/53)).
-- A member who loses their computer has to join again as a new member, because only the admin has a [recovery kit](recovery-kit.md) ([#54](https://github.com/shynewt/shyspace/issues/54)).
+- Phone apps are planned ([#19](https://github.com/shynewt/shyspace/issues/19)).
+- A member who loses their only device has to join again as a new member, because only the admin has a [recovery kit](recovery-kit.md) ([#54](https://github.com/shynewt/shyspace/issues/54)).
 
 ## The admin
 

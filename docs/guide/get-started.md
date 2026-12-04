@@ -7,7 +7,7 @@ One person sets up the workspace and becomes the admin. Everyone else joins with
 
 ## Before you start
 
-Shyspace only works on Desktop for now. Android and iOS apps are coming soon. So make sureyou and your team have a compatible device:
+Shyspace only works on Desktop for now. Android and iOS apps are coming soon. So make sure you and your team have a compatible device:
 
 - Mac with Apple silicon (M1 or newer)
 - 64-bit PC with Windows
