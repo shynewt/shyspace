@@ -349,6 +349,24 @@ class ScreenImages {
     }
 
     @Test
+    fun homeRemoved() = capture("home-removed") {
+        HomeScreen(
+            state = HomeState.Ready(
+                workspaceId = "w1",
+                workspaceName = "Acme",
+                channels = listOf(sampleChannel("general"), sampleChannel("design")),
+                openFailures = emptyList(),
+                privateAccess = PrivateAccess.REMOVED,
+            ),
+            onOpenChannel = { _, _ -> },
+            onRetry = {},
+            onRemoveFromDevice = {},
+            bottomBar = { MainTabBar(MainTab.HOME, activityCount = 0, onSelect = {}) },
+            noWorkspaceContent = {},
+        )
+    }
+
+    @Test
     fun channelMissingKey() = capture("channel-missing-key") {
         ChannelScreen(
             title = "#plans",

@@ -3,6 +3,7 @@ package dev.shynewt.shyspace.features
 import dev.shynewt.shyspace.MainThreadRule
 import dev.shynewt.shyspace.MemoryKeyStore
 import dev.shynewt.shyspace.createAcme
+import dev.shynewt.shyspace.features.activity.ActivityViewModel
 import dev.shynewt.shyspace.features.home.HomeState
 import dev.shynewt.shyspace.features.home.HomeViewModel
 import dev.shynewt.shyspace.features.home.Removable
@@ -80,6 +81,23 @@ class HomeViewModelTest {
         assertEquals(listOf("Ada"), ready.members.map { it.name })
         assertEquals(listOf("general"), ready.channels.map { it.name })
         assertEquals(PrivateAccess.READY, ready.privateAccess)
+    }
+
+    @Test
+    fun theWorkspaceShownCanBeRemovedFromThisPhoneOnceActivityLetsGoOfIt() = runBlocking {
+        val core = testCore(folder.root)
+        val workspaceId = core.createAcme().use { it.workspaceId() }
+        val home = mainThread.viewModel { HomeViewModel(core) }
+        val activity = mainThread.viewModel { ActivityViewModel(core) }
+        withTimeout(5_000) { home.state.first { it is HomeState.Ready } }
+        activity.follow(workspaceId)
+        withTimeout(5_000) { activity.state.first { !it.isLoading } }
+
+        activity.stopFollowing()
+        home.removeFromDevice(workspaceId)
+
+        assertEquals(HomeState.NoWorkspace(), withTimeout(5_000) { home.state.first { it is HomeState.NoWorkspace } })
+        assertEquals(emptyList<String>(), core.app.workspaces().map { it.workspaceId })
     }
 
     @Test

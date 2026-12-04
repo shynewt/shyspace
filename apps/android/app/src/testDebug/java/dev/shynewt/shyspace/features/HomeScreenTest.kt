@@ -209,11 +209,11 @@ class HomeScreenTest {
 
     private var shown by mutableStateOf<HomeState>(HomeState.Loading)
 
-    private fun showHomeWith(channels: List<Channel>, members: List<Member>) {
+    private fun showHomeWith(channels: List<Channel>, members: List<Member>, onRemove: (String) -> Unit = {}) {
         shown = HomeState.Ready("w1", "Acme", channels = channels, members = members, openFailures = emptyList())
         compose.setContent {
             ShyTheme(isDark = false) {
-                HomeScreen(state = shown, onOpenChannel = { _, _ -> }, onRetry = {}, onRemoveFromDevice = {}, bottomBar = {}, noWorkspaceContent = {})
+                HomeScreen(state = shown, onOpenChannel = { _, _ -> }, onRetry = {}, onRemoveFromDevice = onRemove, bottomBar = {}, noWorkspaceContent = {})
             }
         }
     }
@@ -226,6 +226,24 @@ class HomeScreenTest {
         shown = (shown as HomeState.Ready).copy(privateAccess = PrivateAccess.AWAITING_SECRETS)
 
         compose.onNodeWithText("Private channels and DMs arrive shortly.").assertExists()
+    }
+
+    @Test
+    fun aRemovedPhoneCanRemoveTheWorkspaceFromItselfAfterAConfirm() {
+        val removed = mutableListOf<String>()
+        showHomeWith(listOf(sampleChannel("general")), emptyList(), onRemove = { removed += it })
+        compose.onNodeWithText("Remove from this device").assertDoesNotExist()
+
+        shown = (shown as HomeState.Ready).copy(privateAccess = PrivateAccess.REMOVED)
+        compose.onNodeWithText("This phone was removed from the workspace.").assertExists()
+        compose.onNodeWithText("Remove from this device").performClick()
+        compose.onNodeWithText("Remove Acme from this device?").assertIsDisplayed()
+        compose.onNodeWithText("Cancel").performClick()
+        assertEquals(emptyList<String>(), removed)
+
+        compose.onNodeWithText("Remove from this device").performClick()
+        compose.onNodeWithText("Remove").performClick()
+        assertEquals(listOf("w1"), removed)
     }
 
     @Test

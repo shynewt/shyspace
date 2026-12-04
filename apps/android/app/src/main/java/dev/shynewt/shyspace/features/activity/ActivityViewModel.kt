@@ -80,7 +80,8 @@ class ActivityViewModel(private val core: ShyCore) : ViewModel() {
 
     override fun onCleared() = stopFollowing()
 
-    private fun stopFollowing() {
+    /** Lets go of the workspace followed, so it can close; [follow] picks one up again. */
+    fun stopFollowing() {
         following?.cancel()
         followed?.close()
         followed = null

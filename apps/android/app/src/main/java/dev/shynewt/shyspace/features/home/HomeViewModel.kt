@@ -88,6 +88,8 @@ class HomeViewModel(private val core: ShyCore) : ViewModel() {
      * again. Everyone else keeps it.
      */
     fun removeFromDevice(workspaceId: String) {
+        // The core deletes only a workspace nothing holds open.
+        stopShowing()
         mutableState.value = HomeState.Loading
         viewModelScope.launch {
             var removeError: String? = null

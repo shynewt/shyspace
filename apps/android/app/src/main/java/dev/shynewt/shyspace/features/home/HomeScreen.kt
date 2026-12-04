@@ -75,7 +75,7 @@ fun HomeScreen(
         HomeState.Loading -> Centered { CircularProgressIndicator() }
         is HomeState.NoWorkspace -> noWorkspaceContent(state)
         is HomeState.Failed -> OpenFailed(state, onRetry, onRemoveFromDevice)
-        is HomeState.Ready -> ChannelList(state, onOpenChannel, bottomBar)
+        is HomeState.Ready -> ChannelList(state, onOpenChannel, onRemoveFromDevice, bottomBar)
     }
 }
 
@@ -90,8 +90,14 @@ fun channelTitle(channel: Channel, members: List<Member>): String = when (channe
 }
 
 @Composable
-private fun ChannelList(state: HomeState.Ready, onOpenChannel: (Channel, String) -> Unit, bottomBar: @Composable () -> Unit) {
+private fun ChannelList(
+    state: HomeState.Ready,
+    onOpenChannel: (Channel, String) -> Unit,
+    onRemoveFromDevice: (workspaceId: String) -> Unit,
+    bottomBar: @Composable () -> Unit,
+) {
     val background = LocalShyColors.current.palette.bg
+    var isConfirmingRemove by remember { mutableStateOf(false) }
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
     val joined = state.channels.filter { it.isMember }
     val channels = joined.filter { it.kind == ChannelKind.PUBLIC || it.kind == ChannelKind.PRIVATE }
@@ -142,6 +148,13 @@ private fun ChannelList(state: HomeState.Ready, onOpenChannel: (Channel, String)
                     )
                 }
             }
+            if (state.privateAccess == PrivateAccess.REMOVED) {
+                item {
+                    OutlinedButton(onClick = { isConfirmingRemove = true }, modifier = Modifier.padding(horizontal = 12.dp)) {
+                        Text(stringResource(R.string.remove_from_device), color = LocalShyColors.current.palette.dangerText)
+                    }
+                }
+            }
             item { SectionLabel(stringResource(R.string.channels), modifier = Modifier.padding(horizontal = 12.dp)) }
             items(channels, key = { it.id }) { channel -> ChannelRow(channel, state.members, onOpen = onOpenChannel) }
             if (direct.isNotEmpty()) {
@@ -149,6 +162,16 @@ private fun ChannelList(state: HomeState.Ready, onOpenChannel: (Channel, String)
             }
             items(direct, key = { it.id }) { channel -> ChannelRow(channel, state.members, onOpen = onOpenChannel) }
         }
+    }
+    if (isConfirmingRemove) {
+        ConfirmRemoveFromDevice(
+            workspaceName = state.workspaceName,
+            onConfirm = {
+                isConfirmingRemove = false
+                onRemoveFromDevice(state.workspaceId)
+            },
+            onDismiss = { isConfirmingRemove = false },
+        )
     }
 }
 
@@ -255,19 +278,28 @@ private fun OpenFailed(state: HomeState.Failed, onRetry: () -> Unit, onRemove: (
         }
     }
     confirming?.let { workspace ->
-        AlertDialog(
-            onDismissRequest = { confirming = null },
-            title = { Text(stringResource(R.string.remove_from_device_title, workspace.name)) },
-            text = { Text(stringResource(R.string.remove_from_device_detail)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirming = null
-                    onRemove(workspace.workspaceId)
-                }) { Text(stringResource(R.string.remove), color = colors.dangerText) }
+        ConfirmRemoveFromDevice(
+            workspaceName = workspace.name,
+            onConfirm = {
+                confirming = null
+                onRemove(workspace.workspaceId)
             },
-            dismissButton = { TextButton(onClick = { confirming = null }) { Text(stringResource(R.string.cancel)) } },
+            onDismiss = { confirming = null },
         )
     }
+}
+
+@Composable
+private fun ConfirmRemoveFromDevice(workspaceName: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.remove_from_device_title, workspaceName)) },
+        text = { Text(stringResource(R.string.remove_from_device_detail)) },
+        confirmButton = {
+            TextButton(onClick = onConfirm) { Text(stringResource(R.string.remove), color = LocalShyColors.current.palette.dangerText) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
 }
 
 @Composable
