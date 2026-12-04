@@ -70,6 +70,7 @@ fun ChannelScreen(
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
     val draft = rememberMessageDraft()
+    var isShowingMembers by remember { mutableStateOf(false) }
     var actionsFor by remember { mutableStateOf<Message?>(null) }
     var deleting by remember { mutableStateOf<Message?>(null) }
     LaunchedEffect(state, draft.editingId) {
@@ -98,6 +99,13 @@ fun ChannelScreen(
                     navigationIcon = {
                         IconButton(onClick = onBack) {
                             Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = stringResource(R.string.back))
+                        }
+                    },
+                    actions = {
+                        if (state.channelMembers != null) {
+                            IconButton(onClick = { isShowingMembers = true }) {
+                                Icon(painterResource(R.drawable.ic_group), contentDescription = stringResource(R.string.members))
+                            }
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = surface, scrolledContainerColor = surface),
@@ -145,6 +153,10 @@ fun ChannelScreen(
                 )
             }
         }
+    }
+    val channelMembers = state.channelMembers
+    if (isShowingMembers && channelMembers != null) {
+        PrivateMembersSheet(title, channelMembers, onDismiss = { isShowingMembers = false })
     }
     actionsFor?.let { message ->
         MessageActions(

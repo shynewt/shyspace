@@ -15,6 +15,8 @@ import kotlinx.coroutines.sync.Mutex
 import uniffi.shy_core.Change
 import uniffi.shy_core.Message
 import uniffi.shy_ffi.ShyWorkspace
+import uniffi.shy_core.Management
+import uniffi.shy_core.ChannelKind
 
 data class ChannelState(
     /** Newest first, as the list shows them from the bottom up. */
@@ -28,6 +30,8 @@ data class ChannelState(
     /** A linked phone that can read here but not send until the workspace adds it. */
     val isReadingOnly: Boolean = false,
     val writeGate: WriteGate = WriteGate.OPEN,
+    /** Who's in it, for a private channel you're in; null otherwise. */
+    val channelMembers: ChannelMembers? = null,
     val error: String? = null,
 ) {
     /** A message's plain text, or its own where none is known (screens drawn without a core). */
@@ -113,8 +117,8 @@ class ChannelViewModel(
         val limit = shownLimit
         val messages = coreCall(::showError) { workspace.messages(channelId, null, limit) }
         val plain = messages?.let { coreCall(::showError) { workspace.plainTexts(it.map { message -> message.text }) } }
-        val gate = plain?.let { coreCall(::showError) { workspace.writeGateOf(channelId) } }
-        if (messages == null || plain == null || gate == null) {
+        val around = plain?.let { coreCall(::showError) { loadAround(workspace) } }
+        if (messages == null || plain == null || around == null) {
             mutableState.update { it.copy(isLoadingOlder = false) }
             return@withLock
         }
@@ -127,9 +131,22 @@ class ChannelViewModel(
             // Older ones asked for after this load began are still on their way.
             isLoadingOlder = shownLimit > limit,
             isReadingOnly = workspace.isReadingOnly(),
-            writeGate = gate,
+            writeGate = around.writeGate,
+            channelMembers = around.members,
         )
     }
+
+    /** What's around the messages: whether you can write, and for a private channel you're in, who's in it. */
+    private suspend fun loadAround(workspace: ShyWorkspace): Around {
+        val channel = workspace.channels().find { it.id == channelId }
+        val people = workspace.members()
+        if (channel?.kind != ChannelKind.PRIVATE || !channel.isMember) return Around(writeGate(channel, people), members = null)
+        val members = workspace.privateMembers(channelId)
+        val devices = if (members.management is Management.Elsewhere) workspace.myDevices() else emptyList()
+        return Around(writeGate(channel, people), ChannelMembers(members, people, devices))
+    }
+
+    private data class Around(val writeGate: WriteGate, val members: ChannelMembers?)
 
     private fun showError(reason: String) {
         mutableState.update { it.copy(isLoading = false, error = reason) }

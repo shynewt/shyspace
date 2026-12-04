@@ -64,6 +64,10 @@ import uniffi.shy_core.Reaction
 import uniffi.shy_core.Platform
 import uniffi.shy_core.PrivateAccess
 import dev.shynewt.shyspace.features.channel.WriteGate
+import uniffi.shy_core.Management
+import uniffi.shy_core.PrivateMembers
+import dev.shynewt.shyspace.features.channel.ChannelMembers
+import dev.shynewt.shyspace.features.channel.PrivateMembersContent
 
 /**
  * Every screen as a picture, light and dark, at a large phone's size. Renders only with
@@ -361,6 +365,24 @@ class ScreenImages {
             onDelete = {},
             onLoadOlder = {},
             onOpenThread = {},
+        )
+    }
+
+    @Test
+    fun privateMembers() = capture("private-members") {
+        PrivateMembersContent(
+            title = "#plans",
+            channel = ChannelMembers(
+                members = PrivateMembers(
+                    members = listOf("ada", "grace", "linus"),
+                    invited = listOf("linus"),
+                    owner = "ada",
+                    isOwner = true,
+                    management = Management.Elsewhere("laptop"),
+                ),
+                people = listOf(sampleMember("ada", "Ada Lovelace"), sampleMember("grace", "Grace Hopper"), sampleMember("linus", "Linus")),
+                devices = listOf(testDevice("laptop", platform = Platform.LINUX).copy(isActiveNow = true)),
+            ),
         )
     }
 
