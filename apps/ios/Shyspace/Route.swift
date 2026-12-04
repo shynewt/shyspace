@@ -6,5 +6,6 @@ enum Route: Hashable {
     case link(resuming: CheckAfterRestart?)
     case workspace(id: String)
     case channel(workspaceId: String, channelId: String, title: String)
+    case thread(workspaceId: String, channelId: String, rootId: String, channelTitle: String)
     case devices(workspaceId: String)
 }

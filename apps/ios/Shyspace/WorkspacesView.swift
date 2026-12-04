@@ -73,6 +73,12 @@ struct WorkspacesView: View {
             } else {
                 notOpen
             }
+        case .thread(let workspaceId, let channelId, let rootId, let channelTitle):
+            if let workspace = model.workspace(id: workspaceId) {
+                ThreadView(workspace: workspace, channelId: channelId, rootId: rootId, channelTitle: channelTitle).id(model.generation)
+            } else {
+                notOpen
+            }
         case .devices(let workspaceId):
             if let workspace = model.workspace(id: workspaceId) {
                 DevicesView(workspace: workspace).id(model.generation)

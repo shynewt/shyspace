@@ -5,14 +5,6 @@ import ShyCore
 /// One channel's latest messages, kept current while a screen shows them, and its message box.
 @Observable
 final class ChannelModel {
-    /// A message as the screen shows it: its body as plain text.
-    struct ShownMessage: Identifiable, Equatable {
-        let id: String
-        let authorName: String
-        let text: String
-        let createdMs: Int64
-    }
-
     private(set) var messages: [ShownMessage] = []
     private(set) var isLoading = true
     private(set) var problem: String?
@@ -68,11 +60,7 @@ final class ChannelModel {
 
     private func reload() async {
         do {
-            let latest = try await workspace.messages(channel: channelId, before: nil, limit: Self.pageSize)
-            let texts = try await workspace.plainTexts(texts: latest.map(\.text))
-            messages = zip(latest, texts).map { message, text in
-                ShownMessage(id: message.id, authorName: message.authorName, text: text, createdMs: message.createdMs)
-            }
+            messages = try await workspace.shown(workspace.messages(channel: channelId, before: nil, limit: Self.pageSize))
             problem = nil
         } catch {
             problem = reason(of: error)
