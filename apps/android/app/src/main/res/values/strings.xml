@@ -68,6 +68,9 @@
     <string name="remove_named_from_device">Remove %1$s from this device</string>
     <string name="remove_from_device_title">Remove %1$s from this device?</string>
     <string name="remove_from_device_detail">Its messages, pages and files are deleted from this device only. Everyone else keeps it, and you can join it again with a new invite. If you\'re its admin, you\'ll need your recovery kit to get the admin role back.</string>
+    <string name="no_longer_member">You\'re no longer in this channel. You can still read what was said while you were in it.</string>
+    <string name="others_left_workspace">%1$s left the workspace, so this conversation is read-only.</string>
+    <string name="missing_key_notice">You can\'t read new messages here: the owner started a new key and your device didn\'t get it. Ask them to remove you and add you again.</string>
     <string name="private_arrive_once_added">Private channels and DMs arrive once your workspace adds this phone.</string>
     <string name="private_arrive_shortly">Private channels and DMs arrive shortly.</string>
     <string name="phone_removed">This phone was removed from the workspace.</string>

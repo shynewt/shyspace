@@ -27,6 +27,7 @@ data class ChannelState(
     val isLoadingOlder: Boolean = false,
     /** A linked phone that can read here but not send until the workspace adds it. */
     val isReadingOnly: Boolean = false,
+    val writeGate: WriteGate = WriteGate.OPEN,
     val error: String? = null,
 ) {
     /** A message's plain text, or its own where none is known (screens drawn without a core). */
@@ -98,7 +99,7 @@ class ChannelViewModel(
 
     private suspend fun follow() {
         followed.changes().collect { change ->
-            if ((change is Change.Messages && change.channel == channelId) || change is Change.Sync) {
+            if ((change is Change.Messages && change.channel == channelId) || change is Change.Channels || change is Change.Members || change is Change.Sync) {
                 followed.withWorkspace { workspace -> reload(workspace) }
             }
         }
@@ -112,7 +113,8 @@ class ChannelViewModel(
         val limit = shownLimit
         val messages = coreCall(::showError) { workspace.messages(channelId, null, limit) }
         val plain = messages?.let { coreCall(::showError) { workspace.plainTexts(it.map { message -> message.text }) } }
-        if (messages == null || plain == null) {
+        val gate = plain?.let { coreCall(::showError) { workspace.writeGateOf(channelId) } }
+        if (messages == null || plain == null || gate == null) {
             mutableState.update { it.copy(isLoadingOlder = false) }
             return@withLock
         }
@@ -125,6 +127,7 @@ class ChannelViewModel(
             // Older ones asked for after this load began are still on their way.
             isLoadingOlder = shownLimit > limit,
             isReadingOnly = workspace.isReadingOnly(),
+            writeGate = gate,
         )
     }
 

@@ -135,14 +135,15 @@ fun ChannelScreen(
                     modifier = Modifier.padding(horizontal = GUTTER, vertical = 4.dp),
                 )
             }
-            if (state.isReadingOnly) ReadingOnlyLine()
-            Composer(
-                placeholder = stringResource(R.string.message_placeholder, title),
-                draft = draft.text,
-                isEditing = draft.editingId != null,
-                onCancelEdit = draft::stopEdit,
-                onSubmit = { scope.launch { draft.submit(onSend, onEdit) } },
-            )
+            GatedComposer(state.writeGate, state.isReadingOnly, title) {
+                Composer(
+                    placeholder = stringResource(R.string.message_placeholder, title),
+                    draft = draft.text,
+                    isEditing = draft.editingId != null,
+                    onCancelEdit = draft::stopEdit,
+                    onSubmit = { scope.launch { draft.submit(onSend, onEdit) } },
+                )
+            }
         }
     }
     actionsFor?.let { message ->

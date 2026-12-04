@@ -63,6 +63,7 @@ import uniffi.shy_core.ChannelKind
 import uniffi.shy_core.Reaction
 import uniffi.shy_core.Platform
 import uniffi.shy_core.PrivateAccess
+import dev.shynewt.shyspace.features.channel.WriteGate
 
 /**
  * Every screen as a picture, light and dark, at a large phone's size. Renders only with
@@ -340,6 +341,26 @@ class ScreenImages {
             onRemoveFromDevice = {},
             bottomBar = { MainTabBar(MainTab.HOME, activityCount = 0, onSelect = {}) },
             noWorkspaceContent = {},
+        )
+    }
+
+    @Test
+    fun channelMissingKey() = capture("channel-missing-key") {
+        ChannelScreen(
+            title = "#plans",
+            state = ChannelState(
+                messages = listOf(sampleMessage("1", "Grace", "The launch moves to Thursday.")),
+                isLoading = false,
+                writeGate = WriteGate.MISSING_KEY,
+            ),
+            onBack = {},
+            onSend = { true },
+            onSeen = {},
+            onEdit = { _, _ -> true },
+            onReact = { _, _, _ -> },
+            onDelete = {},
+            onLoadOlder = {},
+            onOpenThread = {},
         )
     }
 

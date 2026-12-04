@@ -16,6 +16,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import dev.shynewt.shyspace.features.channel.WriteGate
 
 class ChannelViewModelTest {
     @get:Rule
@@ -37,6 +38,7 @@ class ChannelViewModelTest {
 
         val state = withTimeout(5_000) { channel.state.first { it.messages.size == 2 } }
         assertEquals(listOf("second", "first"), state.messages.map { it.text })
+        assertEquals(WriteGate.OPEN, state.writeGate)
     }
 
     @Test

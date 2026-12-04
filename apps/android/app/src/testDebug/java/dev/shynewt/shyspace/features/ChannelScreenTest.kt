@@ -27,6 +27,7 @@ import androidx.compose.ui.test.performTextInput
 import dev.shynewt.shyspace.features.channel.ChannelScreen
 import dev.shynewt.shyspace.sampleMessage
 import dev.shynewt.shyspace.features.channel.ChannelState
+import dev.shynewt.shyspace.features.channel.WriteGate
 import dev.shynewt.shyspace.ui.theme.ShyTheme
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performTextClearance
@@ -538,5 +539,48 @@ class ChannelScreenTest {
         shown = shown.copy(isReadingOnly = true)
 
         compose.onNodeWithText("This device can read now. It can send once your workspace adds it. That happens the next time the admin's app is online.").assertExists()
+    }
+
+    @Test
+    fun aChannelYouAreNoLongerInSaysSoInsteadOfTheMessageBox() {
+        showGated(WriteGate.NOT_A_MEMBER)
+
+        compose.onNodeWithText("You're no longer in this channel. You can still read what was said while you were in it.").assertExists()
+        compose.onNodeWithContentDescription("Message #plans").assertDoesNotExist()
+    }
+
+    @Test
+    fun aDirectMessageWhoseOthersLeftIsNamedAndReadOnly() {
+        showGated(WriteGate.OTHERS_LEFT, title = "Grace")
+
+        compose.onNodeWithText("Grace left the workspace, so this conversation is read-only.").assertExists()
+        compose.onNodeWithContentDescription("Message Grace").assertDoesNotExist()
+    }
+
+    @Test
+    fun aMissingKeyIsExplainedAboveTheMessageBox() {
+        showGated(WriteGate.MISSING_KEY)
+
+        compose.onNodeWithText("You can't read new messages here", substring = true).assertExists()
+        compose.onNodeWithContentDescription("Message #plans").assertExists()
+    }
+
+    private fun showGated(gate: WriteGate, title: String = "#plans") {
+        compose.setContent {
+            ShyTheme(isDark = false) {
+                ChannelScreen(
+                    title = title,
+                    state = ChannelState(isLoading = false, writeGate = gate),
+                    onBack = {},
+                    onSend = { true },
+                    onSeen = {},
+                    onEdit = { _, _ -> true },
+                    onReact = { _, _, _ -> },
+                    onDelete = {},
+                    onLoadOlder = {},
+                    onOpenThread = {},
+                )
+            }
+        }
     }
 }

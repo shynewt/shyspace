@@ -164,14 +164,17 @@ fun ThreadScreen(
                     modifier = Modifier.padding(horizontal = GUTTER, vertical = 4.dp),
                 )
             }
-            if (state.isReadingOnly) ReadingOnlyLine()
-            if (!state.isGone) Composer(
-                placeholder = stringResource(R.string.reply_placeholder),
-                draft = draft.text,
-                isEditing = draft.editingId != null,
-                onCancelEdit = draft::stopEdit,
-                onSubmit = { scope.launch { draft.submit(onReply, onEdit) } },
-            )
+            if (!state.isGone) {
+                GatedComposer(state.writeGate, state.isReadingOnly, channelTitle) {
+                    Composer(
+                        placeholder = stringResource(R.string.reply_placeholder),
+                        draft = draft.text,
+                        isEditing = draft.editingId != null,
+                        onCancelEdit = draft::stopEdit,
+                        onSubmit = { scope.launch { draft.submit(onReply, onEdit) } },
+                    )
+                }
+            }
         }
     }
     actionsFor?.let { message ->

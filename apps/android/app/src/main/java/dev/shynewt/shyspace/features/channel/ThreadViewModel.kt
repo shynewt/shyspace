@@ -26,6 +26,7 @@ data class ThreadState(
     val isGone: Boolean = false,
     /** A linked phone that can read here but not send until the workspace adds it. */
     val isReadingOnly: Boolean = false,
+    val writeGate: WriteGate = WriteGate.OPEN,
     val error: String? = null,
 ) {
     fun textOf(message: Message): String = plainTexts[message.id] ?: message.text
@@ -81,7 +82,7 @@ class ThreadViewModel(
 
     private suspend fun follow() {
         followed.changes().collect { change ->
-            if ((change is Change.Messages && change.channel == channelId) || change is Change.Sync) {
+            if ((change is Change.Messages && change.channel == channelId) || change is Change.Channels || change is Change.Members || change is Change.Sync) {
                 followed.withWorkspace { workspace -> reload(workspace) }
             }
         }
@@ -100,12 +101,14 @@ class ThreadViewModel(
             return
         }
         val plain = coreCall(::showError) { workspace.plainTexts(thread.map { it.text }) } ?: return
+        val gate = coreCall(::showError) { workspace.writeGateOf(channelId) } ?: return
         mutableState.value = ThreadState(
             root = thread.firstOrNull(),
             replies = thread.drop(1).asReversed(),
             plainTexts = thread.map { it.id }.zip(plain).toMap(),
             isLoading = false,
             isReadingOnly = workspace.isReadingOnly(),
+            writeGate = gate,
         )
     }
 

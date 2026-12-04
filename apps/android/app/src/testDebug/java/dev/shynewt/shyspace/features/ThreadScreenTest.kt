@@ -41,6 +41,7 @@ import uniffi.shy_core.Message
 import uniffi.shy_core.Reaction
 import java.time.LocalDate
 import java.time.ZoneId
+import dev.shynewt.shyspace.features.channel.WriteGate
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -217,5 +218,26 @@ class ThreadScreenTest {
 
         compose.onNodeWithText("This thread was deleted.").assertExists()
         box().assertDoesNotExist()
+    }
+
+    @Test
+    fun aThreadInAChannelYouAreNoLongerInHasNoReplyBox() {
+        compose.setContent {
+            ShyTheme(isDark = false) {
+                ThreadScreen(
+                    channelTitle = "#plans",
+                    state = ThreadState(root = sampleMessage("1", "Ada", "lunch?"), isLoading = false, writeGate = WriteGate.NOT_A_MEMBER),
+                    onBack = {},
+                    onReply = { true },
+                    onSeen = {},
+                    onEdit = { _, _ -> true },
+                    onReact = { _, _, _ -> },
+                    onDelete = {},
+                )
+            }
+        }
+
+        compose.onNodeWithText("You're no longer in this channel", substring = true).assertExists()
+        compose.onNodeWithContentDescription("Reply…").assertDoesNotExist()
     }
 }
