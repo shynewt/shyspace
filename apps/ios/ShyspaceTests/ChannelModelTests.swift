@@ -12,10 +12,10 @@ struct ChannelModelTests {
         let following = Task { await model.follow() }
         try await eventually("the messages to load") { !model.isLoading }
 
-        model.draft = "  **lunch** at noon?  "
-        await model.send()
+        model.box.draft = "  **lunch** at noon?  "
+        await model.box.submit()
 
-        #expect(model.draft == "")
+        #expect(model.box.draft == "")
         try await eventually("the message to show") { !model.messages.isEmpty }
         #expect(model.messages.map(\.text) == ["lunch at noon?"])
         #expect(model.messages.first?.authorName == "Ada")
@@ -44,8 +44,8 @@ struct ChannelModelTests {
         let general = try #require(try await acme.channels().first { $0.name == "general" })
         let model = ChannelModel(workspace: acme, channelId: general.id)
 
-        model.draft = "  \n "
-        await model.send()
+        model.box.draft = "  \n "
+        await model.box.submit()
 
         #expect(try await acme.messages(channel: general.id, before: nil, limit: 10).isEmpty)
         try await core.close()
@@ -58,17 +58,17 @@ struct ChannelModelTests {
         let model = ChannelModel(workspace: acme, channelId: general.id)
         let tooLong = String(repeating: "a", count: 40_001)
 
-        model.draft = tooLong
-        await model.send()
+        model.box.draft = tooLong
+        await model.box.submit()
 
-        #expect(model.draft == tooLong)
-        #expect(model.problem != nil)
+        #expect(model.box.draft == tooLong)
+        #expect(model.box.problem != nil)
         try await core.close()
     }
 
     @Test func textThatDidntGoComesBackInFrontOfWhatWasTypedMeanwhile() {
-        #expect(ChannelModel.draft(afterFailing: "lunch?", typedMeanwhile: "") == "lunch?")
-        #expect(ChannelModel.draft(afterFailing: "lunch?", typedMeanwhile: "at noon") == "lunch?\nat noon")
+        #expect(MessageBox.draft(afterFailing: "lunch?", typedMeanwhile: "") == "lunch?")
+        #expect(MessageBox.draft(afterFailing: "lunch?", typedMeanwhile: "at noon") == "lunch?\nat noon")
     }
 
     @Test func seeingTheNewestMessageMarksTheChannelRead() async throws {

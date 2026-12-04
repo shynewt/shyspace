@@ -12,8 +12,9 @@ final class ThreadModel {
     private(set) var isLoading = true
     /// The first message was deleted, and the thread with it.
     private(set) var isGone = false
+    /// Why the thread couldn't load or be marked read.
     private(set) var problem: String?
-    var draft = ""
+    let box: MessageBox
     @ObservationIgnored private let workspace: ShyWorkspace
     @ObservationIgnored private let channelId: String
     @ObservationIgnored private let rootId: String
@@ -22,6 +23,7 @@ final class ThreadModel {
         self.workspace = workspace
         self.channelId = channelId
         self.rootId = rootId
+        box = MessageBox(workspace: workspace, channelId: channelId, replyTo: rootId)
     }
 
     /// Loads the thread, then reloads it on every change to its channel, until the calling
@@ -41,21 +43,6 @@ final class ThreadModel {
         }
     }
 
-    /// Sends what's in the reply box. It empties at once and gets the text back, in front of
-    /// anything typed meanwhile, if the core refuses it.
-    func reply() async {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        draft = ""
-        do {
-            _ = try await workspace.sendMessage(channel: channelId, text: text, replyTo: rootId)
-            problem = nil
-        } catch {
-            draft = ChannelModel.draft(afterFailing: text, typedMeanwhile: draft)
-            problem = reason(of: error)
-        }
-    }
-
     /// You saw `message`, the newest reply: the thread is read up to it.
     func markSeen(_ message: String) async {
         do {
@@ -71,6 +58,7 @@ final class ThreadModel {
             let thread = try await workspace.shown(workspace.thread(root: rootId))
             root = thread.first
             replies = Array(thread.dropFirst())
+            box.stopEditingUnlessAmong(thread)
             problem = nil
         } catch let threadFailure {
             await explain(threadFailure)

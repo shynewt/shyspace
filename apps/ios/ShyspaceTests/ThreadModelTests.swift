@@ -15,10 +15,10 @@ struct ThreadModelTests {
         let followingChannel = Task { await channel.follow() }
         try await eventually("the thread to load") { thread.root != nil }
 
-        thread.draft = "  sure  "
-        await thread.reply()
+        thread.box.draft = "  sure  "
+        await thread.box.submit()
 
-        #expect(thread.draft == "")
+        #expect(thread.box.draft == "")
         try await eventually("the reply to show") { thread.replies.map(\.text) == ["sure"] }
         #expect(thread.root?.text == "lunch at noon?")
         try await eventually("the channel to count it") { channel.messages.first?.replyCount == 1 }

@@ -33,14 +33,14 @@ struct ThreadView: View {
         } else if let root = model.root {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
-                    MessageRow(message: root)
+                    MessageRow(message: root, box: model.box)
                     if !model.replies.isEmpty {
                         Text(model.replies.count == 1 ? "1 reply" : "\(model.replies.count) replies")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(colors.textMuted)
                     }
                     ForEach(model.replies) { reply in
-                        MessageRow(message: reply)
+                        MessageRow(message: reply, box: model.box)
                             .onScrollVisibilityChange { isVisible in
                                 if isVisible { visibleReplies.insert(reply.id) } else { visibleReplies.remove(reply.id) }
                             }
@@ -51,9 +51,7 @@ struct ThreadView: View {
             .defaultScrollAnchor(.bottom)
             .defaultScrollAnchor(.bottom, for: .sizeChanges)
             .safeAreaInset(edge: .bottom) {
-                Composer(placeholder: "Reply…", draft: $model.draft, problem: model.problem) {
-                    Task { await model.reply() }
-                }
+                Composer(placeholder: "Reply…", box: model.box, screenProblem: model.problem)
             }
         } else if model.isLoading {
             ProgressView()

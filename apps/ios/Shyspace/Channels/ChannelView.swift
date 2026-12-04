@@ -23,7 +23,7 @@ struct ChannelView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
                 ForEach(model.messages) { message in
-                    MessageRow(message: message, thread: .thread(workspaceId: workspaceId, channelId: channelId, rootId: message.id, channelTitle: title))
+                    MessageRow(message: message, box: model.box, thread: .thread(workspaceId: workspaceId, channelId: channelId, rootId: message.id, channelTitle: title))
                         .onScrollVisibilityChange { isVisible in
                             if isVisible { visibleMessages.insert(message.id) } else { visibleMessages.remove(message.id) }
                         }
@@ -42,9 +42,7 @@ struct ChannelView: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            Composer(placeholder: "Message \(title)", draft: $model.draft, problem: model.problem) {
-                Task { await model.send() }
-            }
+            Composer(placeholder: "Message \(title)", box: model.box, screenProblem: model.problem)
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
