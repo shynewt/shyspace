@@ -874,6 +874,26 @@ async fn a_channel_says_why_it_cant_be_changed_here_as_the_refusal_does() {
 
     settle(&[&admin, &bob, &carol, &dave]).await;
     assert_refused_as_shown(&bob, &channel, &dave, Management::DeviceRemoved);
+    bob.tend_private_channels()
+        .expect("nobody can tend it, and that's no failure to report every pass");
+}
+
+/// A device the workspace no longer counts says, for its person's
+/// channels, what the refusal says. One that only reads before its add
+/// can't see who owns a channel at all, as private ops are sealed for
+/// devices that were added.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_channel_says_a_device_outside_the_workspace_cant_change_it() {
+    let (root, bucket, admin, bob, carol, _dave) = four_members().await;
+    let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
+    settle(&[&admin, &bob, &carol, &phone]).await;
+    let channel = phone.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    settle(&[&admin, &bob, &carol, &phone]).await;
+
+    admin.remove_devices(&[phone.my_device_id()]).await.unwrap();
+    settle(&[&admin, &phone]).await;
+
+    assert_refused_as_shown(&phone, &channel, &carol, Management::NotAdded);
 }
 
 fn management(member: &Workspace, channel: &str) -> Option<Management> {
@@ -888,6 +908,7 @@ fn assert_refused_as_shown(device: &Workspace, channel: &str, member: &Workspace
         .unwrap_err()
         .to_string();
     let expected = match shown {
+        Management::NotAdded => crate::workspace::READING_ONLY,
         Management::AwaitingSecrets => "Private channels and DMs arrive shortly.",
         Management::BeingRemoved => "This device is being removed, so it can't change who's in this channel.",
         Management::DeviceRemoved => {

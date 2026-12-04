@@ -438,7 +438,11 @@ impl Workspace {
     fn tend_ownership(&self, channel: &str, workspace_people: &[PublicKey]) -> Result<()> {
         let me = self.my_person();
         self.claim_if_successor(channel)?;
-        if self.ensure_managing(channel).is_err() || self.pass_on_if_left(channel, workspace_people)? {
+        // Another device's to tend, or none's: the channel's view says why.
+        if self.state().store.current_owner(channel)? != Some(me)
+            || self.management(channel)? != Management::Here
+            || self.pass_on_if_left(channel, workspace_people)?
+        {
             return Ok(());
         }
         let to_remove: Vec<PublicKey> = {
