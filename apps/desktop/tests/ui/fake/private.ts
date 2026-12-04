@@ -36,7 +36,6 @@ function requireStringList(args: Parameters<typeof argument>[0], name: string): 
 
 /** What the core says when a change of a channel you own isn't possible on this device. */
 const REFUSALS: Record<Exclude<Management["kind"], "here">, string> = {
-  not_added: "This device can read now. It can send once your workspace adds it.",
   removed: "This device was removed from the workspace, so it can't change anything here.",
   awaiting_secrets: "Private channels and DMs arrive shortly.",
   being_removed: "This device is being removed, so it can't change who's in this channel.",

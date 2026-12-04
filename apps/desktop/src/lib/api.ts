@@ -124,8 +124,6 @@ export type PrivateMembers = {
 };
 export type Management =
   | { kind: "here" }
-  /** This device can only read until your workspace adds it. */
-  | { kind: "not_added" }
   /** This device was removed from the workspace. */
   | { kind: "removed" }
   | { kind: "awaiting_secrets" }

@@ -843,7 +843,6 @@ impl Workspace {
         self.ensure_owner(channel)?;
         match self.management(channel)? {
             Management::Here => Ok(()),
-            Management::NotAdded => bail!(READING_ONLY),
             Management::Removed => bail!(REMOVED),
             Management::AwaitingSecrets => bail!(SECRETS_AWAITED),
             Management::BeingRemoved => bail!(BEING_REMOVED),
@@ -860,7 +859,9 @@ impl Workspace {
     /// now, and if not, why.
     pub(crate) fn management(&self, channel: &str) -> Result<Management> {
         match self.private_access()? {
-            PrivateAccess::NotAdded => return Ok(Management::NotAdded),
+            // Owner ops are sealed, so a device before its add never learns
+            // it owns a channel.
+            PrivateAccess::NotAdded => bail!(READING_ONLY),
             PrivateAccess::Removed => return Ok(Management::Removed),
             PrivateAccess::AwaitingSecrets => return Ok(Management::AwaitingSecrets),
             PrivateAccess::Ready => {}
