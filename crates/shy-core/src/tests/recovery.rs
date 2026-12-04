@@ -284,6 +284,34 @@ async fn a_restore_that_cant_read_its_own_log_is_refused() {
     );
 }
 
+/// A snapshot whose store was made under another schema is refused like
+/// any such store, and the restore takes back what it wrote.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snapshot_made_under_another_schema_is_refused_and_leaves_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let bucket = memory_bucket();
+    let admin = create_admin(&root.path().join("ada"), &bucket).await;
+    admin
+        .state()
+        .store
+        .execute_for_test("UPDATE meta SET value = X'00' WHERE key = 'schema'");
+    let kit = admin.recovery_kit().await.unwrap();
+    drop(admin);
+
+    let new_device = data_dir(&root.path().join("ada-new-laptop"));
+    let refused = Workspace::restore_with(&new_device, &kit, connector(&bucket), Networking::Offline)
+        .await
+        .err()
+        .unwrap();
+
+    assert!(format!("{refused:#}").contains("set it up again"), "{refused:#}");
+    assert!(!new_device.path.exists(), "the restored store is gone");
+    assert!(
+        !root.path().join("ada-new-laptop.key").exists(),
+        "and so is its device key"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_forged_or_unknown_kit_is_refused() {
     let (root, bucket, admin, _bob) = admin_and_bob().await;

@@ -2,12 +2,12 @@
 //! `user_version` is how many it had, and `meta` keeps a fingerprint of
 //! them all. Any migration may be edited outright: a store made under
 //! another schema, older, edited or from a build that never shipped, is
-//! refused (update, or remove it from this device and join it again)
+//! refused (update, or remove it from this device and set it up again)
 //! rather than upgraded. One from a newer app is refused too ("update
 //! shyspace"): everyone moves to new versions together. So is one whose
 //! views or log a newer app wrote under newer view rules or op format,
-//! which change without a migration. Migrations run in one transaction, so they can't use `VACUUM` or
-//! `PRAGMA foreign_keys`.
+//! which change without a migration. Migrations run in one transaction,
+//! so they can't use `VACUUM` or `PRAGMA foreign_keys`.
 
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension};
@@ -283,7 +283,7 @@ pub(crate) const VIEW_RULES_META: &str = "view_rules";
 /// read is refused rather than half read.
 pub(crate) const OP_FORMAT_META: &str = "op_format";
 const NEWER_VERSION: &str = "this workspace was opened by a newer version of shyspace; update shyspace";
-const OTHER_SCHEMA: &str = "This workspace was made by a different version of shyspace. Update shyspace; if it still won't open, remove it from this device and join it again.";
+const OTHER_SCHEMA: &str = "This workspace was made by a different version of shyspace. Update shyspace; if it still won't open, remove it from this device and set it up again.";
 const SCHEMA_META: &str = "schema";
 
 /// Above this, a `user_version` is no migration count but the fingerprint
@@ -424,7 +424,7 @@ mod tests {
 
             let error = create_or_migrate(&mut db).unwrap_err();
 
-            assert!(error.to_string().contains("join it again"), "{case}: {error}");
+            assert!(error.to_string().contains("set it up again"), "{case}: {error}");
             assert_eq!(version(&db), made_with, "{case}: left as it was");
         }
     }
@@ -438,7 +438,7 @@ mod tests {
 
         let error = create_or_migrate(&mut db).unwrap_err();
 
-        assert!(error.to_string().contains("join it again"), "{error}");
+        assert!(error.to_string().contains("set it up again"), "{error}");
     }
 
     #[test]
@@ -529,7 +529,7 @@ mod tests {
 
             let message = error.to_string();
             assert!(!message.contains("update shyspace"), "{unknown}: {message}");
-            assert!(message.contains("join it again"), "{unknown}: {message}");
+            assert!(message.contains("set it up again"), "{unknown}: {message}");
             assert_eq!(version(&db), unknown, "left as it was");
         }
     }
