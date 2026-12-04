@@ -334,6 +334,28 @@ async fn a_hand_over_with_keys_past_its_epoch_opens_nothing() {
     assert!(opened.is_err());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hand_over_missing_an_epoch_opens_nothing() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    admin.commit_keys_only().await.unwrap();
+    bob.sync().await;
+    let (_code, mut linking) = handed_over(&bob, &root.path().join("phone"), &bucket).await;
+    let mut handover = linking.handover_now().await.unwrap().unwrap();
+    let epochs = &mut handover.history.epochs;
+    assert!(epochs.len() >= 3, "an epoch in between to leave out");
+    epochs.remove(epochs.len() - 2);
+
+    let opened = linking
+        .open_reading_from(handover, ReadingConnector::over(connector(&bucket)))
+        .await;
+
+    let Err(error) = opened else {
+        panic!("a hand-over missing an epoch opened");
+    };
+    let error = format!("{error:#}");
+    assert!(error.contains("one entry per epoch"), "{error}");
+}
+
 /// What is written after the epoch handed over waits, unread and without an
 /// error, until the device is added.
 #[tokio::test(flavor = "multi_thread")]

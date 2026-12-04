@@ -194,6 +194,18 @@ fn check_device_to_add(
     Ok(Ok((key_package, from_epoch)))
 }
 
+/// Refuses a joiner key that was ever a member. Every join makes a new key,
+/// so an old one asking again is a removed device (or someone holding its
+/// key), which members would count as its old person's device again.
+fn ensure_never_in_the_workspace(state: &State, key: &iroh::PublicKey) -> Result<()> {
+    ensure!(
+        !state.store.was_ever_member(key)?,
+        "this request comes from a device that was in this workspace before; decline it: someone \
+         joining again gets a new device key"
+    );
+    Ok(())
+}
+
 /// Same-named people are told apart by the start of their safety code, so
 /// no new key may share it with a member's device or with a person, even
 /// one whose first device is gone; trying keys can make one that does.
@@ -326,6 +338,7 @@ impl Workspace {
                 "the stored request doesn't match its requester"
             );
             ensure!(!state.mls.is_member(&claimed)?, "this person is already a member");
+            ensure_never_in_the_workspace(&state, &claimed)?;
             ensure_a_distinct_safety_code(&state, &claimed)?;
 
             let from_epoch = state.mls.epoch()?;
@@ -606,6 +619,7 @@ impl Workspace {
         let (joiner, _) = state
             .mls
             .verify_key_package(&request.key_package, &request.binding)?;
+        ensure_never_in_the_workspace(&state, &joiner)?;
         let name: String = request.name.trim().chars().take(MAX_REQUESTER_NAME).collect();
         ensure!(!name.is_empty(), "the request has no name");
         state

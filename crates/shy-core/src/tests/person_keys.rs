@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// Bob with a tablet and a phone, everyone settled.
-async fn bob_with_two_more_devices() -> (tempfile::TempDir, Bucket, [Workspace; 6]) {
+pub(super) async fn bob_with_two_more_devices() -> (tempfile::TempDir, Bucket, [Workspace; 6]) {
     let (root, bucket, admin, bob, carol, dave) = four_members().await;
     let tablet = link_device(&admin, &bob, &root.path().join("bobs-tablet"), &bucket).await;
     let phone = link_device(&admin, &bob, &root.path().join("bobs-phone"), &bucket).await;

@@ -942,10 +942,7 @@ fn check_join_epoch(history: &crate::membership::keyring::KeyHistory, mls: &Mls)
     // One entry per epoch, ending at the join epoch: a second entry for an
     // epoch, or one past it, would be merged in unchecked.
     ensure!(
-        history
-            .epochs
-            .windows(2)
-            .all(|pair| pair[0].epoch < pair[1].epoch),
+        history.has_one_entry_per_epoch(),
         "the grant's history isn't one entry per epoch in order"
     );
     let granted = history

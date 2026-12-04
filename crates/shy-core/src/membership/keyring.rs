@@ -29,6 +29,15 @@ pub(crate) struct KeyHistory {
 }
 
 impl KeyHistory {
+    /// Whether it holds one entry per epoch, in order and with none missing
+    /// in between: a missing epoch would read as every device in the one
+    /// before it being removed.
+    pub fn has_one_entry_per_epoch(&self) -> bool {
+        self.epochs
+            .windows(2)
+            .all(|pair| pair[0].epoch.checked_add(1) == Some(pair[1].epoch))
+    }
+
     pub fn collect(store: &Store) -> Result<Self> {
         let mut epochs = Vec::new();
         for (epoch, key) in store.epoch_keys()? {

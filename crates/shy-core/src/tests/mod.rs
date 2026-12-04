@@ -35,6 +35,7 @@ mod private_devices;
 mod protection;
 mod reading;
 mod recovery;
+mod rejoin_attacks;
 mod search;
 mod sections;
 mod sent;

@@ -182,11 +182,12 @@ impl Store {
         Ok(None)
     }
 
-    /// The latest epoch any device of `person` was a member in.
+    /// The latest epoch any device of `person` was a member in, before that
+    /// device was first removed.
     fn last_person_epoch(&self, person: &PublicKey) -> Result<Option<u64>> {
         let mut latest = None;
         for device in self.devices_of(person)? {
-            latest = latest.max(self.last_member_epoch(&device)?);
+            latest = latest.max(self.first_membership_end(&device)?);
         }
         Ok(latest)
     }

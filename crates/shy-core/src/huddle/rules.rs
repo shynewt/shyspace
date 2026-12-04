@@ -43,10 +43,8 @@ pub fn huddle_members(
     // may be here, and a removed one may not, even a person's first.
     let current_devices_of = |people: Vec<PublicKey>| -> Result<Vec<PublicKey>> {
         let mut devices = Vec::new();
-        for device in workspace_members {
-            if people.contains(&store.person_of(device)?) {
-                devices.push(*device);
-            }
+        for person in people {
+            devices.extend(store.current_devices_of(&person, workspace_members)?);
         }
         Ok(devices)
     };

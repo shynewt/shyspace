@@ -42,10 +42,13 @@ impl Store {
     }
 
     /// The people `current_devices` belong to: a person is current while any
-    /// of their devices is.
+    /// of their devices that was never removed is.
     pub fn current_people(&self, current_devices: &[PublicKey]) -> Result<Vec<PublicKey>> {
         let mut people = Vec::new();
         for device in current_devices {
+            if self.was_removed(device)? {
+                continue;
+            }
             let person = self.person_of(device)?;
             if !people.contains(&person) {
                 people.push(person);
@@ -77,6 +80,24 @@ impl Store {
         std::iter::once(Ok(*person))
             .chain(linked.map(|bytes| to_public_key(bytes?)))
             .collect()
+    }
+
+    /// `person`'s devices among `current` that were never removed.
+    pub fn current_devices_of(&self, person: &PublicKey, current: &[PublicKey]) -> Result<Vec<PublicKey>> {
+        let mut devices = Vec::new();
+        for device in self.devices_of(person)? {
+            if current.contains(&device) && !self.was_removed(&device)? {
+                devices.push(device);
+            }
+        }
+        Ok(devices)
+    }
+
+    /// Whether `device` was removed once: its log is frozen. Only an admin's
+    /// app that skips its own checks lets such a key in again, and then it
+    /// counts as nobody's current device.
+    pub fn was_removed(&self, device: &PublicKey) -> Result<bool> {
+        Ok(self.frozen_last_seq(device)?.is_some())
     }
 
     /// When this device recorded `device` as linked; `None` for a person's
@@ -180,7 +201,7 @@ impl Store {
     /// Whether any device of `person` was a member in `epoch`.
     pub fn was_person_member_at(&self, epoch: u64, person: &PublicKey) -> Result<bool> {
         for device in self.devices_of(person)? {
-            if self.was_member_at(epoch, &device)? {
+            if self.was_counted_member_at(epoch, &device)? {
                 return Ok(true);
             }
         }
@@ -201,7 +222,7 @@ impl Store {
     pub fn designated_device_if_any_at(&self, person: &PublicKey, epoch: u64) -> Result<Option<PublicKey>> {
         let mut current = Vec::new();
         for device in self.devices_of(person)? {
-            if self.was_member_at(epoch, &device)? {
+            if self.was_counted_member_at(epoch, &device)? {
                 current.push(device);
             }
         }
@@ -211,7 +232,15 @@ impl Store {
         Ok(current.into_iter().min_by_key(|device| *device.as_bytes()))
     }
 
-    /// The epochs in which one of `person`'s devices stopped being a member,
+    /// Whether `device` was a member in `epoch`, before it was first
+    /// removed: a removed key let in again counts as nobody's device. This
+    /// answer for an epoch doesn't change as later epochs arrive.
+    fn was_counted_member_at(&self, epoch: u64, device: &PublicKey) -> Result<bool> {
+        Ok(self.was_member_at(epoch, device)?
+            && self.first_membership_end(device)?.is_some_and(|end| epoch <= end))
+    }
+
+    /// The epochs in which one of `person`'s devices was first removed,
     /// earliest first.
     pub fn device_removal_epochs(&self, person: &PublicKey) -> Result<Vec<u64>> {
         let latest: Option<u64> = self
@@ -222,7 +251,7 @@ impl Store {
         };
         let mut removals = Vec::new();
         for device in self.devices_of(person)? {
-            if let Some(last) = self.last_member_epoch(&device)?
+            if let Some(last) = self.first_membership_end(&device)?
                 && last < latest
             {
                 removals.push(last + 1);
@@ -595,6 +624,24 @@ mod tests {
         let designated = |epoch| world.store.designated_device_at(&first.public(), epoch).unwrap();
         assert_eq!(designated(3), first.public());
         assert_eq!(designated(4), lower.public());
+    }
+
+    /// A removed device let in again (only an admin's app skipping its
+    /// checks does that) neither keeps its person in nor manages for them.
+    #[test]
+    fn a_removed_device_let_in_again_counts_for_its_person_in_no_later_epoch() {
+        let world = world();
+        let phone = SecretKey::generate();
+        let (admin, ada) = (world.admin.public(), world.ada.public());
+        world.put(&world.ada, &world.ada, &phone, 2);
+        world.epoch(2, &[admin, ada, phone.public()]);
+        world.epoch(3, &[admin]);
+        world.epoch(4, &[admin, phone.public()]);
+
+        assert!(world.store.was_person_member_at(2, &ada).unwrap());
+        assert!(!world.store.was_person_member_at(4, &ada).unwrap());
+        assert_eq!(world.store.designated_device_if_any_at(&ada, 4).unwrap(), None);
+        assert_eq!(world.store.device_removal_epochs(&ada).unwrap(), vec![3]);
     }
 
     #[test]

@@ -8312,6 +8312,23 @@ async fn a_newcomer_refuses_a_grant_with_a_second_entry_for_its_join_epoch() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_newcomer_refuses_a_grant_missing_an_epoch() {
+    let (root, bucket, admin, bob, _carol) = bob_and_carol().await;
+    admin.commit_keys_only().await.unwrap();
+    sync_all(&[&admin, &bob]).await;
+
+    let (refused, has_left_a_store) = join_with_a_tampered_grant(&admin, &bucket, root.path(), |grant| {
+        let epochs = &mut grant.grant.history.epochs;
+        assert!(epochs.len() >= 3, "an epoch in between to leave out");
+        epochs.remove(epochs.len() - 2);
+    })
+    .await;
+
+    assert!(refused.contains("one entry per epoch"), "{refused}");
+    assert!(!has_left_a_store);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_newcomer_refuses_a_grant_reaching_past_its_join_epoch() {
     let (root, bucket, admin, bob, _carol) = bob_and_carol().await;
     let _phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;

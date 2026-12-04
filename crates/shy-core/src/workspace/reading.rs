@@ -124,6 +124,10 @@ impl Workspace {
             "a hand-over with keys newer than its voucher's"
         );
         ensure!(
+            handover.history.has_one_entry_per_epoch(),
+            "a hand-over whose history isn't one entry per epoch in order"
+        );
+        ensure!(
             !Self::exists(&data.path),
             "this device already opened a hand-over"
         );

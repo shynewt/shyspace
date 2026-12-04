@@ -299,10 +299,13 @@ impl Workspace {
     /// stolen, and the admin's app may not act on it for hours.
     pub(super) fn siblings_to_hand_to(&self) -> Result<Vec<PublicKey>> {
         let (me, current) = (self.me(), self.current_members()?);
-        let devices = self.state().store.devices_of(&self.my_person())?;
+        let devices = self
+            .state()
+            .store
+            .current_devices_of(&self.my_person(), &current)?;
         let mut siblings = Vec::new();
         for device in devices {
-            if device != me && current.contains(&device) && !self.has_asked_to_remove(&device)? {
+            if device != me && !self.has_asked_to_remove(&device)? {
                 siblings.push(device);
             }
         }

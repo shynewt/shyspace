@@ -156,10 +156,13 @@ impl Store {
             .optional()?)
     }
 
-    /// The last epoch `member` belonged to.
-    pub fn last_member_epoch(&self, member: &PublicKey) -> Result<Option<u64>> {
+    /// The last epoch `member` belonged to before it was first removed. A
+    /// removed key let in again (only an admin's app skipping its checks
+    /// does that) doesn't move it, whenever this device learns of that.
+    pub fn first_membership_end(&self, member: &PublicKey) -> Result<Option<u64>> {
         Ok(self.db.query_row(
-            "SELECT MAX(epoch) FROM epoch_members WHERE member = ?",
+            "SELECT MIN(m.epoch) FROM epoch_members m WHERE m.member = ?1 AND NOT EXISTS
+                 (SELECT 1 FROM epoch_members n WHERE n.epoch = m.epoch + 1 AND n.member = ?1)",
             [member.as_bytes()],
             |row| row.get(0),
         )?)
