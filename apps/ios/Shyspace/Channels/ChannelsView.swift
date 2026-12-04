@@ -4,16 +4,30 @@ import SwiftUI
 /// A workspace's channels, notes and direct messages you're in, like the desktop's sidebar.
 struct ChannelsView: View {
     @State private var model: ChannelsModel
+    @State private var isConfirmingRemove = false
+    private let removeProblem: String?
+    private let onRemoveFromDevice: () -> Void
     @Environment(\.shyColors) private var colors
 
-    init(workspace: ShyWorkspace) {
+    init(workspace: ShyWorkspace, removeProblem: String?, onRemoveFromDevice: @escaping () -> Void) {
         _model = State(initialValue: ChannelsModel(workspace: workspace))
+        self.removeProblem = removeProblem
+        self.onRemoveFromDevice = onRemoveFromDevice
     }
 
     var body: some View {
         List {
             if let line = privateAccessLine(model.privateAccess) {
-                Text(line).foregroundStyle(colors.textMuted)
+                Section {
+                    Text(line).foregroundStyle(colors.textMuted)
+                    if model.privateAccess == .removed {
+                        Button("Remove from this device", role: .destructive) { isConfirmingRemove = true }
+                    }
+                } footer: {
+                    if let removeProblem {
+                        Text(removeProblem).foregroundStyle(colors.dangerText)
+                    }
+                }
             }
             Section("Channels") {
                 rows(model.list.channels)
@@ -34,6 +48,15 @@ struct ChannelsView: View {
             }
         }
         .navigationTitle(model.workspace.name())
+        .confirmationDialog(
+            "Remove \(model.workspace.name()) from this device?",
+            isPresented: $isConfirmingRemove,
+            titleVisibility: .visible
+        ) {
+            Button("Remove", role: .destructive, action: onRemoveFromDevice)
+        } message: {
+            Text(removeFromDeviceDetail)
+        }
         .task { await model.follow() }
     }
 

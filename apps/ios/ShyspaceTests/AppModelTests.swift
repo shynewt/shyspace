@@ -57,6 +57,33 @@ struct AppModelTests {
         #expect(model.removeProblem == nil)
         #expect(model.state == .ready(workspaces: [], failures: []))
     }
+
+    @Test func theWorkspaceShownIsRemovedOnceTheTabsLetGoOfIt() async throws {
+        defer {
+            try? keys.deleteAll()
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let before = ShyApp.withMemoryBucket(dataDir: folder.path, keyStore: keys, networking: .offline)
+        let unused = BucketSettings(endpoint: "http://unused", region: "us-east-1", bucket: "unused", accessKeyId: "unused", secretAccessKey: "unused-secret")
+        _ = try await before.createWorkspace(workspaceName: "Acme", memberName: "Ada", bucket: unused)
+        try await before.closeAll()
+        let model = AppModel(folder: folder, keys: keys) { dataDir, keys in
+            ShyApp.withMemoryBucket(dataDir: dataDir, keyStore: keys, networking: .offline)
+        }
+        await model.start()
+        // As the tabs do: they hold the workspace for as long as it shows.
+        var heldByTheTabs = model.shownWorkspace
+        let workspaceId = try #require(heldByTheTabs).workspaceId()
+
+        let removal = Task { await model.removeFromDevice(workspaceId) }
+        try await eventually("the tabs to be told to let go") { model.shownWorkspace == nil }
+        heldByTheTabs = nil
+        await removal.value
+
+        #expect(heldByTheTabs == nil)
+        #expect(model.removeProblem == nil)
+        #expect(model.state == .ready(workspaces: [], failures: []))
+    }
 }
 
 struct RemoveLabelTests {

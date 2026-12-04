@@ -57,10 +57,12 @@ final class AppModel {
         return workspace(id: id)
     }
 
-    /// Deletes a workspace that couldn't open from this iPhone (its folder, then its device key),
-    /// then opens the workspaces again. Everyone else keeps it.
+    /// Deletes a workspace from this iPhone (its folder, then its device key), then opens the
+    /// workspaces again. Everyone else keeps it. The tabs stop showing it first: the core deletes
+    /// only a workspace nothing holds open, and waits a few seconds for screens to let go.
     func removeFromDevice(_ workspaceId: String) async {
         guard let app else { preconditionFailure("only a started core lists workspaces to remove") }
+        state = .starting
         do {
             try await app.leave(workspaceId: workspaceId)
             removeProblem = nil

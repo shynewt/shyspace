@@ -18,7 +18,9 @@ struct WorkspacesView: View {
 
     @ViewBuilder private var root: some View {
         if let workspace = model.shownWorkspace {
-            MainTabs(workspace: workspace, destination: destination)
+            MainTabs(workspace: workspace, removeProblem: model.removeProblem, destination: destination) {
+                Task { await model.removeFromDevice(workspace.workspaceId()) }
+            }
                 .id("\(workspace.workspaceId())-\(model.generation)")
         } else {
             NavigationStack(path: $path) {
@@ -77,7 +79,7 @@ struct WorkspacesView: View {
                     Task { await model.removeFromDevice(workspace.id) }
                 }
             } message: { _ in
-                Text("Its messages, pages and files are deleted from this device only. Everyone else keeps it, and you can join it again with a new invite. If you're its admin, you'll need your recovery kit to get the admin role back.")
+                Text(removeFromDeviceDetail)
             }
         }
     }
@@ -128,6 +130,9 @@ struct Removable: Identifiable {
     let id: String
     let name: String
 }
+
+/// What removing a workspace from this iPhone does, for its confirm.
+let removeFromDeviceDetail = "Its messages, pages and files are deleted from this device only. Everyone else keeps it, and you can join it again with a new invite. If you're its admin, you'll need your recovery kit to get the admin role back."
 
 /// The button's words: the workspace is named only when several couldn't open.
 func removeLabel(name: String, amongFailed count: Int) -> String {
