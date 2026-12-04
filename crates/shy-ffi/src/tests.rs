@@ -130,6 +130,37 @@ async fn the_device_key_lives_in_the_apps_keystore_and_opens_the_workspace_again
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_that_fails_to_open_can_be_removed_from_this_device() {
+    let dir = tempfile::tempdir().unwrap();
+    let keystore = Arc::new(AppKeystore::default());
+    let app = app_in(&dir, &keystore);
+    let workspace_id = create_acme(&app).await.workspace_id();
+    app.close_all().await.unwrap();
+    drop(app);
+    keystore.secrets.lock().unwrap().clear();
+
+    let reopened = app_in(&dir, &keystore);
+    let failures = reopened.open_all().await.unwrap();
+    assert_eq!(
+        failures
+            .iter()
+            .map(|failure| &failure.workspace_id)
+            .collect::<Vec<_>>(),
+        [&workspace_id]
+    );
+    assert_eq!(reopened.workspaces().await.unwrap()[0].name, "Acme");
+    let folders_here =
+        || std::fs::read_dir(dir.path().join("workspaces")).map_or(0, |entries| entries.count());
+    assert_eq!(folders_here(), 1);
+
+    reopened.leave(workspace_id).await.unwrap();
+
+    assert!(reopened.open_all().await.unwrap().is_empty());
+    assert!(reopened.workspaces().await.unwrap().is_empty());
+    assert_eq!(folders_here(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_failing_keystore_is_an_error_the_app_can_show() {
     let dir = tempfile::tempdir().unwrap();
     let keystore = Arc::new(AppKeystore {

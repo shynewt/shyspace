@@ -206,6 +206,19 @@ impl ShyApp {
         .await
     }
 
+    /// Deletes a workspace from this device for good, closing it first if
+    /// it's open: its folder, then its device key. Everyone else keeps it.
+    /// Works on one that failed to open too. Waits for an open under way,
+    /// which could otherwise reopen the folder being deleted.
+    pub async fn leave(&self, workspace_id: String) -> Result<(), ShyError> {
+        let (workspaces, opening) = (self.workspaces.clone(), self.opening.clone());
+        run(async move {
+            let _turn = opening.lock().await;
+            workspaces.leave(&workspace_id).await
+        })
+        .await
+    }
+
     /// An open workspace.
     pub fn workspace(&self, workspace_id: String) -> Option<Arc<ShyWorkspace>> {
         self.workspaces.find(&workspace_id).map(ShyWorkspace::new)
