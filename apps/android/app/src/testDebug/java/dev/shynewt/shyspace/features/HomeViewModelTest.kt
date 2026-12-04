@@ -1,9 +1,11 @@
 package dev.shynewt.shyspace.features
 
 import dev.shynewt.shyspace.MainThreadRule
+import dev.shynewt.shyspace.MemoryKeyStore
 import dev.shynewt.shyspace.createAcme
 import dev.shynewt.shyspace.features.home.HomeState
 import dev.shynewt.shyspace.features.home.HomeViewModel
+import dev.shynewt.shyspace.features.home.Removable
 import dev.shynewt.shyspace.features.home.workspaceToShow
 import dev.shynewt.shyspace.testCore
 import dev.shynewt.shyspace.unusedBucket
@@ -44,6 +46,26 @@ class HomeViewModelTest {
             home.state.first { it is HomeState.NoWorkspace && it.createError != null }
         } as HomeState.NoWorkspace
         assertEquals(false, state.isCreating)
+    }
+
+    @Test
+    fun aWorkspaceThatWontOpenCanBeRemovedFromThisPhone() = runBlocking {
+        val keys = MemoryKeyStore()
+        val before = testCore(folder.root, keys)
+        val acme = before.createAcme()
+        val workspaceId = acme.workspaceId()
+        before.app.closeAll()
+        acme.close()
+        before.app.close()
+        // Without its device key, the workspace can't open.
+        keys.secrets.clear()
+        val home = mainThread.viewModel { HomeViewModel(testCore(folder.root, keys)) }
+        val failed = withTimeout(5_000) { home.state.first { it is HomeState.Failed } } as HomeState.Failed
+        assertEquals(listOf(Removable(workspaceId, "Acme")), failed.removable)
+
+        home.removeFromDevice(workspaceId)
+
+        assertEquals(HomeState.NoWorkspace(), withTimeout(5_000) { home.state.first { it is HomeState.NoWorkspace } })
     }
 
     @Test

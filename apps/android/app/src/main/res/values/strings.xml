@@ -64,6 +64,10 @@
     <string name="agent">Agent</string>
     <string name="open_failed_title">Couldn\'t open your workspaces</string>
     <string name="try_again">Try again</string>
+    <string name="remove_from_device">Remove from this device</string>
+    <string name="remove_named_from_device">Remove %1$s from this device</string>
+    <string name="remove_from_device_title">Remove %1$s from this device?</string>
+    <string name="remove_from_device_detail">Its messages, pages and files are deleted from this device only. Everyone else keeps it, and you can join it again with a new invite. If you\'re its admin, you\'ll need your recovery kit to get the admin role back.</string>
     <string name="privacy">Privacy</string>
     <string name="hide_screen_content">Hide screen content</string>
     <string name="setting_not_saved">Couldn\'t save this change; the setting stays as it was.</string>

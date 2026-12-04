@@ -21,6 +21,7 @@ import dev.shynewt.shyspace.features.channel.ThreadScreen
 import dev.shynewt.shyspace.features.channel.ThreadState
 import dev.shynewt.shyspace.features.home.HomeScreen
 import dev.shynewt.shyspace.features.home.HomeState
+import dev.shynewt.shyspace.features.home.Removable
 import dev.shynewt.shyspace.features.home.DevelopmentWorkspaceTools
 import dev.shynewt.shyspace.MainTab
 import dev.shynewt.shyspace.MainTabBar
@@ -103,6 +104,7 @@ class ScreenImages {
             ),
             onOpenChannel = { _, _ -> },
             onRetry = {},
+            onRemoveFromDevice = {},
             bottomBar = { MainTabBar(MainTab.HOME, activityCount = 2, onSelect = {}) },
             noWorkspaceContent = {},
         )
@@ -318,9 +320,13 @@ class ScreenImages {
     @Test
     fun failed() = capture("failed") {
         HomeScreen(
-            state = HomeState.Failed("Acme: the workspace's data is in its folder, but its key is missing"),
+            state = HomeState.Failed(
+                "Acme: the workspace's data is in its folder, but its key is missing",
+                removable = listOf(Removable("acme-id", "Acme")),
+            ),
             onOpenChannel = { _, _ -> },
             onRetry = {},
+            onRemoveFromDevice = {},
             bottomBar = {},
             noWorkspaceContent = {},
         )

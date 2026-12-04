@@ -38,6 +38,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import dev.shynewt.shyspace.R
 import dev.shynewt.shyspace.ui.Avatar
 import dev.shynewt.shyspace.ui.BadgeTone
@@ -57,13 +66,14 @@ fun HomeScreen(
     state: HomeState,
     onOpenChannel: (channel: Channel, title: String) -> Unit,
     onRetry: () -> Unit,
+    onRemoveFromDevice: (workspaceId: String) -> Unit,
     bottomBar: @Composable () -> Unit,
     noWorkspaceContent: @Composable (HomeState.NoWorkspace) -> Unit,
 ) {
     when (state) {
         HomeState.Loading -> Centered { CircularProgressIndicator() }
         is HomeState.NoWorkspace -> noWorkspaceContent(state)
-        is HomeState.Failed -> OpenFailed(state.reason, onRetry)
+        is HomeState.Failed -> OpenFailed(state, onRetry, onRemoveFromDevice)
         is HomeState.Ready -> ChannelList(state, onOpenChannel, bottomBar)
     }
 }
@@ -200,15 +210,52 @@ private fun ChannelRow(channel: Channel, members: List<Member>, onOpen: (Channel
 }
 
 @Composable
-private fun OpenFailed(reason: String, onRetry: () -> Unit) {
+private fun OpenFailed(state: HomeState.Failed, onRetry: () -> Unit, onRemove: (workspaceId: String) -> Unit) {
+    val colors = LocalShyColors.current.palette
+    var confirming by remember { mutableStateOf<Removable?>(null) }
     Column(
         verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.fillMaxSize().padding(24.dp),
     ) {
         Text(stringResource(R.string.open_failed_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        Text(reason, style = MaterialTheme.typography.bodyMedium, color = LocalShyColors.current.palette.textMuted, textAlign = TextAlign.Center)
+        Text(state.reason, style = MaterialTheme.typography.bodyMedium, color = colors.textMuted, textAlign = TextAlign.Center)
         Button(onClick = onRetry) { Text(stringResource(R.string.try_again)) }
+        state.removable.forEach { workspace ->
+            OutlinedButton(onClick = { confirming = workspace }) {
+                Text(
+                    if (state.removable.size == 1) {
+                        stringResource(R.string.remove_from_device)
+                    } else {
+                        stringResource(R.string.remove_named_from_device, workspace.name)
+                    },
+                    color = colors.dangerText,
+                )
+            }
+        }
+        state.removeError?.let { error ->
+            Text(
+                error,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.dangerText,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+    }
+    confirming?.let { workspace ->
+        AlertDialog(
+            onDismissRequest = { confirming = null },
+            title = { Text(stringResource(R.string.remove_from_device_title, workspace.name)) },
+            text = { Text(stringResource(R.string.remove_from_device_detail)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirming = null
+                    onRemove(workspace.workspaceId)
+                }) { Text(stringResource(R.string.remove), color = colors.dangerText) }
+            },
+            dismissButton = { TextButton(onClick = { confirming = null }) { Text(stringResource(R.string.cancel)) } },
+        )
     }
 }
 

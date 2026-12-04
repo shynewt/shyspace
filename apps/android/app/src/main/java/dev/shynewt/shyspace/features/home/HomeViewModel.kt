@@ -34,8 +34,19 @@ sealed interface HomeState {
         val openFailures: List<OpenFailure>,
     ) : HomeState
 
-    data class Failed(val reason: String) : HomeState
+    /**
+     * Opening failed. [removable] are the workspaces that couldn't open, which can be removed from
+     * this phone; [removeError] says why the last removal failed.
+     */
+    data class Failed(
+        val reason: String,
+        val removable: List<Removable> = emptyList(),
+        val removeError: String? = null,
+    ) : HomeState
 }
+
+/** A workspace on this phone that couldn't open. */
+data class Removable(val workspaceId: String, val name: String)
 
 /** The device's first workspace and its channels, kept current. */
 class HomeViewModel(private val core: ShyCore) : ViewModel() {
@@ -69,12 +80,35 @@ class HomeViewModel(private val core: ShyCore) : ViewModel() {
         viewModelScope.launch { open() }
     }
 
+    /**
+     * Deletes a workspace that couldn't open from this phone (its folder and device key), then opens
+     * again. Everyone else keeps it.
+     */
+    fun removeFromDevice(workspaceId: String) {
+        mutableState.value = HomeState.Loading
+        viewModelScope.launch {
+            var removeError: String? = null
+            coreCall({ reason -> removeError = reason }) { core.app.leave(workspaceId) }
+            open()
+            val error = removeError ?: return@launch
+            mutableState.value = when (val state = mutableState.value) {
+                is HomeState.Failed -> state.copy(removeError = error)
+                else -> HomeState.Failed(error)
+            }
+        }
+    }
+
     private suspend fun open() {
         val failures = coreCall(::fail) { core.app.openAll() } ?: return
         val listed = coreCall(::fail) { core.app.workspaces() } ?: return
         val toShow = workspaceToShow(listed, failures)
         if (toShow == null) {
-            mutableState.value = if (failures.isEmpty()) HomeState.NoWorkspace() else HomeState.Failed(failures.describe())
+            mutableState.value = if (failures.isEmpty()) {
+                HomeState.NoWorkspace()
+            } else {
+                val names = listed.associate { it.workspaceId to it.name }
+                HomeState.Failed(failures.describe(), failures.map { Removable(it.workspaceId, names[it.workspaceId] ?: it.workspaceId) })
+            }
             return
         }
         show(toShow, failures)

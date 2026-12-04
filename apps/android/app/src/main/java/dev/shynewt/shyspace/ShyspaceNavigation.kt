@@ -154,6 +154,7 @@ fun ShyspaceNavigation(core: ShyCore, settings: AppSettings, linkKeeper: LinkKee
                             ready?.let { backStack.add(Route.Channel(it.workspaceId, channel.id, title)) }
                         },
                         onRetry = home::retry,
+                        onRemoveFromDevice = home::removeFromDevice,
                         bottomBar = { tabBar(MainTab.HOME) },
                         noWorkspaceContent = { noWorkspace ->
                             WelcomeScreen(

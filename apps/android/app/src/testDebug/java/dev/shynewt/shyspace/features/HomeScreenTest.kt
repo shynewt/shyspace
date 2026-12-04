@@ -9,6 +9,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -21,6 +22,7 @@ import dev.shynewt.shyspace.sampleChannel
 import dev.shynewt.shyspace.sampleMember
 import dev.shynewt.shyspace.features.home.HomeScreen
 import dev.shynewt.shyspace.features.home.HomeState
+import dev.shynewt.shyspace.features.home.Removable
 import dev.shynewt.shyspace.ui.theme.ShyTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -44,6 +46,7 @@ class HomeScreenTest {
                     state = HomeState.Ready("w1", "Acme", channels = emptyList(), openFailures = emptyList()),
                     onOpenChannel = { _, _ -> },
                     onRetry = {},
+                    onRemoveFromDevice = {},
                     bottomBar = { MainTabBar(MainTab.HOME, activityCount = 0, onSelect = { chosen += it }) },
                     noWorkspaceContent = {},
                 )
@@ -64,6 +67,7 @@ class HomeScreenTest {
                     state = HomeState.Ready("w1", "Acme", channels = listOf(sampleChannel("design", unread = 3u, mentions = 2u)), openFailures = emptyList()),
                     onOpenChannel = { _, title -> opened += title },
                     onRetry = {},
+                    onRemoveFromDevice = {},
                     bottomBar = {},
                     noWorkspaceContent = {},
                 )
@@ -85,6 +89,7 @@ class HomeScreenTest {
                     state = HomeState.Failed("the bucket didn't answer"),
                     onOpenChannel = { _, _ -> },
                     onRetry = { retries++ },
+                    onRemoveFromDevice = {},
                     bottomBar = {},
                     noWorkspaceContent = {},
                 )
@@ -96,6 +101,44 @@ class HomeScreenTest {
         assertEquals(1, retries)
     }
 
+    @Test
+    fun aWorkspaceThatWontOpenIsRemovedOnlyAfterAConfirm() {
+        val removed = mutableListOf<String>()
+        showFailed(listOf(Removable("acme-id", "Acme")), onRemove = { removed += it })
+
+        compose.onNodeWithText("Remove from this device").performClick()
+        compose.onNodeWithText("Remove Acme from this device?").assertIsDisplayed()
+        compose.onNodeWithText("Cancel").performClick()
+        assertEquals(emptyList<String>(), removed)
+
+        compose.onNodeWithText("Remove from this device").performClick()
+        compose.onNodeWithText("Remove").performClick()
+        assertEquals(listOf("acme-id"), removed)
+    }
+
+    @Test
+    fun severalWorkspacesThatWontOpenAreEachNamed() {
+        showFailed(listOf(Removable("acme-id", "Acme"), Removable("beta-id", "Beta")), onRemove = {})
+
+        compose.onNodeWithText("Remove Acme from this device").assertIsDisplayed()
+        compose.onNodeWithText("Remove Beta from this device").assertIsDisplayed()
+    }
+
+    private fun showFailed(removable: List<Removable>, onRemove: (String) -> Unit) {
+        compose.setContent {
+            ShyTheme(isDark = false) {
+                HomeScreen(
+                    state = HomeState.Failed("no device key", removable),
+                    onOpenChannel = { _, _ -> },
+                    onRetry = {},
+                    onRemoveFromDevice = onRemove,
+                    bottomBar = {},
+                    noWorkspaceContent = {},
+                )
+            }
+        }
+    }
+
     private fun showHome(vararg channels: uniffi.shy_core.Channel) {
         compose.setContent {
             ShyTheme(isDark = false) {
@@ -103,6 +146,7 @@ class HomeScreenTest {
                     state = HomeState.Ready("w1", "Acme", channels = channels.toList(), openFailures = emptyList()),
                     onOpenChannel = { _, _ -> },
                     onRetry = {},
+                    onRemoveFromDevice = {},
                     bottomBar = {},
                     noWorkspaceContent = {},
                 )
@@ -129,6 +173,7 @@ class HomeScreenTest {
                     ),
                     onOpenChannel = { _, _ -> },
                     onRetry = {},
+                    onRemoveFromDevice = {},
                     bottomBar = {},
                     noWorkspaceContent = {},
                 )
@@ -165,7 +210,7 @@ class HomeScreenTest {
         shown = HomeState.Ready("w1", "Acme", channels = channels, members = members, openFailures = emptyList())
         compose.setContent {
             ShyTheme(isDark = false) {
-                HomeScreen(state = shown, onOpenChannel = { _, _ -> }, onRetry = {}, bottomBar = {}, noWorkspaceContent = {})
+                HomeScreen(state = shown, onOpenChannel = { _, _ -> }, onRetry = {}, onRemoveFromDevice = {}, bottomBar = {}, noWorkspaceContent = {})
             }
         }
     }
