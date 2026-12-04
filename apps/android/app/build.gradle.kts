@@ -11,7 +11,10 @@ plugins {
 val repoRoot: File = rootDir.resolve("../..").canonicalFile
 val rustTargetDir: File = repoRoot.resolve("target/android")
 val rustTriples = mapOf("arm64-v8a" to "aarch64-linux-android", "x86_64" to "x86_64-linux-android")
-val phoneAbis = rustTriples.keys.toList()
+// The core is built for these only; JNA alone would let 32-bit phones install an app that can't
+// start. x86_64 is for the emulator, so a release, which only phones install, leaves it out.
+val debugAbis = listOf("arm64-v8a", "x86_64")
+val releaseAbis = listOf("arm64-v8a")
 
 // rustls-platform-verifier's Kotlin half, vendored in libs/ (see its README). It must be the
 // version Cargo.lock pairs with the Rust half, or certificate checks fail at run time, and its
@@ -46,9 +49,6 @@ android {
         targetSdk = 37
         versionCode = providers.gradleProperty("versionCode").orNull?.toInt() ?: 1
         versionName = providers.gradleProperty("versionName").orNull ?: "dev"
-        // The core is built for these only; JNA alone would let 32-bit phones install an app
-        // that can't start.
-        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -67,8 +67,10 @@ android {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
             signingConfig = signingConfigs.getByName("debug")
+            ndk { abiFilters += debugAbis }
         }
         release {
+            ndk { abiFilters += releaseAbis }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -117,7 +119,7 @@ kotlin {
  * Kotlin bindings are generated from and the JVM tests load. Debug builds add the in-memory
  * bucket for tests and demos; the bindings always match the library they call.
  */
-fun registerRustCore(buildType: String, isRelease: Boolean, features: List<String>) {
+fun registerRustCore(buildType: String, isRelease: Boolean, features: List<String>, abis: List<String>) {
     val name = buildType.replaceFirstChar { it.uppercase() }
     val profileArgs = if (isRelease) listOf("--release") else emptyList()
     val profile = if (isRelease) "release" else "debug"
@@ -150,7 +152,7 @@ fun registerRustCore(buildType: String, isRelease: Boolean, features: List<Strin
         workingDir(repoRoot)
         environment("CARGO_TARGET_DIR", rustTargetDir)
         val phoneFeatures = (features + "vendored-openssl").joinToString(",")
-        val targets = phoneAbis.flatMap { listOf("-t", it) }
+        val targets = abis.flatMap { listOf("-t", it) }
         commandLine(
             listOf("cargo", "ndk") + targets + listOf("-P", "29", "build", "-p", "shy-ffi", "--lib", "--features", phoneFeatures) + profileArgs,
         )
@@ -159,8 +161,8 @@ fun registerRustCore(buildType: String, isRelease: Boolean, features: List<Strin
     val copy = tasks.register<Sync>("copyRustAndroid$name") {
         dependsOn(phone)
         into(jniLibsDir)
-        rustTriples.forEach { (abi, triple) ->
-            from(rustTargetDir.resolve("$triple/$profile/libshy_ffi.so")) { into(abi) }
+        abis.forEach { abi ->
+            from(rustTargetDir.resolve("${rustTriples.getValue(abi)}/$profile/libshy_ffi.so")) { into(abi) }
         }
     }
 
@@ -175,8 +177,8 @@ fun registerRustCore(buildType: String, isRelease: Boolean, features: List<Strin
     }
 }
 
-registerRustCore("debug", isRelease = false, features = listOf("memory-bucket"))
-registerRustCore("release", isRelease = true, features = emptyList())
+registerRustCore("debug", isRelease = false, features = listOf("memory-bucket"), abis = debugAbis)
+registerRustCore("release", isRelease = true, features = emptyList(), abis = releaseAbis)
 
 // Robolectric's Android runtime, fetched by Gradle so it's cached and checked against
 // verification-metadata.xml like every other download; Robolectric then runs offline from it

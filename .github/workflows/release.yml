@@ -5,7 +5,9 @@ name: Release
 # them to a draft GitHub release. Everything else builds them as workflow
 # artifacts only: the Actions tab's button, a pull request that changes the
 # workflows or the app's bundle settings, and a weekly run that notices a
-# retired runner or a broken build before a release needs it.
+# retired runner or a broken build before a release needs it. Every run also
+# builds the Android release APK, unsigned, so a shrinker or alignment
+# problem shows long before the phones ship.
 on:
   push:
     tags: ["v*"]
@@ -213,6 +215,45 @@ jobs:
           retention-days: 7
       - name: Disk left
         if: always() && runner.os == 'Linux'
+        run: df -h /
+
+  android:
+    name: Build (Android)
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: The app's version, which a tag must match
+        id: version
+        shell: bash
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          config=apps/desktop/src-tauri/tauri.conf.json
+          version=$(jq -r .version "$config")
+          if [ -n "$TAG" ]; then
+            test "v$version" = "$TAG" || { echo "::error::$TAG isn't the version in $config"; exit 1; }
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Room on the disk
+        # The build image brings its own SDK and NDK; the runner's copies only take space.
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: actions/cache@v6.1.0
+        with:
+          path: /var/tmp/shyspace-android-cache
+          key: android-${{ hashFiles('apps/android/gradle/libs.versions.toml', 'apps/android/gradle/wrapper/gradle-wrapper.properties', 'Cargo.lock') }}
+          restore-keys: android-
+      - name: The unsigned release APK, in the build image
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: make -C apps/android release VERSION="$VERSION" CONTAINER=docker
+      - name: Disk left
+        if: always()
         run: df -h /
 
   feed:
