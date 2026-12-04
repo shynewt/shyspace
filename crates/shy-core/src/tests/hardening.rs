@@ -3851,6 +3851,8 @@ async fn a_pack_the_bucket_refuses_is_reported_once_and_holds_up_nothing() {
     let admin = create_admin(&root.path().join("ada"), &bucket).await;
     let bob = join(&admin, &root.path().join("bob"), &bucket, "Bob", false).await;
     let general = channel_id(&admin, "general");
+    // Only a device that knows a channel writes into it.
+    bob.sync().await;
     let pack = |first: u64, last: u64| {
         format!(
             "ops/{}/{last:020}-{first:020}-",
@@ -3889,6 +3891,8 @@ async fn names_planted_as_wide_packs_hide_nothing_and_hold_up_little() {
     let admin = create_admin(&root.path().join("ada"), &bucket).await;
     let bob = join(&admin, &root.path().join("bob"), &bucket, "Bob", false).await;
     let general = channel_id(&admin, "general");
+    // Only a device that knows a channel writes into it.
+    bob.sync().await;
     for number in 0..40 {
         bob.send_message(&general, &format!("message {number}"), None)
             .unwrap();
@@ -4004,6 +4008,8 @@ async fn honest_ops_downloaded_by_a_newcomer(planted: u8) -> (u64, u64) {
     let admin = create_admin(&root.path().join("ada"), &bucket).await;
     let bob = join(&admin, &root.path().join("bob"), &bucket, "Bob", false).await;
     let general = channel_id(&admin, "general");
+    // Only a device that knows a channel writes into it.
+    bob.sync().await;
     for number in 0..128 {
         bob.send_message(&general, &format!("message {number}"), None)
             .unwrap();
@@ -5897,6 +5903,8 @@ async fn a_failed_view_rebuild_is_retried_and_holds_nothing_else_up() {
     let (root, bucket, admin, bob) = admin_and_bob().await;
     let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
     let general = channel_id(&admin, "general");
+    // Only a device that knows a channel writes into it.
+    carol.sync().await;
     carol.send_message(&general, "kept", None).unwrap();
     carol
         .send_message(&general, "sent just before the removal", None)
@@ -5942,6 +5950,8 @@ async fn view_work_left_by_a_removal_is_done_when_the_app_opens() {
     let (root, bucket, admin, bob) = admin_and_bob().await;
     let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
     let general = channel_id(&admin, "general");
+    // Only a device that knows a channel writes into it.
+    carol.sync().await;
     carol
         .send_message(&general, "sent just before the removal", None)
         .unwrap();
@@ -5984,6 +5994,8 @@ async fn private_channels_are_not_tended_while_a_removals_rebuild_is_pending() {
     let (root, bucket, admin, bob) = admin_and_bob().await;
     let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
     let general = channel_id(&admin, "general");
+    // Only a device that knows a channel writes into it.
+    carol.sync().await;
     carol
         .send_message(&general, "sent just before the removal", None)
         .unwrap();
@@ -6806,6 +6818,8 @@ async fn a_link_never_clears_a_workspace_whose_mark_is_gone() {
     let dir = root.path().join("carol");
     let carol = join(&admin, &dir, &bucket, "Carol", false).await;
     let general = channel_id(&admin, "general");
+    // Only a device that knows a channel writes into it.
+    carol.sync().await;
     carol.send_message(&general, "kept", None).unwrap();
     drop(carol);
     std::fs::remove_file(dir.join("workspace.json")).unwrap();
@@ -7185,6 +7199,8 @@ async fn private_writes_wait_while_a_removals_rebuild_is_pending() {
     let (root, bucket, admin, bob) = admin_and_bob().await;
     let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
     let general = channel_id(&admin, "general");
+    // Only a device that knows a channel writes into it.
+    carol.sync().await;
     carol
         .send_message(&general, "sent just before the removal", None)
         .unwrap();

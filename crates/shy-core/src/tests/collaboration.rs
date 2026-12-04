@@ -1118,6 +1118,8 @@ async fn a_newcomer_reads_a_long_history_in_a_few_downloads() {
     let admin = create_admin(&root.path().join("ada"), &bucket).await;
     let bob = join(&admin, &root.path().join("bob"), &bucket, "Bob", false).await;
     let general = channel_id(&admin, "general");
+    // Only a device that knows a channel writes into it.
+    bob.sync().await;
     for number in 0..64 {
         bob.send_message(&general, &format!("message {number}"), None)
             .unwrap();
@@ -1196,6 +1198,8 @@ async fn a_newcomer_downloads_the_history_once_across_joining_and_the_first_pass
     let admin = create_admin(&root.path().join("ada"), &bucket).await;
     let bob = join(&admin, &root.path().join("bob"), &bucket, "Bob", false).await;
     let general = channel_id(&admin, "general");
+    // Only a device that knows a channel writes into it.
+    bob.sync().await;
     for number in 0..40 {
         bob.send_message(&general, &format!("message {number}"), None)
             .unwrap();
@@ -1322,6 +1326,8 @@ async fn an_upload_makes_three_requests() {
     let admin = create_admin(&root.path().join("ada"), &bucket).await;
     let bob = join(&admin, &root.path().join("bob"), &bucket, "Bob", false).await;
     let general = channel_id(&admin, "general");
+    // Only a device that knows a channel writes into it.
+    bob.sync().await;
     bob.push().await.unwrap();
     bob.send_message(&general, "one more", None).unwrap();
     assert_ne!(
@@ -2067,4 +2073,26 @@ async fn my_phone_taking_back_my_laptops_reactions_frees_room_on_the_laptop() {
     for member in [&admin, &bob, &phone] {
         assert_eq!(reactions_shown(member, &general, &message), [faces[cap].clone()]);
     }
+}
+
+/// This device writes only into channels it knows, so a client naming a
+/// channel nobody has, or one deleted since, fails loudly and writes no op.
+#[tokio::test(flavor = "multi_thread")]
+async fn sending_to_a_channel_this_device_doesnt_know_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let admin = create_admin(&root.path().join("ada"), &memory_bucket()).await;
+    let deleted = admin.create_channel("old").unwrap();
+    admin.delete_channel(&deleted).unwrap();
+    let general = channel_id(&admin, "general");
+    let in_general = admin.send_message(&general, "hello", None).unwrap();
+    let written = admin.state().store.last_seq(&admin.me()).unwrap();
+
+    for unknown in ["not-a-channel", deleted.as_str()] {
+        let refused = admin.send_message(unknown, "hello", None).unwrap_err();
+        assert_eq!(refused.to_string(), "no such channel here", "{unknown}");
+        let refused = admin.mark_read(unknown, &in_general).unwrap_err();
+        assert_eq!(refused.to_string(), "no such channel here", "{unknown}");
+    }
+
+    assert_eq!(admin.state().store.last_seq(&admin.me()).unwrap(), written);
 }

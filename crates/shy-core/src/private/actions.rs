@@ -27,7 +27,7 @@ use crate::{
 impl Workspace {
     /// Private actions wait until this device holds its person's current
     /// secret: a key it granted before then would go to a key it can't open.
-    fn ensure_holds_person_secrets(&self) -> Result<()> {
+    pub(crate) fn ensure_holds_person_secrets(&self) -> Result<()> {
         match self.private_access()? {
             PrivateAccess::Ready => Ok(()),
             PrivateAccess::AwaitingSecrets => bail!(SECRETS_AWAITED),

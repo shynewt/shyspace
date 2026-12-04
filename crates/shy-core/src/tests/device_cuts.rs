@@ -16,7 +16,9 @@ use crate::{
 /// Writes a public message from `device`, so its log moves on; returns its
 /// seq.
 fn writes(device: &Workspace) -> u64 {
-    device.send_message("general", "moving on", None).unwrap();
+    device
+        .send_message(&channel_id(device, "general"), "moving on", None)
+        .unwrap();
     device.state().store.last_seq(&device.me()).unwrap()
 }
 
@@ -34,6 +36,8 @@ fn is_covered(viewer: &Workspace, channel: &str, device: &Workspace, seq: u64, g
 async fn a_siblings_ops_count_only_after_its_cut_in_the_add() {
     let (root, bucket, admin, bob, carol, dave) = four_members().await;
     let phone = link_device(&admin, &carol, &root.path().join("carols-phone"), &bucket).await;
+    // Only a device that knows a channel writes into it.
+    phone.sync().await;
     writes(&phone);
     sync_all(&[&admin, &bob, &carol, &dave, &phone]).await;
     // What Bob holds of the phone's log is what his creation lists.
@@ -370,6 +374,8 @@ async fn ownership_cuts_follow_each_owner_device() {
     assert!(owned(&carol, &channel, &bob, created));
 
     let phone = link_device(&admin, &bob, &root.path().join("bobs-phone"), &bucket).await;
+    // Only a device that knows a channel writes into it.
+    phone.sync().await;
     let phones = writes(&phone);
     sync_all(&[&admin, &bob, &carol, &dave, &phone]).await;
     assert!(owned(&carol, &channel, &phone, phones), "linked after the start");
@@ -426,6 +432,8 @@ async fn an_ended_ownership_holds_no_device_linked_after_it() {
 async fn a_removal_ends_the_time_of_every_current_device() {
     let (root, bucket, admin, bob, carol, dave) = four_members().await;
     let phone = link_device(&admin, &carol, &root.path().join("carols-phone"), &bucket).await;
+    // Only a device that knows a channel writes into it.
+    phone.sync().await;
     writes(&phone);
     sync_all(&[&admin, &bob, &carol, &dave, &phone]).await;
     let started = bob.state().store.last_seq(&phone.me()).unwrap();

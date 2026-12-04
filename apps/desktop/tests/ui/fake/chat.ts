@@ -152,6 +152,7 @@ export class FakeChat {
         );
       case "send_message": {
         const channel = requireString(args, "channel");
+        this.requireChannel(channel);
         if (this.context.privateView(channel)?.is_member === false) {
           throw new Error("you aren't a member of this channel");
         }
@@ -402,7 +403,7 @@ export class FakeChat {
 
   /** Up to the channel's newest message, thread replies included, like the core. */
   private markChannelRead(channel: string): void {
-    if (!this.channels.some((candidate) => candidate.id === channel)) throw "no such channel here";
+    this.requireChannel(channel);
     const newest = this.messages
       .filter((message) => message.channel === channel)
       .sort(compareMessages)
@@ -411,7 +412,12 @@ export class FakeChat {
   }
 
   /** Forward only, like the core. */
+  private requireChannel(channel: string): void {
+    if (!this.channels.some((candidate) => candidate.id === channel)) throw "no such channel here";
+  }
+
   private markRead(channel: string, messageId: string): void {
+    this.requireChannel(channel);
     const message = this.messages.find((candidate) => candidate.id === messageId && candidate.channel === channel);
     if (!message) throw "no such message in this channel";
     const marker = this.readMarkers.get(channel);

@@ -103,7 +103,7 @@ impl Workspace {
             checked_message_text(text)?
         };
         ensure!(caption.chars().count() <= MAX_MESSAGE_CHARS, "message too long");
-        self.require_item(channel, ItemKind::Channel)?;
+        self.require_channel_to_write_in(channel)?;
         if let Some(target) = &reply_to {
             self.ensure_can_reply_to(channel, target)?;
         }

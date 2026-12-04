@@ -1133,6 +1133,30 @@ async fn private_channels_created_with_names_that_break_the_rule_are_skipped() {
     }
 }
 
+/// Files sent into a private channel by a device still waiting for its
+/// person's secrets are refused with why, as a message is, not as a
+/// channel it doesn't know.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_linked_device_waiting_for_its_secrets_says_so_when_sending_files() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let channel = bob.create_private_channel("plans", &[admin.my_id()]).unwrap();
+    let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
+    phone.sync().await;
+    assert_eq!(phone.private_access().unwrap(), PrivateAccess::AwaitingSecrets);
+
+    let file = crate::workspace::NewFile {
+        name: "plan.txt".into(),
+        media_type: "text/plain".into(),
+        source: crate::workspace::FileSource::Bytes(b"too early".to_vec()),
+    };
+    let refused = phone
+        .send_files(&channel, "", None, vec![file])
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.to_string(), "Private channels and DMs arrive shortly.");
+}
+
 /// A linked device waiting for its person's secrets refuses every private
 /// action rather than grant a key it couldn't open; once they arrive, it
 /// makes private channels, DMs and Notes as its person.

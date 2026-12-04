@@ -233,6 +233,7 @@ impl Workspace {
 
     pub fn send_message(&self, channel: &str, text: &str, reply_to: Option<EntityId>) -> Result<EntityId> {
         let text = checked_message_text(text)?;
+        self.require_channel_to_write_in(channel)?;
         if let Some(target) = &reply_to {
             self.ensure_can_reply_to(channel, target)?;
         }
@@ -378,6 +379,7 @@ impl Workspace {
     /// Moves your read position in `channel` up to `message`. Personal: kept
     /// on this device, never sent to others.
     pub fn mark_read(&self, channel: &str, message: &str) -> Result<()> {
+        self.require_item(channel, ItemKind::Channel)?;
         self.state().store.mark_read(channel, message)?;
         self.emit(Change::Channels);
         Ok(())
@@ -483,6 +485,15 @@ impl Workspace {
 
     /// Edits and deletes name an existing item of the expected kind, so a
     /// mistaken id fails here instead of silently doing nothing.
+    /// Ensures this device knows `channel`. A device waiting for its
+    /// person's secrets can't know a private one yet, and is told why.
+    pub(super) fn require_channel_to_write_in(&self, channel: &str) -> Result<()> {
+        if private_kind(channel).is_some() {
+            self.ensure_holds_person_secrets()?;
+        }
+        self.require_item(channel, ItemKind::Channel)
+    }
+
     pub(crate) fn require_item(&self, id: &str, kind: ItemKind) -> Result<()> {
         let found = self.state().store.item_kind(id)?;
         if found != Some(kind) {
