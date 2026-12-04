@@ -79,6 +79,12 @@ struct WorkspacesView: View {
             } else {
                 notOpen
             }
+        case .activity(let workspaceId):
+            if let workspace = model.workspace(id: workspaceId) {
+                ActivityView(workspace: workspace).id(model.generation)
+            } else {
+                notOpen
+            }
         case .devices(let workspaceId):
             if let workspace = model.workspace(id: workspaceId) {
                 DevicesView(workspace: workspace).id(model.generation)
