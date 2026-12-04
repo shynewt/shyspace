@@ -26,13 +26,16 @@ enum Removal {
     ByASibling,
     ByItself,
     WithItsPerson,
+    /// By an admin's app that skips its checks and leaves the log unfrozen.
+    WithoutAFreeze,
 }
 
-const REMOVALS: [Removal; 4] = [
+const REMOVALS: [Removal; 5] = [
     Removal::ByTheAdmin,
     Removal::ByASibling,
     Removal::ByItself,
     Removal::WithItsPerson,
+    Removal::WithoutAFreeze,
 ];
 
 struct Scene {
@@ -62,6 +65,10 @@ async fn bob_with_a_removed_phone(removal: Removal) -> Scene {
         Removal::ByASibling => bob.remove_my_device(&phone.my_device_id()).await.unwrap(),
         Removal::ByItself => phone.remove_my_device(&phone.my_device_id()).await.unwrap(),
         Removal::WithItsPerson => admin.remove_member(&bob.my_device_id()).await.unwrap(),
+        Removal::WithoutAFreeze => {
+            let (from_epoch, signed) = stage_devices_change_unchecked_unfrozen(admin, &phone.me());
+            bucket.put_commit(from_epoch, signed).await.unwrap();
+        }
     }
     for _ in 0..3 {
         sync_all(&[admin, bob, carol, tablet, phone]).await;

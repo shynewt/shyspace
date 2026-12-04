@@ -156,6 +156,13 @@ impl Store {
             .optional()?)
     }
 
+    /// The newest epoch this device knows the members of.
+    pub fn latest_epoch(&self) -> Result<Option<u64>> {
+        Ok(self
+            .db
+            .query_row("SELECT MAX(epoch) FROM epoch_members", [], |row| row.get(0))?)
+    }
+
     /// The last epoch `member` belonged to before it was first removed. A
     /// removed key let in again (only an admin's app skipping its checks
     /// does that) doesn't move it, whenever this device learns of that.

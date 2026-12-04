@@ -93,11 +93,19 @@ impl Store {
         Ok(devices)
     }
 
-    /// Whether `device` was removed once: its log is frozen. Only an admin's
-    /// app that skips its own checks lets such a key in again, and then it
-    /// counts as nobody's current device.
+    /// Whether `device` was removed once: its log is frozen, or its
+    /// membership stops before the latest epoch, even if it starts again.
+    /// The freeze is the admin's app's to make, the gap isn't. Only an
+    /// admin's app that skips its own checks lets such a key in again, and
+    /// then it counts as nobody's current device.
     pub fn was_removed(&self, device: &PublicKey) -> Result<bool> {
-        Ok(self.frozen_last_seq(device)?.is_some())
+        if self.frozen_last_seq(device)?.is_some() {
+            return Ok(true);
+        }
+        let (Some(end), Some(latest)) = (self.first_membership_end(device)?, self.latest_epoch()?) else {
+            return Ok(false);
+        };
+        Ok(end < latest)
     }
 
     /// When this device recorded `device` as linked; `None` for a person's
@@ -243,10 +251,7 @@ impl Store {
     /// The epochs in which one of `person`'s devices was first removed,
     /// earliest first.
     pub fn device_removal_epochs(&self, person: &PublicKey) -> Result<Vec<u64>> {
-        let latest: Option<u64> = self
-            .db
-            .query_row("SELECT MAX(epoch) FROM epoch_members", [], |row| row.get(0))?;
-        let Some(latest) = latest else {
+        let Some(latest) = self.latest_epoch()? else {
             return Ok(Vec::new());
         };
         let mut removals = Vec::new();

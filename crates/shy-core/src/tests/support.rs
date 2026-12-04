@@ -794,6 +794,38 @@ pub fn stage_devices_change_unchecked(
     (from_epoch, signed)
 }
 
+/// A commit a dishonest admin's app could make, removing `device` without
+/// freezing its log. The admin signs a v3 wrapper, saves it and settles.
+pub fn stage_devices_change_unchecked_unfrozen(
+    admin: &Workspace,
+    device: &iroh::PublicKey,
+) -> (u64, Vec<u8>) {
+    let mut state = admin.state();
+    let from_epoch = state.mls.epoch().unwrap();
+    let from_epoch_key = state.mls.epoch_key().unwrap();
+    let lists = commit::lists_hash(&from_epoch_key, from_epoch, &[], &[]).unwrap();
+    let map_key = state
+        .map_key(&admin.inner.config.workspace_id, from_epoch, &[])
+        .unwrap();
+    let mls_commit = state
+        .mls
+        .commit_adds_and_removals(Vec::new(), &[*device], &lists, &map_key)
+        .unwrap();
+    let signed = commit::sign_v3(
+        &admin.inner.identity,
+        &from_epoch_key,
+        from_epoch,
+        mls_commit,
+        Vec::new(),
+        &[],
+    )
+    .unwrap();
+    state.save_commit(from_epoch, &signed).unwrap();
+    state.mls.merge_pending_commit().unwrap();
+    state.record_epoch(&admin.inner.config).unwrap();
+    (from_epoch, signed)
+}
+
 pub fn epoch_of(member: &Workspace) -> u64 {
     member.state().mls.epoch().unwrap()
 }
