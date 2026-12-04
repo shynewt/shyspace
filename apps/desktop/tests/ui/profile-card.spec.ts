@@ -229,6 +229,8 @@ test("a card opened with the mouse shows no focus ring; from the keyboard it doe
   await nameButton(page, "Ada").click();
   // The card ignores clicks outside until it's open, so the click that opened it can't close it.
   await expect(card(page, "Ada")).toBeVisible();
+  // It starts listening for them on a zero-delay timer; timers of one delay run in order.
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
   await page.mouse.click(5, 5);
   await expect(card(page, "Ada")).toHaveCount(0);
 
