@@ -154,6 +154,15 @@ def delete_names(names: list[str]) -> None:
     check(all(status in (200, 204) for status in statuses), f"deleted the unreadable names {statuses}")
 
 
+def delete_names_after_a_failure(names: list[str]) -> None:
+    """Cleans up after a failed check, reporting a cleanup failure on its own
+    so it never hides why the check failed."""
+    try:
+        delete_names(names)
+    except Exception as error:
+        print(f"couldn't delete the unreadable names either: {error}", file=sys.stderr)
+
+
 def check(condition: bool, message: str) -> None:
     if not condition:
         raise AssertionError(message)
@@ -432,8 +441,10 @@ def main() -> int:
                   "the restored admin reads every author's messages from the bucket, past names it can't read")
         finally:
             member.close()
-    finally:
-        delete_names(unreadable)
+    except BaseException:
+        delete_names_after_a_failure(unreadable)
+        raise
+    delete_names(unreadable)
     print("all end-to-end checks passed")
     return 0
 

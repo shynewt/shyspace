@@ -11,7 +11,7 @@ use quick_xml::{
     escape::resolve_predefined_entity,
     events::{BytesRef, Event},
 };
-use tracing::warn;
+use tracing::debug;
 
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 
@@ -23,7 +23,7 @@ pub(super) fn readable_page(page: &[u8]) -> Option<Vec<u8>> {
     if cuts.is_empty() {
         return None;
     }
-    warn!(
+    debug!(
         "skipping {} listed names the bucket client can't read",
         cuts.len()
     );
@@ -169,6 +169,36 @@ pub(super) mod tests {
         )
     }
 
+    /// Names as a listing page writes them, each refused by the client.
+    pub(in crate::transport::bucket) const UNREADABLE_KEYS: &[&str] = &[
+        "w/ops/a//x",
+        "w/ops/a/x\ty",
+        "w/ops/a/x&#9;y",
+        "w/ops/./x",
+        "w/ops/../x",
+        "w/ops/a/x&#x1;",
+        "w/ops/a/<![CDATA[x\ty]]>",
+        "w/ops/a/x&#0;y",
+        "w/ops/a/x&#x0;",
+        "w/ops/a/x&#xD800;",
+        "w/ops/a/&nope;",
+    ];
+
+    /// Names as a listing page writes them, and as the client reads them.
+    pub(in crate::transport::bucket) const READABLE_KEYS: &[(&str, &str)] = &[
+        ("w/ops/a/1", "w/ops/a/1"),
+        ("w/files/a/b&amp;c &lt;d&gt;", "w/files/a/b&c <d>"),
+        ("w/ops/a/x y", "w/ops/a/x y"),
+        (" w/ops/a/. ", " w/ops/a/. "),
+        (READ_AS_A_LINE_BREAK_IN_XML_1_1, READ_AS_A_LINE_BREAK_IN_XML_1_1),
+    ];
+
+    pub(in crate::transport::bucket) const READ_AS_A_LINE_BREAK_IN_XML_1_1: &str = "w/ops/a/x\u{85}y";
+
+    pub(in crate::transport::bucket) fn declared_xml_1_1(page: String) -> String {
+        page.replacen(r#"version="1.0""#, r#"version="1.1""#, 1)
+    }
+
     fn kept(listed: impl AsRef<[u8]>) -> String {
         let kept = readable_page(listed.as_ref()).expect("an entry is cut");
         String::from_utf8(kept).unwrap()
@@ -177,19 +207,7 @@ pub(super) mod tests {
     #[test]
     fn a_name_the_client_cant_read_is_cut_and_the_rest_kept_byte_for_byte() {
         let good = [object("w/ops/a/1"), object("w/ops/a/2")];
-        for bad_key in [
-            "w/ops/a//x",
-            "w/ops/a/x\ty",
-            "w/ops/a/x&#9;y",
-            "w/ops/./x",
-            "w/ops/../x",
-            "w/ops/a/x&#x1;",
-            "w/ops/a/<![CDATA[x\ty]]>",
-            "w/ops/a/x&#0;y",
-            "w/ops/a/x&#x0;",
-            "w/ops/a/x&#xD800;",
-            "w/ops/a/&nope;",
-        ] {
+        for bad_key in UNREADABLE_KEYS {
             let listed = page(&format!("{}{}{}", good[0], object(bad_key), good[1]));
 
             assert_eq!(kept(listed), page(&good.concat()), "{bad_key:?}");
@@ -213,14 +231,10 @@ pub(super) mod tests {
     #[test]
     fn a_page_of_readable_names_is_left_as_it_is() {
         let listed = page(
-            &[
-                object("w/ops/a/1"),
-                object("w/files/a/b&amp;c &lt;d&gt;"),
-                object("w/ops/a/x y"),
-                object(" w/ops/a/. "),
-                object("w/ops/a/x\u{85}y"),
-            ]
-            .concat(),
+            &READABLE_KEYS
+                .iter()
+                .map(|(written, _)| object(written))
+                .collect::<String>(),
         );
 
         assert_eq!(readable_page(listed.as_bytes()), None);
@@ -228,15 +242,11 @@ pub(super) mod tests {
 
     #[test]
     fn names_are_read_for_the_xml_version_the_page_declares() {
-        let read_as_a_line_break_in_xml_1_1 = object("w/ops/a/x\u{85}y");
-        let listed = page(&[object("w/ops/a/1"), read_as_a_line_break_in_xml_1_1].concat()).replacen(
-            r#"version="1.0""#,
-            r#"version="1.1""#,
-            1,
-        );
+        let listed = declared_xml_1_1(page(
+            &[object("w/ops/a/1"), object(READ_AS_A_LINE_BREAK_IN_XML_1_1)].concat(),
+        ));
 
-        let expected = page(&object("w/ops/a/1")).replacen(r#"version="1.0""#, r#"version="1.1""#, 1);
-        assert_eq!(kept(listed), expected);
+        assert_eq!(kept(listed), declared_xml_1_1(page(&object("w/ops/a/1"))));
     }
 
     #[test]

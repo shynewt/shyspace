@@ -19,7 +19,6 @@ mod page;
 
 use page::readable_page;
 
-/// Connects the S3 client through `ListingFilter`.
 #[derive(Debug)]
 pub(super) struct ReadableListings<Inner>(pub(super) Inner);
 
@@ -76,10 +75,12 @@ async fn without_unreadable_entries(response: HttpResponse) -> Result<HttpRespon
 #[cfg(test)]
 mod tests {
     use futures_lite::StreamExt;
-    use object_store::{ObjectStore, aws::AmazonS3Builder, client::HttpRequestBody, path::Path};
+    use object_store::{ObjectStore, aws::AmazonS3Builder, client::HttpRequestBody};
 
     use super::{
-        page::tests::{object, page},
+        page::tests::{
+            READ_AS_A_LINE_BREAK_IN_XML_1_1, READABLE_KEYS, UNREADABLE_KEYS, declared_xml_1_1, object, page,
+        },
         *,
     };
 
@@ -141,8 +142,19 @@ mod tests {
         page(&[object("w/ops/a/1"), object("w/ops/a//x")].concat())
     }
 
-    #[tokio::test]
-    async fn the_client_lists_past_a_name_it_cant_read() {
+    /// `page` saying no page follows, so the client stops there.
+    fn last_page(page: String) -> String {
+        let last = page.replace(
+            "<IsTruncated>true</IsTruncated><NextContinuationToken>next-page</NextContinuationToken>",
+            "<IsTruncated>false</IsTruncated>",
+        );
+        assert_ne!(last, page, "the page says another follows");
+        last
+    }
+
+    /// What the real S3 client lists from `page`, parsed with its own copy
+    /// of the XML reader.
+    async fn names_the_client_lists(page: impl Into<Bytes>) -> Vec<String> {
         let s3 = AmazonS3Builder::new()
             .with_endpoint("http://bucket.test")
             .with_allow_http(true)
@@ -150,22 +162,50 @@ mod tests {
             .with_bucket_name("shyspace")
             .with_access_key_id("key")
             .with_secret_access_key("secret")
-            .with_http_connector(ReadableListings(FixedReply::ok(
-                page(&[object("w/ops/a/1"), object("w/ops/a/x\ty")].concat()).replace(
-                    "<IsTruncated>true</IsTruncated><NextContinuationToken>next-page</NextContinuationToken>",
-                    "<IsTruncated>false</IsTruncated>",
-                ),
-            )))
+            .with_http_connector(ReadableListings(FixedReply::ok(page)))
             .build()
             .unwrap();
+        s3.list(None)
+            .map(|listed| listed.expect("the listing doesn't fail").location.to_string())
+            .collect()
+            .await
+    }
 
-        let listed: Vec<_> = s3.list(Some(&Path::from("w/ops"))).collect().await;
+    #[tokio::test]
+    async fn the_client_lists_every_readable_name_past_each_it_cant_read() {
+        let readable: Vec<String> = READABLE_KEYS.iter().map(|(written, _)| object(written)).collect();
+        let names: Vec<&str> = READABLE_KEYS.iter().map(|(_, name)| *name).collect();
+        for unreadable in UNREADABLE_KEYS {
+            let listed = last_page(page(&format!(
+                "{}{}{}",
+                readable[0],
+                object(unreadable),
+                readable[1..].concat()
+            )));
 
-        let names: Vec<String> = listed
-            .into_iter()
-            .map(|meta| meta.unwrap().location.to_string())
-            .collect();
-        assert_eq!(names, ["w/ops/a/1"]);
+            assert_eq!(names_the_client_lists(listed).await, names, "{unreadable:?}");
+        }
+
+        let listed = last_page(page(&readable.concat()));
+        let (start, end) = listed.split_at(listed.rfind("</ListBucketResult>").unwrap());
+        let mut not_utf8 = object("w/ops/a/~").into_bytes();
+        let marker = not_utf8.iter().position(|byte| *byte == b'~').unwrap();
+        not_utf8[marker] = 0xff;
+        let listed = [start.as_bytes(), &not_utf8, end.as_bytes()].concat();
+        assert_eq!(
+            names_the_client_lists(listed).await,
+            names,
+            "a name that isn't UTF-8"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_client_reads_names_for_the_xml_version_the_page_declares() {
+        let listed = last_page(declared_xml_1_1(page(
+            &[object("w/ops/a/1"), object(READ_AS_A_LINE_BREAK_IN_XML_1_1)].concat(),
+        )));
+
+        assert_eq!(names_the_client_lists(listed).await, ["w/ops/a/1"]);
     }
 
     #[tokio::test]
