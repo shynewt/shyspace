@@ -169,15 +169,15 @@ pub(crate) fn record_settings_op(store: &Store, seq: u64) -> Result<()> {
 }
 
 /// The seq of the admin's op that set the settings in use, or
-/// `NO_SETTINGS_OP`; `None` if no record was kept (by older versions).
-pub(crate) fn settings_op_seq(store: &Store) -> Result<Option<u64>> {
-    let Some(bytes) = store.meta(SETTINGS_OP_META)? else {
-        return Ok(None);
-    };
+/// `NO_SETTINGS_OP`.
+pub(crate) fn settings_op_seq(store: &Store) -> Result<u64> {
+    let bytes = store
+        .meta(SETTINGS_OP_META)?
+        .context("this device kept no record of which op set its storage settings")?;
     let bytes: [u8; 8] = bytes
         .try_into()
         .map_err(|_| anyhow::anyhow!("corrupt settings op seq"))?;
-    Ok(Some(u64::from_be_bytes(bytes)))
+    Ok(u64::from_be_bytes(bytes))
 }
 
 /// Writes a file only its owner can read.

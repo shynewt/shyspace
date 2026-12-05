@@ -25,7 +25,6 @@ const MIGRATIONS: &[&str] = &[
     DEVICE_ACTIONS,
     PENDING_LINKS,
     PENDING_LINK_HANDOVERS,
-    PENDING_OUTCOME_LIFETIMES,
     PRIVATE_DEVICE_CUTS,
     PERSON_SECRETS,
     PERSON_KEYS,
@@ -83,12 +82,6 @@ CREATE TABLE private_owner_cuts (
     PRIMARY KEY (channel, from_position, device, kind));
 "#;
 
-/// How long the admin's app keeps a refusal's outcome up, putting it back
-/// if it goes; a row from before has none and goes on the next pass.
-const PENDING_OUTCOME_LIFETIMES: &str = r#"
-ALTER TABLE pending_outcomes ADD COLUMN until_ms INTEGER NOT NULL DEFAULT 0;
-"#;
-
 /// The hand-over a confirmed link first put up, so the one put back is the
 /// same, never one sealed again later with newer keys.
 const PENDING_LINK_HANDOVERS: &str = r#"
@@ -105,7 +98,7 @@ CREATE TABLE workspace_look (id INTEGER PRIMARY KEY CHECK (id = 1), look BLOB NO
 const PAGE_MENTIONS: &str = r#"
 CREATE TABLE page_mentions (
     page TEXT NOT NULL, author BLOB NOT NULL, position BLOB NOT NULL, preview TEXT NOT NULL,
-    mentioned_ms INTEGER NOT NULL, is_read INTEGER NOT NULL,
+    mentioned_ms INTEGER NOT NULL,
     PRIMARY KEY (page, author));
 "#;
 
@@ -142,7 +135,7 @@ CREATE TABLE link_deliveries (
     device BLOB PRIMARY KEY, token BLOB NOT NULL, welcome BLOB NOT NULL, map_digest BLOB NOT NULL,
     epoch INTEGER NOT NULL, devices_before BLOB NOT NULL, sealed_grant BLOB, until_ms INTEGER NOT NULL);
 CREATE TABLE pending_outcomes (
-    token BLOB NOT NULL, device BLOB NOT NULL, outcome BLOB NOT NULL,
+    token BLOB NOT NULL, device BLOB NOT NULL, outcome BLOB NOT NULL, until_ms INTEGER NOT NULL,
     PRIMARY KEY (token, device));
 "#;
 
