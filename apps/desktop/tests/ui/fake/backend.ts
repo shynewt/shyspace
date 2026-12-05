@@ -761,10 +761,17 @@ export class FakeBackend {
           argument(args, "bucket") as BucketConfig,
         );
       case "join_workspace":
-        if (requireString(args, "invite").startsWith("shy2_")) {
-          throw new Error("This invite was made by an older version of shyspace. Ask for a new one.");
+        if (/^shy[0-3]_/.test(requireString(args, "invite"))) {
+          throw new Error(
+            "This invite was made by an older version of shyspace. Ask for an invite from a workspace set up with this version.",
+          );
         }
         return this.requestToJoin(requireString(args, "name"));
+      case "restore_workspace":
+        if (/^shyrec1_/.test(requireString(args, "kit").trim())) {
+          throw new Error("This recovery kit was made by an older version of shyspace. This version can't restore it.");
+        }
+        throw new Error("fake backend: restoring isn't faked");
       case "cancel_join":
         this.pendingJoin?.cancel();
         return null;
@@ -867,7 +874,7 @@ export class FakeBackend {
       case "invites":
         return this.invites.list();
       case "create_invite":
-        return `shy3_${this.invites.create(requireString(args, "label")).token}`;
+        return `shy4_${this.invites.create(requireString(args, "label")).token}`;
       case "approve_invite":
         return this.approveInvite(requireString(args, "token"));
       case "reject_invite":
@@ -1020,7 +1027,7 @@ export class FakeBackend {
   /** Making a kit uploads a snapshot, as in the core. */
   private newRecoveryKit(): string {
     this.storage = { ...this.requireStorage(), recovery_snapshot_bytes: FAKE_SNAPSHOT_BYTES };
-    return `shyrec1_${randomHex(48)}`;
+    return `shyrec2_${randomHex(48)}`;
   }
 
   // ---- Pages ------------------------------------------------------------

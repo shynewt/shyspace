@@ -21,6 +21,7 @@ use tokio::sync::watch;
 use super::Workspaces;
 use crate::{
     membership::{
+        code_version::OtherVersion,
         invite::JoinMailbox,
         link::{LinkCode, Platform, Token},
     },
@@ -814,7 +815,10 @@ fn start_step(slot: &mut LinkSlot, step: Step) -> StartedStep {
 
 /// A code as pasted, with the plain reason if it can't be used.
 fn read_code(text: &str) -> Result<LinkCode> {
-    let code = LinkCode::decode(text).map_err(|_| anyhow!(NOT_A_LINK_CODE))?;
+    let code = LinkCode::decode(text).map_err(|error| match error.is::<OtherVersion>() {
+        true => error,
+        false => anyhow!(NOT_A_LINK_CODE),
+    })?;
     ensure!(!code.is_expired(now_ms()?), CODE_RAN_OUT);
     Ok(code)
 }

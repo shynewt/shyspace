@@ -11,7 +11,7 @@ Only the admin can add and remove members, and the admin role lives on the admin
 2. Choose **Recovery**, then **Show recovery kit**.
 3. Copy the kit, save it in a password manager, then choose **I saved it**.
 
-The kit is a long code that starts with `shyrec1_`. It holds the key to the admin role and the bucket's keys, so treat it like a password.
+The kit is a long code that starts with `shyrec2_`. It holds the key to the admin role and the bucket's keys, so treat it like a password.
 
 ## Save it again after changing the storage key
 

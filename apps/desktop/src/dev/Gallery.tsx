@@ -250,7 +250,7 @@ export default function Gallery() {
           <div className="grid w-full grid-cols-2 gap-3">
             <Card>
               <SectionLabel>Plain card</SectionLabel>
-              <CopyField value="shy3_example-invite-code" />
+              <CopyField value="shy4_example-invite-code" />
               <div className="mt-2 flex items-center gap-2 text-sm">
                 ada@example.com
                 <CopyButton value="ada@example.com" label="Copy email address" />
@@ -266,7 +266,7 @@ export default function Gallery() {
         <Example title="Linking a device">
           <div className="grid w-full grid-cols-2 gap-6">
             <div className="flex flex-col items-center gap-3">
-              <QrCode value="shyl1_example-link-code" label="An example link code" />
+              <QrCode value="shyl2_example-link-code" label="An example link code" />
               <CheckCode code="482 917" />
               <StatusLine>There's nothing to tap here.</StatusLine>
             </div>

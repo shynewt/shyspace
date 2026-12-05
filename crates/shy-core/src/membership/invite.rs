@@ -11,14 +11,19 @@ use iroh::PublicKey;
 use serde::{Deserialize, Serialize};
 
 use super::{
+    code_version::CodeKind,
     device::{BoundFreeze, DeviceRecord},
     keyring::KeyHistory,
 };
 use crate::transport::bucket::BucketConfig;
 
-const PREFIX: &str = "shy3_";
-/// Invites from versions that posted join requests in the clear.
-const OLDER_PREFIX: &str = "shy2_";
+const INVITE: CodeKind = CodeKind {
+    tag: "shy",
+    version: 4,
+    name: "invite",
+    if_older: "Ask for an invite from a workspace set up with this version.",
+    unrecognised: "not a shyspace invite code",
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Invite {
@@ -58,18 +63,14 @@ struct InviteBeforeSigning {
 impl Invite {
     pub fn encode(&self) -> Result<String> {
         Ok(format!(
-            "{PREFIX}{}",
+            "{}{}",
+            INVITE.prefix(),
             URL_SAFE_NO_PAD.encode(postcard::to_stdvec(self)?)
         ))
     }
 
     pub fn decode(code: &str) -> Result<Self> {
-        let code = code.trim();
-        ensure!(
-            !code.starts_with(OLDER_PREFIX),
-            "This invite was made by an older version of shyspace. Ask for a new one."
-        );
-        let payload = code.strip_prefix(PREFIX).context("not a shyspace invite code")?;
+        let payload = INVITE.payload(code.trim())?;
         let bytes = URL_SAFE_NO_PAD
             .decode(payload)
             .context("invite code is damaged")?;
@@ -274,7 +275,8 @@ mod tests {
             request_key: vec![2; 32],
         };
         let code = format!(
-            "{PREFIX}{}",
+            "{}{}",
+            INVITE.prefix(),
             URL_SAFE_NO_PAD.encode(postcard::to_stdvec(&older).unwrap())
         );
         let invite = Invite::decode(&code).unwrap();

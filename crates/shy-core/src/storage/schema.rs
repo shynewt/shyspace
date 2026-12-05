@@ -5,8 +5,9 @@
 //! refused (update, or remove it from this device and set it up again)
 //! rather than upgraded. One from a newer app is refused too ("update
 //! shyspace"): everyone moves to new versions together. So is one whose
-//! views or log a newer app wrote under newer view rules or op format,
-//! which change without a migration. Migrations run in one transaction,
+//! views a newer app built under newer view rules, which change without a
+//! migration. A store whose log is in another op format is refused first,
+//! saying which way its version lies. Migrations run in one transaction,
 //! so they can't use `VACUUM` or `PRAGMA foreign_keys`.
 
 use anyhow::{Context, Result, ensure};
@@ -281,11 +282,12 @@ INSERT INTO sidebar_sections (id, name, position) VALUES ('channels', 'Channels'
 /// device changes.
 pub(crate) const VIEW_RULES: u8 = 10;
 pub(crate) const VIEW_RULES_META: &str = "view_rules";
-/// The newest op format any version that opened the store reads, as a
-/// little-endian `u32`: a store whose log may hold ops in a format we can't
-/// read is refused rather than half read.
+/// The op format the store's log is in, as a little-endian `u32`, recorded
+/// when the store is made. A store in any other format is refused, never
+/// converted: its log holds ops this version doesn't read.
 pub(crate) const OP_FORMAT_META: &str = "op_format";
 const NEWER_VERSION: &str = "this workspace was opened by a newer version of shyspace; update shyspace";
+const OLDER_VERSION: &str = "This workspace was made by an older version of shyspace, which this version can't open. Remove it from this device and set it up again.";
 const OTHER_SCHEMA: &str = "This workspace was made by a different version of shyspace. Update shyspace; if it still won't open, remove it from this device and set it up again.";
 const SCHEMA_META: &str = "schema";
 
@@ -296,12 +298,11 @@ const LARGEST_COUNT: i32 = 1_000;
 /// Sets up a new store, or brings an existing one up to date.
 pub(super) fn create_or_migrate(db: &mut Connection) -> Result<()> {
     migrate(db, MIGRATIONS)?;
-    refuse_newer_rules(db)?;
-    record_op_format(db)
+    refuse_newer_rules(db)
 }
 
-/// View rules and op formats change without a migration, so a newer
-/// version leaves them in `meta` for an older one to refuse.
+/// View rules change without a migration, so a newer version leaves them
+/// in `meta` for an older one to refuse.
 fn refuse_newer_rules(db: &Connection) -> Result<()> {
     if let Some(rules) = stored(db, VIEW_RULES_META)? {
         let [rules] = rules.as_slice() else {
@@ -309,20 +310,16 @@ fn refuse_newer_rules(db: &Connection) -> Result<()> {
         };
         ensure!(*rules <= VIEW_RULES, NEWER_VERSION);
     }
-    if let Some(format) = stored_op_format(db)? {
-        ensure!(format <= OP_FORMAT, NEWER_VERSION);
-    }
     Ok(())
 }
 
-fn record_op_format(db: &Connection) -> Result<()> {
-    if stored_op_format(db)? == Some(OP_FORMAT) {
-        return Ok(());
-    }
-    db.execute(
-        "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2",
-        rusqlite::params![OP_FORMAT_META, OP_FORMAT.to_le_bytes().as_slice()],
-    )?;
+/// Checked before the schema, so a store from another version is refused
+/// saying which way that version lies. Every store a released version made
+/// records its op format; one without is from before that.
+fn refuse_another_op_format(db: &Connection) -> Result<()> {
+    let format = stored_op_format(db)?.unwrap_or(0);
+    ensure!(format <= OP_FORMAT, NEWER_VERSION);
+    ensure!(format == OP_FORMAT, OLDER_VERSION);
     Ok(())
 }
 
@@ -347,13 +344,14 @@ fn migrate(db: &mut Connection, migrations: &[&str]) -> Result<()> {
     let applied: i32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let known = i32::try_from(migrations.len())?;
     ensure!((0..=LARGEST_COUNT).contains(&applied), OTHER_SCHEMA);
-    ensure!(applied <= known, NEWER_VERSION);
     let tables: i64 = db.query_row("SELECT COUNT(*) FROM sqlite_master", [], |row| row.get(0))?;
     ensure!(
         applied > 0 || tables == 0,
         "this database isn't a shyspace workspace, or is damaged"
     );
     if applied > 0 {
+        refuse_another_op_format(db)?;
+        ensure!(applied <= known, NEWER_VERSION);
         let fingerprint = schema_fingerprint(migrations);
         let is_same_schema = stored(db, SCHEMA_META)?.as_deref() == Some(fingerprint.as_slice());
         ensure!(is_same_schema, OTHER_SCHEMA);
@@ -366,12 +364,14 @@ fn migrate(db: &mut Connection, migrations: &[&str]) -> Result<()> {
             .with_context(|| format!("creating the database (step {})", index + 1))?;
     }
     transaction.execute(
-        "INSERT INTO meta (key, value) VALUES (?1, ?2), (?3, ?4)",
+        "INSERT INTO meta (key, value) VALUES (?1, ?2), (?3, ?4), (?5, ?6)",
         rusqlite::params![
             VIEW_RULES_META,
             [VIEW_RULES].as_slice(),
             SCHEMA_META,
-            schema_fingerprint(migrations).as_slice()
+            schema_fingerprint(migrations).as_slice(),
+            OP_FORMAT_META,
+            OP_FORMAT.to_le_bytes().as_slice()
         ],
     )?;
     transaction.pragma_update(None, "user_version", known)?;
@@ -510,15 +510,48 @@ mod tests {
     }
 
     #[test]
-    fn a_store_records_the_op_format_it_was_opened_with() {
+    fn a_new_store_records_its_op_format() {
         let mut db = Connection::open_in_memory().unwrap();
-        create_or_migrate(&mut db).unwrap();
-        db.execute("DELETE FROM meta WHERE key = ?", [OP_FORMAT_META])
-            .unwrap();
-
         create_or_migrate(&mut db).unwrap();
 
         assert_eq!(meta(&db, OP_FORMAT_META), Some(OP_FORMAT.to_le_bytes().to_vec()));
+    }
+
+    /// Its log holds ops in a format this version doesn't read, so it is
+    /// refused as older, whatever its schema, and never converted.
+    #[test]
+    fn a_store_from_an_older_version_is_refused_and_left_as_it_was() {
+        let older_format = (OP_FORMAT - 1).to_le_bytes();
+        let mut more_migrations = MIGRATIONS.to_vec();
+        more_migrations.push("CREATE TABLE added (id TEXT PRIMARY KEY);");
+        for (case, schema, format) in [
+            ("older format", MIGRATIONS.to_vec(), Some(older_format.as_slice())),
+            ("no format recorded", MIGRATIONS.to_vec(), None),
+            (
+                "more migrations than ours",
+                more_migrations,
+                Some(older_format.as_slice()),
+            ),
+        ] {
+            let mut db = Connection::open_in_memory().unwrap();
+            migrate(&mut db, &schema).unwrap();
+            match format {
+                Some(format) => set_meta(&db, OP_FORMAT_META, format),
+                None => {
+                    db.execute("DELETE FROM meta WHERE key = ?", [OP_FORMAT_META])
+                        .unwrap();
+                }
+            }
+
+            let error = create_or_migrate(&mut db).unwrap_err();
+
+            assert_eq!(error.to_string(), OLDER_VERSION, "{case}");
+            assert_eq!(
+                meta(&db, OP_FORMAT_META).as_deref(),
+                format,
+                "{case}: left as it was"
+            );
+        }
     }
 
     #[test]

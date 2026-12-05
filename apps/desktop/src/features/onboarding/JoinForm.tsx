@@ -54,7 +54,7 @@ export function JoinForm({ onReady }: { onReady: (session: Session) => void }) {
             ref={firstInput}
             value={invite}
             onChange={(event) => setInvite(event.target.value)}
-            placeholder="shy3_…"
+            placeholder="shy4_…"
             rows={4}
             className="font-mono text-xs"
           />

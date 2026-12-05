@@ -1,6 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 
-const LINK_CODE = `shyl1_${"ab".repeat(30)}`;
+const LINK_CODE = `shyl2_${"ab".repeat(30)}`;
 
 /** Types a code and presses Enter, a whole attempt. */
 async function enterCode(page: Page, code: string) {

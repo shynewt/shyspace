@@ -26,11 +26,11 @@ pub(crate) fn header_bytes(author: &PublicKey, seq: u64, epoch: u64) -> Vec<u8> 
 }
 
 /// The format every op body is signed in, written before the op itself so
-/// any version can read it. Raised whenever how ops are encoded changes;
-/// logs and the bucket keep older ops for good (stored data is kept from
-/// v0.1.0 on), so a new format must keep reading every older one. A new
-/// kind of op doesn't raise it: see "New kinds of op" in docs/decisions.md.
-pub const OP_FORMAT: u32 = 1;
+/// any version can read it. Raised whenever how ops are encoded changes:
+/// a workspace's devices all run the same version, so an op in an older
+/// format is junk, and a store holding them is refused. A new kind of op
+/// doesn't raise it: see "New kinds of op" in docs/decisions.md.
+pub const OP_FORMAT: u32 = 2;
 
 /// A validly signed op in a newer format than this version's: a teammate's
 /// newer version. It should wait, not be dropped, so it applies once this
@@ -46,7 +46,7 @@ impl std::fmt::Display for NewerFormat {
 
 impl std::error::Error for NewerFormat {}
 
-/// A validly signed op in our format (or an older one) that doesn't decode:
+/// A validly signed op in an older format, or in ours but not decoding:
 /// junk its author signed, not a newer version.
 #[derive(Debug)]
 pub struct Unreadable;
@@ -205,20 +205,20 @@ mod tests {
         }
     }
 
-    /// Ops signed in format 1 stay in logs and the bucket for good, so
-    /// every later version must still read them.
+    /// The same profile op, signed in format 1 (0.1.5) and in format 2.
+    /// Only the format number differs, and only the current one is read:
+    /// an older op is junk, never a newer version's op left waiting.
     #[test]
-    fn ops_signed_in_format_1_stay_readable() {
-        const FORMAT_1_PROFILE: &str = "010100000341646100";
+    fn an_op_signed_in_an_older_format_is_unreadable() {
         let identity = SecretKey::generate();
         let key = [7u8; 32];
-        let body = hex::decode(FORMAT_1_PROFILE).unwrap();
-        let envelope = seal_bytes(&identity, &key, 3, 1, body).unwrap();
+        let signed_in = |body: &str| seal_bytes(&identity, &key, 3, 1, hex::decode(body).unwrap()).unwrap();
 
-        let opened = open(&envelope, &key).unwrap();
+        let older = open(&signed_in("010100000341646100"), &key).unwrap_err();
+        let current = open(&signed_in("020100000341646100"), &key).unwrap();
 
-        assert_eq!(opened.body.op, sample_body().op);
-        assert_eq!(opened.body.lamport, 1);
+        assert!(older.is::<Unreadable>(), "{older:#}");
+        assert_eq!(current.body.op, sample_body().op);
     }
 
     #[test]

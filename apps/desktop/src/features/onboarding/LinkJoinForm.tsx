@@ -155,7 +155,7 @@ export function LinkJoinForm({
                 }}
                 onPaste={onPaste}
                 onKeyDown={onKeyDown}
-                placeholder="shyl1_…"
+                placeholder="shyl2_…"
                 rows={4}
                 className="font-mono text-xs"
               />

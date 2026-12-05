@@ -16,10 +16,16 @@ use openmls_traits::{crypto::OpenMlsCrypto, types::HpkeCiphertext};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use super::device::verify_signature;
+use super::{code_version::CodeKind, device::verify_signature};
 use crate::private::crypto::{HPKE, SealingKeyPair, is_valid_sealing_public_key, new_sealing_key_pair};
 
-const CODE_PREFIX: &str = "shyl1_";
+const LINK_CODE: CodeKind = CodeKind {
+    tag: "shyl",
+    version: 2,
+    name: "link code",
+    if_older: "Both devices need the same version.",
+    unrecognised: "not a shyspace link code",
+};
 const NONCE_CONTEXT: &str = "shyspace link nonce v1";
 const REQUEST_INFO_DOMAIN: &str = "shyspace link request v1";
 const HANDOVER_KEY_LABEL: &str = "shyspace link handover key v1";
@@ -100,7 +106,8 @@ impl std::fmt::Debug for LinkCode {
 impl LinkCode {
     pub fn encode(&self) -> Result<String> {
         Ok(format!(
-            "{CODE_PREFIX}{}",
+            "{}{}",
+            LINK_CODE.prefix(),
             URL_SAFE_NO_PAD.encode(postcard::to_stdvec(self)?)
         ))
     }
@@ -112,9 +119,7 @@ impl LinkCode {
             .chars()
             .filter(|character| !character.is_whitespace())
             .collect();
-        let payload = compact
-            .strip_prefix(CODE_PREFIX)
-            .context("not a shyspace link code")?;
+        let payload = LINK_CODE.payload(&compact)?;
         let bytes = URL_SAFE_NO_PAD.decode(payload).context("link code is damaged")?;
         let code: Self = postcard::from_bytes(&bytes).context("link code is damaged")?;
         ensure!(
@@ -452,7 +457,7 @@ pub(crate) mod tests {
     fn a_link_code_round_trips_and_runs_out() {
         let code = voucher().code;
         let encoded = code.encode().unwrap();
-        assert!(encoded.starts_with("shyl1_"));
+        assert!(encoded.starts_with("shyl2_"));
         assert_eq!(LinkCode::decode(&format!("  {encoded}\n")).unwrap(), code);
         assert!(LinkCode::decode("shy3_abc").is_err());
         assert!(LinkCode::decode("shyl1_!!").is_err());

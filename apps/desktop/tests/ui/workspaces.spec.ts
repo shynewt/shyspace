@@ -123,7 +123,7 @@ test("a removed member can keep reading, then leave and join again with a new in
   await page.getByRole("menuitem", { name: "Leave workspace…" }).click();
   await page.getByRole("dialog", { name: "Leave Acme?" }).getByRole("button", { name: "Leave workspace" }).click();
   await page.getByRole("radio", { name: "Join" }).click();
-  await page.getByLabel("Invite code").fill("shy3_new-invite");
+  await page.getByLabel("Invite code").fill("shy4_new-invite");
   await page.getByLabel("Your name").fill("Ada");
   await page.getByRole("button", { name: /Ask to join/ }).click();
 

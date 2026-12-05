@@ -37,13 +37,13 @@ export function RestoreForm({ onReady }: { onReady: (session: Session) => void }
             ref={firstInput}
             value={kit}
             onChange={(event) => setKit(event.target.value)}
-            placeholder="shyrec1_…"
+            placeholder="shyrec2_…"
             rows={4}
             className="font-mono text-xs"
           />
         )}
       </Field>
-      <SubmitButton isBusy={isBusy} isDisabled={!kit.trim().startsWith("shyrec1_")} icon={<LifeBuoy size={15} />}>
+      <SubmitButton isBusy={isBusy} isDisabled={!/^shyrec\d+_/.test(kit.trim())} icon={<LifeBuoy size={15} />}>
         {isBusy ? "Restoring…" : "Restore admin"}
       </SubmitButton>
     </form>

@@ -332,7 +332,7 @@ test("the admin can show the recovery kit", async ({ page }) => {
   await settings.getByRole("tab", { name: "Recovery" }).click();
   await settings.getByRole("button", { name: "Show recovery kit" }).click();
 
-  await expect(page.getByRole("dialog", { name: "Your recovery kit" })).toContainText(/shyrec1_/);
+  await expect(page.getByRole("dialog", { name: "Your recovery kit" })).toContainText(/shyrec2_/);
 });
 
 test("a recovery kit that can't restore the workspace says why, instead of showing a kit", async ({ page }) => {

@@ -210,7 +210,7 @@ def start_link(environment: dict, voucher_name: str = "admin",
     voucher = subprocess.Popen([SHY, *member_args(voucher_name), "link"], env=environment, stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     code = voucher.stdout.readline().strip()
-    check(code.startswith("shyl1_") and "shysecret123" not in code,
+    check(code.startswith("shyl2_") and "shysecret123" not in code,
           f"{voucher_name}'s device shows a link code that carries no bucket credentials")
     laptop = subprocess.Popen([SHY, *member_args(new_name), "link-join"], env=environment,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -325,7 +325,7 @@ def main() -> int:
 
     run_shy(*member_args("admin"), "create", "--workspace", "E2E", "--name", "Ada")
     invite = run_shy(*member_args("admin"), "invite", "create", "--label", "e2e agent").strip()
-    check(invite.startswith("shy3_") and "shysecret123" not in invite,
+    check(invite.startswith("shy4_") and "shysecret123" not in invite,
           "admin created a single-use invite that carries no bucket credentials")
 
     members: list[McpMember] = []
@@ -425,7 +425,7 @@ def main() -> int:
         put_names(unreadable)
         link_a_device()
         kit = run_shy(*member_args("admin"), "recovery-kit").strip()
-        check(kit.startswith("shyrec1_"), "admin exported a recovery kit")
+        check(kit.startswith("shyrec2_"), "admin exported a recovery kit")
         restored = run_shy(*member_args("admin-restored"), "restore", stdin=kit)
         check("Restored the admin" in restored, "a new device restored the admin from the kit")
         invites = run_shy(*member_args("admin-restored"), "invite", "list")

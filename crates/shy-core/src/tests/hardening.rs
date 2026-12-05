@@ -23,7 +23,7 @@ use crate::{
     DataDir, DeviceLink, KeyStorage, Networking, Workspace, crypto,
     membership::{
         commit::{self, FrozenAuthor},
-        device::{DeviceCertificate, DeviceRecord},
+        device::{DEVICE_RULES, DeviceCertificate, DeviceRecord},
         follow::{BOUND_COMMIT_FOLLOWED_META, JOIN_COMMIT_CHECKED_META},
         mls::CommitKeys,
     },
@@ -6896,7 +6896,13 @@ async fn a_device_whose_join_commit_is_from_a_newer_version_is_told_to_update() 
         .add_device(&request.key_package, &request.binding, &vouch(&bob, &request))
         .await
         .unwrap();
-    let newer = commit::sign_in_format(&admin.inner.identity, from_epoch, 4, 1).unwrap();
+    let newer = commit::sign_in_format(
+        &admin.inner.identity,
+        from_epoch,
+        commit::COMMIT_FORMAT + 1,
+        DEVICE_RULES,
+    )
+    .unwrap();
     bucket.put_commit(from_epoch, newer).await.unwrap();
 
     let error = enrollment
@@ -7175,9 +7181,39 @@ async fn a_member_removed_by_a_commit_learns_it_without_the_key() {
     assert!(erin.status().removed);
 }
 
+/// The workspace's devices all run one version, so an admin-signed commit
+/// in an older format can only be tampering: it is never followed, and
+/// nobody is told to update.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_in_an_older_format_is_never_followed() {
+    let (_root, bucket, admin, bob) = admin_and_bob().await;
+    let from_epoch = epoch_of(&bob);
+    let older = commit::sign_in_format(
+        &admin.inner.identity,
+        from_epoch,
+        commit::COMMIT_FORMAT - 1,
+        DEVICE_RULES,
+    )
+    .unwrap();
+    bucket.put_commit(from_epoch, older.clone()).await.unwrap();
+
+    bob.sync().await;
+
+    assert_eq!(epoch_of(&bob), from_epoch);
+    assert!(!bob.status().needs_update);
+    let refused = commit::verify(&older, from_epoch, &admin.me()).unwrap_err();
+    assert!(
+        refused.to_string().contains("older version of shyspace"),
+        "{refused:#}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_commit_in_a_newer_format_or_under_newer_rules_asks_for_an_update() {
-    for (format, rules) in [(4, 1), (3, 2)] {
+    for (format, rules) in [
+        (commit::COMMIT_FORMAT + 1, DEVICE_RULES),
+        (commit::COMMIT_FORMAT, DEVICE_RULES + 1),
+    ] {
         let (_root, bucket, admin, bob) = admin_and_bob().await;
         let from_epoch = epoch_of(&bob);
         let newer = commit::sign_in_format(&admin.inner.identity, from_epoch, format, rules).unwrap();
@@ -9313,5 +9349,159 @@ mod fork_proof_names {
 
         assert!(carol.state().store.settled_fork_proofs().unwrap().is_empty());
         assert!(carol.state().store.fork_proof_failures().unwrap().is_empty());
+    }
+}
+
+/// A workspace's devices all run the same version of shyspace. A code,
+/// kit or store from any other is refused before anything is written,
+/// saying which way that version lies.
+mod other_versions {
+    use super::*;
+    use crate::{
+        membership::link::Platform,
+        workspace::{DeviceLinking, Profile},
+        workspaces::Workspaces,
+    };
+
+    const OLDER: &str = "made by an older version of shyspace";
+    const NEWER: &str = "made by a newer version of shyspace. Update shyspace.";
+
+    /// `code` with the version in its prefix (after `tag`) set to `version`.
+    fn with_version(code: &str, tag: &str, version: &str) -> String {
+        let after_tag = code.strip_prefix(tag).unwrap();
+        let payload = &after_tag[after_tag.find('_').unwrap()..];
+        format!("{tag}{version}{payload}")
+    }
+
+    /// The same payload under older and newer versions, and with no prefix.
+    fn other_versions_of(code: &str, tag: &str, unrecognised: &str) -> Vec<(String, String)> {
+        let current: u64 = code
+            .strip_prefix(tag)
+            .and_then(|rest| rest.split('_').next())
+            .unwrap()
+            .parse()
+            .unwrap();
+        vec![
+            (
+                with_version(code, tag, &(current - 1).to_string()),
+                OLDER.to_owned(),
+            ),
+            (with_version(code, tag, "1"), OLDER.to_owned()),
+            (
+                with_version(code, tag, &(current + 1).to_string()),
+                NEWER.to_owned(),
+            ),
+            (
+                with_version(code, tag, "99999999999999999999999"),
+                NEWER.to_owned(),
+            ),
+            (
+                code[code.find('_').unwrap() + 1..].to_owned(),
+                unrecognised.to_owned(),
+            ),
+        ]
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_invite_from_another_version_is_refused_before_anything_is_written() {
+        let (root, _bucket, admin, _bob) = admin_and_bob().await;
+        let invite = admin
+            .create_test_invite("for Carol", Duration::from_secs(600))
+            .unwrap()
+            .encode()
+            .unwrap();
+        for (code, expected) in other_versions_of(&invite, "shy", "not a shyspace invite code") {
+            let data = data_dir(&root.path().join("carol"));
+
+            let refused = Workspace::join(
+                &data,
+                &code,
+                Profile {
+                    name: "Carol",
+                    is_bot: false,
+                },
+                Networking::Offline,
+            )
+            .await
+            .err()
+            .unwrap();
+
+            assert!(refused.to_string().contains(&expected), "{code}: {refused:#}");
+            assert!(!data.path.exists(), "{code}: nothing written");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_link_code_from_another_version_is_refused_before_anything_is_written() {
+        let (root, _bucket, _admin, bob) = admin_and_bob().await;
+        let link_code = bob.create_test_link_code().unwrap().encode().unwrap();
+        for (code, expected) in other_versions_of(&link_code, "shyl", "This isn't a link code") {
+            let read = Workspaces::read_link_code(&code).unwrap_err();
+            assert!(read.to_string().contains(&expected), "{code}: {read:#}");
+            let data = data_dir(&root.path().join("phone"));
+
+            let refused = DeviceLinking::begin(data.clone(), &code, Platform::Linux)
+                .await
+                .err()
+                .unwrap();
+
+            let expected = expected.replace("This isn't a link code", "not a shyspace link code");
+            assert!(refused.to_string().contains(&expected), "{code}: {refused:#}");
+            assert!(!data.path.exists(), "{code}: nothing written");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_recovery_kit_from_another_version_is_refused_before_anything_is_written() {
+        let (root, bucket, admin, _bob) = admin_and_bob().await;
+        let kit = admin.recovery_kit().await.unwrap();
+        for (code, expected) in other_versions_of(&kit, "shyrec", "not a shyspace recovery kit") {
+            let data = data_dir(&root.path().join("new-admin-device"));
+
+            let refused = Workspace::restore_with(&data, &code, connector(&bucket), Networking::Offline)
+                .await
+                .err()
+                .unwrap();
+
+            assert!(refused.to_string().contains(&expected), "{code}: {refused:#}");
+            assert!(!data.path.exists(), "{code}: nothing written");
+        }
+    }
+
+    /// Its log holds ops in another format, so it is refused, whichever way
+    /// that version lies, and left as it was for that version to open.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_workspace_from_another_version_is_refused_and_left_as_it_was() {
+        for (format, expected) in [
+            (
+                crypto::OP_FORMAT - 1,
+                "made by an older version of shyspace, which this version can't open. Remove it from this device and set it up again.",
+            ),
+            (
+                crypto::OP_FORMAT + 1,
+                "opened by a newer version of shyspace; update shyspace",
+            ),
+        ] {
+            let (root, bucket, _admin, bob) = admin_and_bob().await;
+            bob.state().store.execute_for_test(&format!(
+                "UPDATE meta SET value = x'{}' WHERE key = 'op_format'",
+                hex::encode(format.to_le_bytes())
+            ));
+            bob.shutdown().await.unwrap();
+            drop(bob);
+            let data = data_dir(&root.path().join("bob"));
+
+            for attempt in ["first", "second"] {
+                let refused = Workspace::open_with(&data, connector(&bucket), Networking::Offline)
+                    .await
+                    .err()
+                    .unwrap();
+
+                assert!(
+                    refused.to_string().contains(expected),
+                    "{format}, {attempt}: {refused:#}"
+                );
+            }
+        }
     }
 }

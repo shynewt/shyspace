@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use tracing::warn;
 use zeroize::Zeroizing;
 
-use super::commit;
+use super::{code_version::CodeKind, commit};
 use crate::{
     config::{CONFIG_FILE, write_private_file},
     crypto,
@@ -28,7 +28,13 @@ use crate::{
     workspace::{DataDir, MLS_FILE, STORE_FILE, Workspace, WorkspaceOptions},
 };
 
-const KIT_PREFIX: &str = "shyrec1_";
+const RECOVERY_KIT: CodeKind = CodeKind {
+    tag: "shyrec",
+    version: 2,
+    name: "recovery kit",
+    if_older: "This version can't restore it.",
+    unrecognised: "not a shyspace recovery kit",
+};
 const RECOVERY_KEY_META: &str = "recovery_key";
 /// Bumped on every membership change; the snapshot is current when the
 /// uploaded generation matches.
@@ -76,16 +82,14 @@ impl RecoveryKit {
     fn encode(&self) -> Result<Zeroizing<String>> {
         let bytes = Zeroizing::new(postcard::to_stdvec(self)?);
         Ok(Zeroizing::new(format!(
-            "{KIT_PREFIX}{}",
+            "{}{}",
+            RECOVERY_KIT.prefix(),
             URL_SAFE_NO_PAD.encode(bytes.as_slice())
         )))
     }
 
     fn decode(code: &str) -> Result<Self> {
-        let payload = code
-            .trim()
-            .strip_prefix(KIT_PREFIX)
-            .context("not a shyspace recovery kit")?;
+        let payload = RECOVERY_KIT.payload(code.trim())?;
         let bytes = Zeroizing::new(
             URL_SAFE_NO_PAD
                 .decode(payload)

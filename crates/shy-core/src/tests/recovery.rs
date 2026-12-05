@@ -669,7 +669,13 @@ async fn a_snapshot_followed_by_a_commit_this_version_cant_read_is_refused_with_
     let (root, bucket, admin, _bob) = admin_and_bob().await;
     let kit = admin.recovery_kit().await.unwrap();
     let epoch = admin.state().mls.epoch().unwrap();
-    let newer = crate::membership::commit::sign_in_format(&admin.inner.identity, epoch, 4, 1).unwrap();
+    let newer = crate::membership::commit::sign_in_format(
+        &admin.inner.identity,
+        epoch,
+        crate::membership::commit::COMMIT_FORMAT + 1,
+        crate::membership::device::DEVICE_RULES,
+    )
+    .unwrap();
     bucket.put_commit(epoch, newer).await.unwrap();
     drop(admin);
 

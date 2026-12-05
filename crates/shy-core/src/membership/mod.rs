@@ -2,6 +2,7 @@
 //! on one secret per epoch; only the admin changes membership.
 
 pub mod admin;
+pub(crate) mod code_version;
 pub(crate) mod commit;
 pub mod device;
 pub(crate) mod device_actions;

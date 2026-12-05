@@ -220,7 +220,7 @@ export class FakeDevices {
   private createCode(): string {
     if (this.devices.length >= MAX_DEVICES) throw TOO_MANY;
     if (this.hasReachedDailyLimit) throw DAILY_LIMIT;
-    this.openCode = { code: `shyl1_${randomHex(40)}`, hasAsked: false };
+    this.openCode = { code: `shyl2_${randomHex(40)}`, hasAsked: false };
     return this.openCode.code;
   }
 
@@ -309,7 +309,7 @@ export class FakeDevices {
 
   private readLinkCode(code: string): LinkCodeSummary {
     const compact = code.replace(/\s+/g, "");
-    if (!compact.startsWith("shyl1_") || compact.length < 20) {
+    if (!compact.startsWith("shyl2_") || compact.length < 20) {
       throw "This isn't a link code. Copy it again from your other device.";
     }
     if (compact.includes("expired")) throw "This code has run out. Show a new one on your other device.";

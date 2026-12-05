@@ -19,7 +19,7 @@ use crate::crypto::EpochKey;
 
 const COMMIT_LABEL: &[u8] = b"shyspace commit v2";
 const COMMIT_V3_LABEL: &[u8] = b"shyspace commit v3";
-const COMMIT_FORMAT: u32 = 3;
+pub(crate) const COMMIT_FORMAT: u32 = 4;
 const LISTS_KEY_CONTEXT: &str = "shyspace commit lists v1";
 const DEVICES_KEY_CONTEXT: &str = "shyspace commit devices v1";
 
@@ -239,7 +239,10 @@ fn open_v3(payload: &[u8]) -> Result<(u64, VerifiedCommit)> {
     if format > COMMIT_FORMAT {
         bail!(NewerCommit);
     }
-    ensure!(format == COMMIT_FORMAT, "a v3 commit in an unknown format");
+    ensure!(
+        format == COMMIT_FORMAT,
+        "the commit was made by an older version of shyspace, which this version doesn't follow"
+    );
     let (rules, rest) = postcard::take_from_bytes::<u32>(rest)?;
     if rules > DEVICE_RULES {
         bail!(NewerCommit);
