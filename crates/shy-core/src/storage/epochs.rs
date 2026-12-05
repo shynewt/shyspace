@@ -97,12 +97,12 @@ impl Store {
 
     /// A removed member's log ends at `last_seq`; anything later is forged.
     /// `frozen_epoch` is the epoch a commit froze it in, and goes in the
-    /// device map's digest; a freeze a grant's history lists has none.
+    /// device map's digest.
     pub(super) fn record_frozen_author(
         &self,
         member: &PublicKey,
         last_seq: u64,
-        frozen_epoch: Option<u64>,
+        frozen_epoch: u64,
     ) -> Result<()> {
         self.db.execute(
             "INSERT OR IGNORE INTO frozen_authors (member, last_seq, frozen_epoch) VALUES (?, ?, ?)",
@@ -111,11 +111,11 @@ impl Store {
         Ok(())
     }
 
-    /// The freezes made by commits that bind the device map.
+    /// Every freeze, with the epoch of the commit that made it.
     pub fn bound_freezes(&self) -> Result<Vec<BoundFreeze>> {
-        let mut statement = self.db.prepare(
-            "SELECT member, last_seq, frozen_epoch FROM frozen_authors WHERE frozen_epoch IS NOT NULL",
-        )?;
+        let mut statement = self
+            .db
+            .prepare("SELECT member, last_seq, frozen_epoch FROM frozen_authors")?;
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, Vec<u8>>(0)?,
@@ -130,16 +130,6 @@ impl Store {
                 last_seq,
                 epoch,
             })
-        })
-        .collect()
-    }
-
-    pub fn frozen_authors(&self) -> Result<Vec<(PublicKey, u64)>> {
-        let mut statement = self.db.prepare("SELECT member, last_seq FROM frozen_authors")?;
-        let rows = statement.query_map([], |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, u64>(1)?)))?;
-        rows.map(|row| {
-            let (member, last_seq) = row?;
-            Ok((to_public_key(member)?, last_seq))
         })
         .collect()
     }

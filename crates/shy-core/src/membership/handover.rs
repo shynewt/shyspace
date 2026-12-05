@@ -233,10 +233,7 @@ mod tests {
             device: *device,
             token: code.token,
             epoch: 3,
-            history: KeyHistory {
-                epochs: Vec::new(),
-                frozen: Vec::new(),
-            },
+            history: KeyHistory { epochs: Vec::new() },
             devices: Vec::new(),
             bound_frozen: Vec::new(),
             bucket: BucketConfig {
@@ -449,7 +446,7 @@ mod tests {
             device: _,
             token: _,
             epoch: _,
-            history: KeyHistory { epochs: _, frozen: _ },
+            history: KeyHistory { epochs: _ },
             devices: _,
             bound_frozen: _,
             bucket: _,

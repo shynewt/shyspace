@@ -30,7 +30,6 @@ use crate::{
     },
     ops::{Op, new_owned_id, new_random_id, now_ms},
     pages::Edit,
-    storage::ApplyContext,
     storage::{Store, VIEW_RULES, VIEW_RULES_META},
     sync::SyncStatus,
     transport::{
@@ -864,11 +863,6 @@ pub(super) fn admit(
         facts.admin_mls_key,
     )?;
     let opened = mls.open_from_admin(&accepted.sealed_grant, &facts.admin)?;
-    let context = ApplyContext {
-        workspace_id: facts.workspace_id,
-        admin: facts.admin,
-        me: local.identity.public(),
-    };
     let with_devices: GrantWithDevices = postcard::from_bytes(&opened)?;
     // Before anything is stored, written or announced: a map the members
     // don't share would split the workspace.
@@ -883,7 +877,7 @@ pub(super) fn admit(
         devices,
         bound_frozen,
     } = with_devices;
-    history.store_with_devices(&devices, &bound_frozen, &local.store, context)?;
+    history.store_with_devices(&devices, &bound_frozen, &local.store)?;
     local.store.record_joined_epoch(mls.epoch()?)?;
     Ok(GrantedBucket {
         bucket,

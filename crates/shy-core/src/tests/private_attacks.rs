@@ -1921,10 +1921,17 @@ async fn a_key_from_a_grant_taken_out_of_the_log_goes() {
         .unwrap();
     assert_eq!(carol.state().store.channel_keys(Some(&channel)).unwrap().len(), 2);
 
+    let epoch = epoch_of(&carol);
     carol
         .state()
         .store
-        .freeze_author(&dave.me(), cut, carol.apply_context())
+        .atomically(|store| {
+            assert!(
+                store.freeze_log(&dave.me(), cut, epoch)?,
+                "the forged grant is taken out"
+            );
+            store.rebuild_views(carol.apply_context())
+        })
         .unwrap();
 
     let kept = carol.state().store.channel_keys(Some(&channel)).unwrap();

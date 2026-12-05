@@ -1,17 +1,15 @@
 //! The history a newcomer receives, so they can read everything written
-//! before they joined and know which removed members' logs have ended.
+//! before they joined. Which removed members' logs have ended comes with it
+//! only as the freezes the device map's digest covers.
 
 use anyhow::Result;
 use iroh::PublicKey;
 use serde::{Deserialize, Serialize};
 
-use super::{
-    commit::FrozenAuthor,
-    device::{BoundFreeze, DeviceRecord},
-};
+use super::device::{BoundFreeze, DeviceRecord};
 use crate::{
     crypto::EpochKey,
-    storage::{ApplyContext, DeviceSource, Store},
+    storage::{DeviceSource, Store},
 };
 
 /// One past epoch: its key and who could write in it.
@@ -25,7 +23,6 @@ pub(crate) struct KeyringEntry {
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct KeyHistory {
     pub epochs: Vec<KeyringEntry>,
-    pub frozen: Vec<FrozenAuthor>,
 }
 
 impl KeyHistory {
@@ -47,43 +44,30 @@ impl KeyHistory {
                 members: store.epoch_members(epoch)?,
             });
         }
-        let frozen = store
-            .frozen_authors()?
-            .into_iter()
-            .map(|(member, last_seq)| FrozenAuthor { member, last_seq })
-            .collect();
-        Ok(Self { epochs, frozen })
+        Ok(Self { epochs })
     }
 
     /// Stores the history with the device map a grant brought, as given:
     /// the digest the newcomer checked proves the device records and bound
-    /// freezes are the ones every member counts. The epochs, their members
-    /// and any other freeze are on the admin's word.
+    /// freezes are the ones every member counts. The epochs and their
+    /// members are on the admin's word.
     pub fn store_with_devices(
         self,
         devices: &[DeviceRecord],
         bound_frozen: &[BoundFreeze],
         store: &Store,
-        context: ApplyContext<'_>,
     ) -> Result<()> {
         store.atomically(|store| {
             for freeze in bound_frozen {
-                store.freeze_log(&freeze.member, freeze.last_seq, Some(freeze.epoch))?;
+                store.freeze_log(&freeze.member, freeze.last_seq, freeze.epoch)?;
             }
             for record in devices {
                 store.put_device(record, DeviceSource::Grant, 0)?;
             }
-            self.store_into(store, context)
+            for entry in self.epochs {
+                store.put_epoch(entry.epoch, &entry.key, &entry.members)?;
+            }
+            Ok(())
         })
-    }
-
-    fn store_into(self, store: &Store, context: ApplyContext<'_>) -> Result<()> {
-        for entry in self.epochs {
-            store.put_epoch(entry.epoch, &entry.key, &entry.members)?;
-        }
-        for frozen in self.frozen {
-            store.freeze_author(&frozen.member, frozen.last_seq, context)?;
-        }
-        Ok(())
     }
 }

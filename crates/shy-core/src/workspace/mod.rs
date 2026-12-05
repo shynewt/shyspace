@@ -207,7 +207,7 @@ impl State {
         self.store.atomically(|store| {
             let mut frozen = Vec::new();
             for author in &verified.frozen {
-                let was_dropped = store.freeze_log(&author.member, author.last_seq, Some(to_epoch))?;
+                let was_dropped = store.freeze_log(&author.member, author.last_seq, to_epoch)?;
                 frozen.push((author.member, was_dropped));
             }
             store.add_view_work(&frozen)?;
@@ -231,11 +231,8 @@ impl State {
         let to_epoch = from_epoch.checked_add(1).context("no epoch after the last one")?;
         let records = self.store.device_records()?;
         let mut freezes = self.store.bound_freezes()?;
-        let already_frozen = self.store.frozen_authors()?;
         for author in frozen {
-            if !already_frozen.iter().any(|(member, _)| *member == author.member)
-                && !freezes.iter().any(|freeze| freeze.member == author.member)
-            {
+            if !freezes.iter().any(|freeze| freeze.member == author.member) {
                 freezes.push(BoundFreeze {
                     member: author.member,
                     last_seq: author.last_seq.min(MAX_STORED_NUMBER),

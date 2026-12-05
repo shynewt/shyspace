@@ -23,7 +23,7 @@ use crate::{
     DataDir, DeviceLink, KeyStorage, Networking, Workspace, crypto,
     membership::{
         commit::{self, FrozenAuthor},
-        device::{DEVICE_RULES, DeviceCertificate, DeviceRecord},
+        device::{BoundFreeze, DEVICE_RULES, DeviceCertificate, DeviceRecord},
     },
     ops::{Envelope, Op, OpBody, now_ms},
     storage::DeviceSource,
@@ -7704,22 +7704,53 @@ async fn known_gap_members_see_how_many_devices_a_person_has_and_which_wrote() {
     assert_eq!(shown.device, phone.my_device_id());
 }
 
+/// A changed admin app can't end a current member's log for a newcomer,
+/// nor move where a removed one's ends: the only freezes a grant brings are
+/// those the device map's digest covers, so either stops the join before
+/// anything is stored.
 #[tokio::test(flavor = "multi_thread")]
-async fn known_gap_a_newcomer_takes_past_members_on_the_admins_word_but_not_a_moved_freeze() {
+async fn a_newcomer_takes_no_freeze_the_device_map_doesnt_cover() {
     let (root, bucket, admin, bob, carol) = bob_and_carol().await;
     admin.remove_member(&carol.my_id()).await.unwrap();
     sync_all(&[&admin, &bob]).await;
-    let stranger = SecretKey::generate().public();
-    let carols_key = carol.me();
-    // A changed app lists a stranger in an old epoch, outside the digest,
-    // and moves Carol's freeze, which the digest covers.
-    *admin.inner.tamper_next_grant.lock().unwrap() = Some(Box::new(move |grant| {
-        grant.grant.history.epochs[0].members.push(stranger);
-        for frozen in &mut grant.grant.history.frozen {
-            if frozen.member == carols_key {
-                frozen.last_seq += 1;
+    let (bobs_key, carols_key) = (bob.me(), carol.me());
+    let bobs_last = bob.state().store.last_seq(&bobs_key).unwrap();
+    let epoch = epoch_of(&admin);
+    type Tamper = Box<dyn FnOnce(&mut crate::membership::invite::GrantWithDevices) + Send>;
+    let freezing_bob: Tamper = Box::new(move |grant| {
+        grant.bound_frozen.push(BoundFreeze {
+            member: bobs_key,
+            last_seq: bobs_last,
+            epoch,
+        });
+    });
+    let moving_carols: Tamper = Box::new(move |grant| {
+        for freeze in &mut grant.bound_frozen {
+            if freeze.member == carols_key {
+                freeze.last_seq += 1;
             }
         }
+    });
+
+    for (attempt, tamper) in [("freezing", freezing_bob), ("moving", moving_carols)] {
+        let (dir, joined) =
+            join_with_tampered_grant(&admin, &root.path().join(attempt), &bucket, tamper).await;
+        assert_join_refused_and_cleared(&dir, joined);
+    }
+
+    let dave = join(&admin, &root.path().join("dave"), &bucket, "Dave", false).await;
+    let frozen = |member: &Workspace, key| member.state().store.frozen_last_seq(&key).unwrap();
+    assert_eq!(frozen(&dave, carols_key), frozen(&admin, carols_key));
+    assert_eq!(frozen(&dave, bobs_key), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn known_gap_a_newcomer_takes_past_members_on_the_admins_word() {
+    let (root, bucket, admin, _bob, _carol) = bob_and_carol().await;
+    let stranger = SecretKey::generate().public();
+    // A changed app lists a stranger in an old epoch, outside the digest.
+    *admin.inner.tamper_next_grant.lock().unwrap() = Some(Box::new(move |grant| {
+        grant.grant.history.epochs[0].members.push(stranger);
     }));
 
     let dave = join(&admin, &root.path().join("dave"), &bucket, "Dave", false).await;
@@ -7731,10 +7762,6 @@ async fn known_gap_a_newcomer_takes_past_members_on_the_admins_word_but_not_a_mo
             .epoch_members(first_epoch)
             .unwrap()
             .contains(&stranger)
-    );
-    assert_eq!(
-        dave.state().store.frozen_last_seq(&carols_key).unwrap(),
-        admin.state().store.frozen_last_seq(&carols_key).unwrap()
     );
 }
 

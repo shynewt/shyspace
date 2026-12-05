@@ -64,34 +64,10 @@ struct PageReplay {
 }
 
 impl Store {
-    /// Ends a removed member's log at `last_seq`. Ops of theirs after it that
-    /// already applied here (sent live just before the removal arrived) are
-    /// undone, so this device ends up like those that never saw them.
-    /// Returns whether the views changed.
-    pub fn freeze_author(
-        &self,
-        member: &PublicKey,
-        last_seq: u64,
-        context: ApplyContext<'_>,
-    ) -> Result<bool> {
-        self.atomically(|store| {
-            if store.freeze_log(member, last_seq, None)? {
-                store.rebuild_views(context)?;
-                return Ok(true);
-            }
-            store.settle_after_removal(member, context)
-        })
-    }
-
     /// Records where a removed member's log ends and takes their later ops
     /// out of the log, leaving the views for [`Self::finish_view_work`].
     /// Returns whether any op was taken out.
-    pub(crate) fn freeze_log(
-        &self,
-        member: &PublicKey,
-        last_seq: u64,
-        frozen_epoch: Option<u64>,
-    ) -> Result<bool> {
+    pub(crate) fn freeze_log(&self, member: &PublicKey, last_seq: u64, frozen_epoch: u64) -> Result<bool> {
         // No op has a seq past what the store holds (receiving refuses
         // them), so freezing past it means the same as freezing there.
         let last_seq = last_seq.min(MAX_STORED_NUMBER);

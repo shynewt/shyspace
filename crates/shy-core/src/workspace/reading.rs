@@ -14,7 +14,7 @@ use crate::{
         handover::Handover,
         link::{LinkCode, Token},
     },
-    storage::{ApplyContext, Store},
+    storage::Store,
     transport::bucket::{Connector, read_only::ReadingConnector},
 };
 
@@ -132,29 +132,20 @@ impl Workspace {
             "this device already opened a hand-over"
         );
         let local = data.open_local().await?;
-        let identity = &local.identity;
         let config = WorkspaceConfig {
             workspace_id: code.workspace_id.clone(),
             name: code.workspace_name.clone(),
             admin: code.admin,
             bucket: handover.bucket.clone(),
         };
-        let context = ApplyContext {
-            workspace_id: &config.workspace_id,
-            admin: config.admin,
-            me: identity.public(),
-        };
         let store = &local.store;
         // A stop after the store was filled, before `workspace.json` was
         // written, leaves it filled: it isn't filled twice.
         if store.meta(LINKING_PERSON_META)?.is_none() {
             store.atomically(|store| {
-                handover.history.store_with_devices(
-                    &handover.devices,
-                    &handover.bound_frozen,
-                    store,
-                    context,
-                )?;
+                handover
+                    .history
+                    .store_with_devices(&handover.devices, &handover.bound_frozen, store)?;
                 config.save_in_store(store)?;
                 config::update_bucket(store, &config.bucket, handover.bucket_lamport)?;
                 config::record_settings_op(store, config::NO_SETTINGS_OP)?;
