@@ -315,6 +315,51 @@ async fn a_link_the_person_asked_for_is_added_once_and_its_welcome_put_up() {
     assert_eq!(epoch_of(&admin), epoch, "a rebuild doesn't make it act again");
 }
 
+/// A link whose epoch is left half settled gets no welcome until the admin
+/// settles it, so the welcome's history always reaches the epoch the
+/// device joins at.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_half_settled_link_gets_its_welcome_once_the_admin_settles() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let mut bobs = Forger::new(&bob);
+    let asked = ask_to_link(&bob, &mut bobs, &root.path().join("phone"), &admin).await;
+    fail_epoch_key_writes(&admin);
+    admin.sync().await;
+    admin.sync().await;
+    assert!(
+        admin.state().mls.is_member(&asked.device).unwrap(),
+        "the link committed"
+    );
+    assert!(
+        reply(&bucket, &asked, "welcome").await.is_none(),
+        "no welcome yet"
+    );
+
+    allow_epoch_key_writes(&admin);
+    admin.sync().await;
+
+    let welcome = crate::membership::link_answers::SignedWelcome::decode(
+        &reply(&bucket, &asked, "welcome").await.unwrap(),
+    )
+    .unwrap()
+    .read(
+        &admin.me(),
+        &admin.inner.config.workspace_id,
+        &asked.token,
+        &asked.device,
+    )
+    .unwrap();
+    let phone = asked
+        .enrollment
+        .finish_with(welcome, connector(&bucket), crate::Networking::Offline)
+        .await
+        .unwrap();
+    sync_all(&[&admin, &bob, &phone]).await;
+    for member in [&admin, &bob, &phone] {
+        assert_eq!(member.state().store.person_of(&phone.me()).unwrap(), bob.me());
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_link_cancelled_before_it_was_added_is_refused_with_one_key_only_commit() {
     let (root, bucket, admin, bob) = admin_and_bob().await;

@@ -17,6 +17,7 @@ pub(crate) enum CommitOutcome {
 
 impl Workspace {
     pub(crate) async fn follow_admin_commits(&self) -> Result<()> {
+        self.finish_unsettled_epoch()?;
         if self.is_admin() {
             return Ok(());
         }
@@ -35,6 +36,10 @@ impl Workspace {
                 return Ok(());
             }
         }
+    }
+
+    pub(crate) fn finish_unsettled_epoch(&self) -> Result<()> {
+        self.state().finish_unsettled_epoch(&self.inner.config)
     }
 
     /// Applies the admin's commit that moves us on from `epoch`, wherever

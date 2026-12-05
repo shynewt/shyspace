@@ -53,8 +53,10 @@ impl Workspace {
     }
 
     /// Welcomes first: a grant not sealed yet can only be sealed before the
-    /// next commit moves the epoch.
+    /// next commit moves the epoch, and only once the epoch is settled, so
+    /// its history reaches the epoch the device joins at.
     async fn finish_owed_device_work(&self) -> Result<()> {
+        self.finish_unsettled_epoch()?;
         self.deliver_link_welcomes().await?;
         // A refusal's acted mark is in the snapshot before its outcome goes
         // up: a restore from an older one could decide the link again.

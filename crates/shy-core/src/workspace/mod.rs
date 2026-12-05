@@ -181,9 +181,10 @@ impl State {
     /// Settles the current epoch, once, after any epoch change: what the
     /// commit froze, which of its devices count, the epoch's key and its
     /// members, in one transaction, so a device's person is known before
-    /// any op it writes under that key applies. It runs at start and before
-    /// every commit is followed, also when this device was removed by the
-    /// commit. The views' share of the freezing is left for
+    /// any op it writes under that key applies. It runs at start, before
+    /// every commit is followed, and through
+    /// [`Self::finish_unsettled_epoch`], also when this device was removed
+    /// by the commit. The views' share of the freezing is left for
     /// [`Store::finish_view_work`].
     pub fn record_epoch(&self, config: &WorkspaceConfig) -> Result<()> {
         let Some(from_epoch) = self.unsettled_commit()? else {
@@ -222,6 +223,17 @@ impl State {
             self.record_members()?;
             store.delete_meta(UNSETTLED_COMMIT_META)
         })
+    }
+
+    /// [`Self::record_epoch`] for a commit whose settling failed after it
+    /// merged (a full disk). Every sync pass and every admin change runs it
+    /// first, so nothing waits for the next commit or a restart, and no
+    /// change decides from a device map that misses the last commit.
+    pub fn finish_unsettled_epoch(&self, config: &WorkspaceConfig) -> Result<()> {
+        if self.unsettled_commit()?.is_none() {
+            return Ok(());
+        }
+        self.record_epoch(config)
     }
 
     /// The device map's digest for a commit leaving `from_epoch`: the map

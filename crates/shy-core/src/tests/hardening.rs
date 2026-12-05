@@ -5871,6 +5871,173 @@ async fn a_failed_freeze_is_finished_before_the_next_commit_or_write() {
     bob.send_message(&general, "now", None).unwrap();
 }
 
+/// A settle that fails after the admin's own commit merged (a full disk) is
+/// finished before the next change, as before following a commit: the admin
+/// keeps adding and removing people without a restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admin_whose_settle_failed_commits_again_without_a_restart() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+    sync_all(&[&admin, &bob, &carol]).await;
+    fail_epoch_key_writes(&admin);
+    let refused = admin.remove_member(&carol.my_id()).await.unwrap_err();
+    assert!(format!("{refused:#}").contains("the disk is full"), "{refused:#}");
+
+    allow_epoch_key_writes(&admin);
+    let dave = join(&admin, &root.path().join("dave"), &bucket, "Dave", false).await;
+    admin.sync().await;
+    bob.sync().await;
+
+    assert_eq!(bob.status().error, None);
+    assert_eq!(epoch_of(&bob), epoch_of(&admin));
+    let active: Vec<String> = bob
+        .members()
+        .unwrap()
+        .into_iter()
+        .filter(|member| member.active)
+        .map(|member| member.id)
+        .collect();
+    assert!(active.contains(&dave.my_id()), "Dave joined");
+    assert!(!active.contains(&carol.my_id()), "Carol's removal went out");
+}
+
+/// The next change decides from the settled device map: a phone whose link
+/// left its epoch half settled counts as its person's, so removing the
+/// person removes the phone too.
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_person_after_a_half_settled_link_removes_the_linked_device() {
+    let (root, _bucket, admin, bob) = admin_and_bob().await;
+    let (_phone, phone) = begin_link(&bob, &root.path().join("phone")).await;
+    fail_epoch_key_writes(&admin);
+    let refused = admin
+        .add_device(&phone.key_package, &phone.binding, &vouch(&bob, &phone))
+        .await
+        .err()
+        .unwrap();
+    assert!(format!("{refused:#}").contains("the disk is full"), "{refused:#}");
+    allow_epoch_key_writes(&admin);
+
+    admin.remove_member(&bob.my_id()).await.unwrap();
+
+    assert!(!admin.state().mls.is_member(&bob.me()).unwrap());
+    assert!(
+        !admin.state().mls.is_member(&phone.device).unwrap(),
+        "the phone went too"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_after_a_half_settled_one_goes_through_without_a_restart() {
+    let (root, _bucket, admin, bob) = admin_and_bob().await;
+    let (_phone, phone) = begin_link(&bob, &root.path().join("phone")).await;
+    fail_epoch_key_writes(&admin);
+    assert!(
+        admin
+            .add_device(&phone.key_package, &phone.binding, &vouch(&bob, &phone))
+            .await
+            .is_err()
+    );
+    allow_epoch_key_writes(&admin);
+
+    let (_tablet, tablet) = begin_link(&bob, &root.path().join("tablet")).await;
+    admin
+        .add_device(&tablet.key_package, &tablet.binding, &vouch(&bob, &tablet))
+        .await
+        .unwrap();
+
+    admin.sync().await;
+    bob.sync().await;
+
+    assert_eq!(bob.status().error, None);
+    assert_eq!(epoch_of(&bob), epoch_of(&admin));
+    for member in [&admin, &bob] {
+        let store = &member.state().store;
+        assert_eq!(store.person_of(&phone.device).unwrap(), bob.me());
+        assert_eq!(store.person_of(&tablet.device).unwrap(), bob.me());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_device_after_its_half_settled_link_goes_through() {
+    let (root, _bucket, admin, bob) = admin_and_bob().await;
+    let (_phone, phone) = begin_link(&bob, &root.path().join("phone")).await;
+    fail_epoch_key_writes(&admin);
+    assert!(
+        admin
+            .add_device(&phone.key_package, &phone.binding, &vouch(&bob, &phone))
+            .await
+            .is_err()
+    );
+    allow_epoch_key_writes(&admin);
+
+    admin
+        .remove_devices(&[crate::views::member_id(&phone.device)])
+        .await
+        .unwrap();
+
+    assert!(!admin.state().mls.is_member(&phone.device).unwrap());
+    assert!(admin.state().mls.is_member(&bob.me()).unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invite_approved_after_a_half_settled_commit_goes_through() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+    sync_all(&[&admin, &bob, &carol]).await;
+    let invite = admin
+        .create_test_invite("Dave", Duration::from_secs(600))
+        .unwrap();
+    let token = invite.token.clone();
+    let joining = start_join(invite, &root.path().join("dave"), &bucket, "Dave", false);
+    wait_for_request(&admin, &token).await;
+    fail_epoch_key_writes(&admin);
+    assert!(admin.remove_member(&carol.my_id()).await.is_err());
+    allow_epoch_key_writes(&admin);
+
+    admin.approve_invite(&token).await.unwrap();
+
+    let dave = joining.await.unwrap().unwrap();
+    assert_eq!(epoch_of(&dave), epoch_of(&admin));
+    assert!(!admin.state().mls.is_member(&carol.me()).unwrap());
+}
+
+/// A member's sync pass finishes a half-settled epoch too, so its writes
+/// don't wait for the admin's next commit.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_writes_again_after_a_half_settled_commit_once_a_pass_runs() {
+    let (_root, _bucket, _admin, bob, _carol, from_epoch) = carol_removed_while_bob_is_away().await;
+    bob.state().store.execute_for_test(
+        "CREATE TRIGGER failing BEFORE INSERT ON frozen_authors BEGIN SELECT RAISE(ABORT, 'the disk is full'); END",
+    );
+    bob.sync().await;
+    assert_eq!(epoch_of(&bob), from_epoch + 1, "MLS moved on");
+    bob.state().store.execute_for_test("DROP TRIGGER failing");
+
+    bob.sync().await;
+
+    bob.send_message(&channel_id(&bob, "general"), "back", None)
+        .unwrap();
+    assert_eq!(bob.status().error, None);
+}
+
+/// The admin's sync pass finishes a half-settled epoch, so the admin's
+/// writes don't wait for its next membership change or a restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_admin_writes_again_after_a_half_settled_commit_once_a_pass_runs() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+    sync_all(&[&admin, &bob, &carol]).await;
+    fail_epoch_key_writes(&admin);
+    assert!(admin.remove_member(&carol.my_id()).await.is_err());
+    allow_epoch_key_writes(&admin);
+
+    admin.sync().await;
+
+    let general = channel_id(&admin, "general");
+    admin.send_message(&general, "back to work", None).unwrap();
+    assert_eq!(admin.status().error, None);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_removed_by_a_commit_still_undoes_what_the_commit_froze() {
     let (root, bucket, admin, bob) = admin_and_bob().await;

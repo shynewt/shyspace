@@ -720,6 +720,18 @@ pub async fn begin_link(voucher: &Workspace, dir: &Path) -> (DeviceEnrollment, D
         .unwrap()
 }
 
+/// Makes `member`'s writes of epoch keys fail, as a full disk would, which
+/// stops it settling an epoch.
+pub fn fail_epoch_key_writes(member: &Workspace) {
+    member.state().store.execute_for_test(
+        "CREATE TRIGGER failing BEFORE INSERT ON epoch_keys BEGIN SELECT RAISE(ABORT, 'the disk is full'); END",
+    );
+}
+
+pub fn allow_epoch_key_writes(member: &Workspace) {
+    member.state().store.execute_for_test("DROP TRIGGER failing");
+}
+
 /// What `voucher` tells a new device of its person's about the workspace.
 pub fn device_link(voucher: &Workspace) -> DeviceLink {
     let config = &voucher.inner.config;

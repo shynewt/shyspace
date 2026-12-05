@@ -301,6 +301,7 @@ impl Workspace {
     /// Welcome, the key history and the bucket credentials.
     pub async fn approve_invite(&self, token: &str) -> Result<()> {
         self.ensure_admin()?;
+        self.finish_unsettled_epoch()?;
         // No pass may upload the commit before the snapshot below covers it.
         let _no_pass = self.inner.sync_lock.lock().await;
         let (from_epoch, signed) = {
@@ -426,6 +427,7 @@ impl Workspace {
         also: impl FnOnce(&Store, &AddedDevice) -> Result<()> + Send,
     ) -> Result<DeviceWelcome> {
         self.ensure_admin()?;
+        self.finish_unsettled_epoch()?;
         #[cfg(test)]
         if self
             .inner
@@ -672,6 +674,7 @@ impl Workspace {
     /// pull everything they wrote.
     pub async fn remove_member(&self, member_id: &str) -> Result<()> {
         self.ensure_admin()?;
+        self.finish_unsettled_epoch()?;
         let devices = {
             let state = self.state();
             let person = state.store.person_of(&parse_member_id(member_id)?)?;
@@ -696,6 +699,7 @@ impl Workspace {
     /// devices it linked go together. Their persons keep any other devices.
     pub async fn remove_devices(&self, device_ids: &[String]) -> Result<()> {
         self.ensure_admin()?;
+        self.finish_unsettled_epoch()?;
         let mut devices = device_ids
             .iter()
             .map(|id| parse_member_id(id))
