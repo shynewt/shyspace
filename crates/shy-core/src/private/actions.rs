@@ -7,10 +7,7 @@ use tracing::warn;
 
 use super::{
     crypto::{ChannelKey, Granting, Slot, commitment, new_channel_key, seal, wrap_key},
-    ids::{
-        MAX_DM_MEMBERS, PrivateKind, dm_id, private_channel_id, private_channel_id_listing_devices,
-        private_kind,
-    },
+    ids::{MAX_DM_MEMBERS, PrivateKind, dm_id, private_channel_id, private_kind},
     ops::{
         DeviceCut, FirstMember, GrantBody, Invitee, MAX_WRAPS_PER_GRANT, OwnerChange, PrivateBody, PrivateOp,
     },
@@ -74,26 +71,12 @@ impl Workspace {
             .collect::<Result<_>>()?;
         let key = new_channel_key();
         let announced = commitment(&key);
-        let lists_devices =
-            !creator_siblings.is_empty() || members.iter().any(|member| !member.siblings.is_empty());
-        let (channel, creation) = match lists_devices {
-            true => (
-                private_channel_id_listing_devices(&me, &announced, name, &creator_siblings, &members)?,
-                PrivateOp::CreateWithDevices {
-                    name: name.to_owned(),
-                    commitment: announced,
-                    creator_siblings,
-                    members,
-                },
-            ),
-            false => (
-                private_channel_id(&me, &announced, name, &invitees)?,
-                PrivateOp::Create {
-                    name: name.to_owned(),
-                    commitment: announced,
-                    members: invitees,
-                },
-            ),
+        let channel = private_channel_id(&me, &announced, name, &creator_siblings, &members)?;
+        let creation = PrivateOp::Create {
+            name: name.to_owned(),
+            commitment: announced,
+            creator_siblings,
+            members,
         };
         let mut recipients = others.to_vec();
         recipients.push(person);
@@ -144,13 +127,14 @@ impl Workspace {
             let history: Vec<(u64, ChannelKey)> = keys.iter().map(|key| (key.generation, key.key)).collect();
             // Written together: a refused add takes its grant back with it.
             let mut makers = self.grant_makers(channel, &history, &[member], &[])?;
-            let (add, epoch) = self.owner_op_in_form(PrivateOp::Add {
+            let add = OwnerChange::Add {
                 invitee: Invitee { member, after_seq },
                 from_generation: latest,
-                position,
-            })?;
+                siblings: Vec::new(),
+            };
+            let (add, epoch) = self.owner_op_listing_devices(position, add)?;
             makers.push(self.sealed_maker(writing_key, add));
-            self.write_together_in(makers, epoch)
+            self.write_together_in(makers, Some(epoch))
         })
     }
 
@@ -220,21 +204,20 @@ impl Workspace {
             }
             Ok(makers)
         };
-        let rotation = |position| match (removing, last_seq) {
-            (Some(member), Some(last_seq)) => PrivateOp::Remove {
+        let rotation = match (removing, last_seq) {
+            (Some(member), Some(last_seq)) => OwnerChange::Remove {
                 member,
                 last_seq,
                 generation,
                 commitment,
-                position,
+                siblings: Vec::new(),
             },
-            _ => PrivateOp::Rotate {
+            _ => OwnerChange::Rotate {
                 generation,
                 commitment,
-                position,
             },
         };
-        self.write_owner_op_with(channel, rotation, grant)
+        self.write_owner_op_with(channel, &rotation, grant)
     }
 
     /// Leaves a private channel. Its owner hands it over first, unless
@@ -256,15 +239,11 @@ impl Workspace {
         retrying_when_the_epoch_moves(|| self.write_leave(channel))
     }
 
-    /// Writes a leave, listing this device's siblings' last ops when it has
-    /// any.
+    /// Writes a leave, listing this device's siblings' last ops.
     fn write_leave(&self, channel: &str) -> Result<()> {
         let present = self.present()?;
         let siblings = self.current_devices_of(&present, &self.my_person(), Some(&self.me()))?;
-        let leave = match siblings.is_empty() {
-            true => PrivateOp::Leave,
-            false => PrivateOp::LeaveWithSiblings { siblings },
-        };
+        let leave = PrivateOp::Leave { siblings };
         let key = self.writing_key(channel)?;
         self.write_together_in(vec![self.sealed_maker(key, leave)], Some(present.epoch))
     }
@@ -363,7 +342,7 @@ impl Workspace {
         self.ensure_managing(channel)?;
         let to = self.person_named(member_id)?;
         ensure!(to != self.my_person(), "you already own this channel");
-        self.write_owner_op(channel, |position| PrivateOp::HandOver { to, position })
+        self.write_owner_op(channel, &hand_over_to(to))
     }
 
     /// The DM with exactly these members (member ids) and you. Opening it
@@ -532,7 +511,7 @@ impl Workspace {
                 .judge_succession(channel, position, &self.me(), epoch, self.apply_context())?
         };
         if matches!(verdict, Verdict::Apply) {
-            self.write_owner_op(channel, |position| PrivateOp::Succeed { position })?;
+            self.write_owner_op(channel, &OwnerChange::Claim { siblings: Vec::new() })?;
         }
         Ok(())
     }
@@ -555,7 +534,7 @@ impl Workspace {
         let Some(to) = next_owner else {
             return Ok(false);
         };
-        self.write_owner_op(channel, |position| PrivateOp::HandOver { to, position })?;
+        self.write_owner_op(channel, &hand_over_to(to))?;
         Ok(true)
     }
 
@@ -565,21 +544,15 @@ impl Workspace {
         match op {
             Op::Delete { id } if !self.is_my_persons(&id)? => {
                 self.ensure_owner(channel)?;
-                if !self.is_managing(channel)? {
-                    return self.write_private(channel, PrivateOp::OwnerDeleteMessage { id });
-                }
-                self.write_owner_op(channel, |position| PrivateOp::OwnerDelete {
-                    id: id.clone(),
-                    position,
-                })
+                self.write_private(channel, PrivateOp::OwnerDelete { id })
             }
             other => self.write_private(channel, PrivateOp::Content(other)),
         }
     }
 
     /// Writes the channel's next owner op.
-    fn write_owner_op(&self, channel: &str, make_op: impl Fn(u64) -> PrivateOp) -> Result<()> {
-        self.write_owner_op_with(channel, make_op, || Ok(Vec::new()))
+    fn write_owner_op(&self, channel: &str, change: &OwnerChange) -> Result<()> {
+        self.write_owner_op_with(channel, change, || Ok(Vec::new()))
     }
 
     /// Writes the channel's next owner op after the ops `together` makes, in
@@ -587,45 +560,28 @@ impl Workspace {
     fn write_owner_op_with(
         &self,
         channel: &str,
-        make_op: impl Fn(u64) -> PrivateOp,
+        change: &OwnerChange,
         together: impl Fn() -> Result<Vec<OpMaker<'static>>>,
     ) -> Result<()> {
         retrying_when_the_epoch_moves(|| {
             let position = self.state().store.next_position(channel)?;
-            let (op, epoch) = self.owner_op_in_form(make_op(position))?;
+            let (op, epoch) = self.owner_op_listing_devices(position, change.clone())?;
             let key = self.writing_key(channel)?;
             let mut makers = together()?;
             makers.push(self.sealed_maker(key, op));
-            self.write_together_in(makers, epoch)
+            self.write_together_in(makers, Some(epoch))
         })
     }
 
-    /// `numbered`, the channel's next owner op, in the form to write it in:
-    /// listing device cuts once anyone in the workspace has linked a device,
-    /// as numbered ones from a person with a linked device don't count. With
-    /// the epoch the devices it lists were read in, when it lists any.
-    fn owner_op_in_form(&self, numbered: PrivateOp) -> Result<(PrivateOp, Option<u64>)> {
-        if !self.state().store.has_devices()? {
-            return Ok((numbered, None));
-        }
-        let position = numbered.position().context("an owner op without a position")?;
-        match numbered.owner_change() {
-            Some(change) => {
-                let present = self.present()?;
-                let op = PrivateOp::Owner {
-                    position,
-                    change: self.listing_devices(&present, change)?,
-                };
-                Ok((op, Some(present.epoch)))
-            }
-            None => Ok((
-                match numbered {
-                    PrivateOp::OwnerDelete { id, .. } => PrivateOp::OwnerDeleteMessage { id },
-                    other => other,
-                },
-                None,
-            )),
-        }
+    /// The owner op taking `position` with `change`, listing the devices it
+    /// names as they are now, and the epoch they were read in.
+    fn owner_op_listing_devices(&self, position: u64, change: OwnerChange) -> Result<(PrivateOp, u64)> {
+        let present = self.present()?;
+        let op = PrivateOp::Owner {
+            position,
+            change: self.listing_devices(&present, change)?,
+        };
+        Ok((op, present.epoch))
     }
 
     /// Seals `op` into `channel` with the key we write there with.
@@ -884,10 +840,6 @@ impl Workspace {
             false => Management::DeviceRemoved,
         })
     }
-
-    fn is_managing(&self, channel: &str) -> Result<bool> {
-        Ok(self.state().store.managing_device(channel)? == Some(self.me()))
-    }
 }
 
 const BEING_REMOVED: &str = "This device is being removed, so it can't change who's in this channel.";
@@ -897,6 +849,15 @@ fn sending_key(store: &Store, channel: &str) -> Result<StoredKey> {
         .vouched_keys(channel)?
         .pop()
         .context("you aren't a member of this channel")
+}
+
+/// A hand-over to `to`, its device lists still to fill in.
+fn hand_over_to(to: PublicKey) -> OwnerChange {
+    OwnerChange::HandOver {
+        to,
+        old_siblings: Vec::new(),
+        new_devices: Vec::new(),
+    }
 }
 
 /// The workspace's current devices, and the epoch they're current in.

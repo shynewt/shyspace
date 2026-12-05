@@ -10,13 +10,10 @@ use iroh::PublicKey;
 
 use super::{
     crypto::Commitment,
-    ids::{is_creator_of, is_message_in, private_channel_id, private_channel_id_listing_devices},
-    ops::{DeviceCut, Invitee, ListedDevices, MAX_INITIAL_MEMBERS, PrivateOp, is_bounded_list},
+    ids::{is_creator_of, private_channel_id},
+    ops::{DeviceCut, FirstMember, MAX_INITIAL_MEMBERS, OwnerChange, PrivateOp, is_bounded_list},
 };
-use crate::{
-    ops::{EntityId, is_valid_channel_name},
-    storage::Membership,
-};
+use crate::{ops::is_valid_channel_name, storage::Membership};
 
 /// What a channel's rules say about a private op.
 pub(crate) enum Verdict {
@@ -125,20 +122,17 @@ pub(crate) fn judge_creation(
     op: &PrivateOp,
     key_commitment: &Commitment,
 ) -> Result<Verdict> {
-    let (numbered, listed) = op.as_numbered();
     let PrivateOp::Create {
         name,
         commitment: announced,
+        creator_siblings,
         members,
-    } = &numbered
+    } = op
     else {
         return Ok(Verdict::Void("not a creation"));
     };
-    let has_bounded_lists = is_bounded_list(&listed.new_owner)
-        && listed
-            .siblings
-            .iter()
-            .all(|(_, siblings)| is_bounded_list(siblings));
+    let has_bounded_lists =
+        is_bounded_list(creator_siblings) && members.iter().all(|member| is_bounded_list(&member.siblings));
     Ok(if facts.next_position()? != 1 {
         Verdict::Void("the channel was already started")
     } else if writing.generation != 1 || key_commitment != announced {
@@ -151,59 +145,39 @@ pub(crate) fn judge_creation(
         Verdict::Void("a device list too long, or naming a device twice")
     } else if !is_valid_channel_name(name) {
         Verdict::Void("invalid channel name")
-    } else if !is_creator_of(channel, writing.author) || creation_id(writing.author, op)? != channel {
+    } else if !is_creator_of(channel, writing.author)
+        || private_channel_id(writing.author, announced, name, creator_siblings, members)? != channel
+    {
         Verdict::Void("a creation that doesn't match the channel's id")
     } else {
         Verdict::Apply
     })
 }
 
-/// The id a creation commits to: its key, name and first members, with
-/// their device lists when it lists devices.
-fn creation_id(creator: &PublicKey, op: &PrivateOp) -> Result<EntityId> {
-    match op {
-        PrivateOp::Create {
-            name,
-            commitment,
-            members,
-        } => private_channel_id(creator, commitment, name, members),
-        PrivateOp::CreateWithDevices {
-            name,
-            commitment,
-            creator_siblings,
-            members,
-        } => private_channel_id_listing_devices(creator, commitment, name, creator_siblings, members),
-        _ => bail!("not a creation"),
-    }
-}
-
-fn names_someone_twice_or_the_creator(members: &[Invitee], creator: &PublicKey) -> bool {
-    let mut named: Vec<&PublicKey> = members.iter().map(|invitee| &invitee.member).collect();
+fn names_someone_twice_or_the_creator(members: &[FirstMember], creator: &PublicKey) -> bool {
+    let mut named: Vec<&PublicKey> = members.iter().map(|member| &member.invitee.member).collect();
     named.sort_unstable_by_key(|member| member.as_bytes());
     named.dedup();
     named.len() != members.len() || named.contains(&creator)
 }
 
-/// The verdict on an owner op other than a creation or a claim: it counts
-/// only as the chain's next position, written by the device managing the
-/// channel, and only if the change is allowed where the chain stands.
+/// The verdict on an owner change other than a claim: it counts only as the
+/// chain's next position, written by the device managing the channel, and
+/// only if the change is allowed where the chain stands.
 pub(crate) fn judge_owner_change(
     facts: &impl OwnerFacts,
-    channel: &str,
     writing: Writing<'_>,
-    op: &PrivateOp,
+    position: u64,
+    change: &OwnerChange,
 ) -> Result<Verdict> {
-    let Some(position) = op.position() else {
-        return Ok(Verdict::Void("not a numbered owner op"));
-    };
     if position != facts.next_position()? {
         return Ok(Verdict::Void("not the next position"));
     }
     if facts.managing_at(position)? != Some(*writing.author) {
         return Ok(Verdict::Void(NOT_MANAGING));
     }
-    Ok(match op {
-        PrivateOp::Add {
+    Ok(match change {
+        OwnerChange::Add {
             invitee,
             from_generation,
             ..
@@ -216,7 +190,7 @@ pub(crate) fn judge_owner_change(
                 Verdict::Apply
             }
         }
-        PrivateOp::Remove {
+        OwnerChange::Remove {
             member,
             generation,
             commitment,
@@ -232,10 +206,9 @@ pub(crate) fn judge_owner_change(
                 Verdict::Apply
             }
         }
-        PrivateOp::Rotate {
+        OwnerChange::Rotate {
             generation,
             commitment,
-            ..
         } => {
             if *generation != facts.latest_generation()? + 1 {
                 Verdict::Void("not the next key generation")
@@ -245,31 +218,14 @@ pub(crate) fn judge_owner_change(
                 Verdict::Apply
             }
         }
-        PrivateOp::HandOver { to, .. } => {
+        OwnerChange::HandOver { to, .. } => {
             if to == writing.person || facts.owner_membership(to)?.is_none() {
                 Verdict::Void("handed over to someone who isn't in the channel")
             } else {
                 Verdict::Apply
             }
         }
-        PrivateOp::OwnerDelete { id, .. } => {
-            if id == channel || is_message_in(id, channel) {
-                Verdict::Apply
-            } else {
-                Verdict::Void("a delete outside the channel")
-            }
-        }
-        PrivateOp::Create { .. } | PrivateOp::CreateWithDevices { .. } => {
-            Verdict::Void("the channel was already started")
-        }
-        PrivateOp::Succeed { .. }
-        | PrivateOp::Leave
-        | PrivateOp::Content(_)
-        | PrivateOp::Joined
-        | PrivateOp::RetiredOwnerForm
-        | PrivateOp::Owner { .. }
-        | PrivateOp::LeaveWithSiblings { .. }
-        | PrivateOp::OwnerDeleteMessage { .. } => Verdict::Void("not a numbered owner change"),
+        OwnerChange::Claim { .. } => Verdict::Void("a claim is judged as a succession"),
     })
 }
 
@@ -305,26 +261,17 @@ fn creator_added(author: PublicKey, person: PublicKey, seq: u64, listed: &[Devic
     }
 }
 
-/// What an owner op the rules allowed changes, in order, with the device
-/// cuts it lists. A removal ends the member's latest time even if the owner
-/// hadn't seen that far into their log.
+/// What an owner op the rules allowed changes, in order. A removal ends the
+/// member's latest time even if the owner hadn't seen that far into their
+/// log.
 pub(crate) fn owner_effects(
     facts: &impl OwnerFacts,
     author: PublicKey,
     person: PublicKey,
     seq: u64,
     op: &PrivateOp,
-    listed: &ListedDevices,
     people: &impl People,
 ) -> Result<Vec<OwnerEffect>> {
-    let siblings_of = |person: &PublicKey| -> Vec<DeviceCut> {
-        listed
-            .siblings
-            .iter()
-            .find(|(named, _)| named == person)
-            .map(|(_, siblings)| siblings.clone())
-            .unwrap_or_default()
-    };
     // The writing device's own ownership starts just before its op.
     let writer_and = |others: &[DeviceCut]| -> Vec<DeviceCut> {
         std::iter::once(DeviceCut {
@@ -334,9 +281,12 @@ pub(crate) fn owner_effects(
         .chain(others.iter().copied())
         .collect()
     };
-    Ok(match op {
+    let (position, change) = match op {
         PrivateOp::Create {
-            commitment, members, ..
+            commitment,
+            creator_siblings,
+            members,
+            ..
         } => {
             let mut effects = vec![
                 OwnerEffect::Position(1),
@@ -344,67 +294,74 @@ pub(crate) fn owner_effects(
                     from_position: 1,
                     owner: person,
                     managing: author,
-                    devices: writer_and(&listed.new_owner),
+                    devices: writer_and(creator_siblings),
                 },
                 OwnerEffect::Generation {
                     generation: 1,
                     commitment: *commitment,
                 },
-                creator_added(author, person, seq, &listed.new_owner),
+                creator_added(author, person, seq, creator_siblings),
             ];
-            for invitee in members {
+            for member in members {
                 // A key that can't be named as a person adds nobody.
-                if !people.is_nameable(&invitee.member)? {
+                if !people.is_nameable(&member.invitee.member)? {
                     continue;
                 }
                 effects.push(OwnerEffect::Add {
-                    member: invitee.member,
+                    member: member.invitee.member,
                     membership: Membership {
-                        after_seq: invitee.after_seq,
+                        after_seq: member.invitee.after_seq,
                         from_generation: 1,
                     },
-                    siblings: siblings_of(&invitee.member),
+                    siblings: member.siblings.clone(),
                 });
             }
-            effects
+            return Ok(effects);
         }
-        PrivateOp::Add {
+        PrivateOp::Owner { position, change } => (*position, change),
+        PrivateOp::OwnerDelete { .. }
+        | PrivateOp::Leave { .. }
+        | PrivateOp::Content(_)
+        | PrivateOp::Joined => {
+            bail!("not an owner op")
+        }
+    };
+    Ok(match change {
+        OwnerChange::Add { invitee, .. } if !people.is_nameable(&invitee.member)? => {
+            vec![OwnerEffect::Position(position)]
+        }
+        OwnerChange::Add {
             invitee,
             from_generation,
-            position,
-        } if !people.is_nameable(&invitee.member)? => vec![OwnerEffect::Position(*position)],
-        PrivateOp::Add {
-            invitee,
-            from_generation,
-            position,
+            siblings,
         } => vec![
-            OwnerEffect::Position(*position),
+            OwnerEffect::Position(position),
             OwnerEffect::Add {
                 member: invitee.member,
                 membership: Membership {
                     after_seq: invitee.after_seq,
                     from_generation: *from_generation,
                 },
-                siblings: siblings_of(&invitee.member),
+                siblings: siblings.clone(),
             },
         ],
-        PrivateOp::Remove {
+        OwnerChange::Remove {
             member,
             last_seq,
             generation,
             commitment,
-            position,
+            siblings,
         } => {
             let started_after = facts
                 .owner_membership(member)?
                 .map_or(0, |membership| membership.after_seq);
             vec![
-                OwnerEffect::Position(*position),
+                OwnerEffect::Position(position),
                 OwnerEffect::Removal {
                     member: *member,
                     at_seq: (*last_seq).max(started_after),
                     before_generation: *generation,
-                    siblings: siblings_of(member),
+                    siblings: siblings.clone(),
                 },
                 OwnerEffect::Generation {
                     generation: *generation,
@@ -412,29 +369,26 @@ pub(crate) fn owner_effects(
                 },
             ]
         }
-        PrivateOp::Rotate {
+        OwnerChange::Rotate {
             generation,
             commitment,
-            position,
         } => vec![
-            OwnerEffect::Position(*position),
+            OwnerEffect::Position(position),
             OwnerEffect::Generation {
                 generation: *generation,
                 commitment: *commitment,
             },
         ],
-        PrivateOp::HandOver { to, position } => {
-            // A hand-over listing no devices (a numbered one) starts the new
-            // owner's key device from its first op.
-            let new_devices = match listed.new_owner.is_empty() {
-                true => vec![DeviceCut { device: *to, seq: 0 }],
-                false => listed.new_owner.clone(),
-            };
+        OwnerChange::HandOver {
+            to,
+            old_siblings,
+            new_devices,
+        } => {
             let old_devices = std::iter::once(DeviceCut { device: author, seq })
-                .chain(listed.old_owner.iter().copied())
+                .chain(old_siblings.iter().copied())
                 .collect();
             vec![
-                OwnerEffect::Position(*position),
+                OwnerEffect::Position(position),
                 OwnerEffect::OwnerUntil {
                     from_position: position + 1,
                     devices: old_devices,
@@ -443,29 +397,19 @@ pub(crate) fn owner_effects(
                     from_position: position + 1,
                     owner: *to,
                     managing: people.designated_device(to)?,
-                    devices: new_devices,
+                    devices: new_devices.clone(),
                 },
             ]
         }
-        PrivateOp::Succeed { position } => vec![
-            OwnerEffect::Position(*position),
+        OwnerChange::Claim { siblings } => vec![
+            OwnerEffect::Position(position),
             OwnerEffect::OwnerFrom {
                 from_position: position + 1,
                 owner: person,
                 managing: author,
-                devices: writer_and(&listed.new_owner),
+                devices: writer_and(siblings),
             },
         ],
-        PrivateOp::OwnerDelete { position, .. } => vec![OwnerEffect::Position(*position)],
-        PrivateOp::Leave
-        | PrivateOp::Content(_)
-        | PrivateOp::Joined
-        | PrivateOp::LeaveWithSiblings { .. }
-        | PrivateOp::OwnerDeleteMessage { .. } => Vec::new(),
-        PrivateOp::RetiredOwnerForm => bail!("a retired form of owner op never counts"),
-        PrivateOp::Owner { .. } | PrivateOp::CreateWithDevices { .. } => {
-            bail!("an owner op is numbered before its effects")
-        }
     })
 }
 
@@ -641,7 +585,7 @@ mod tests {
     use super::*;
     use crate::private::{
         crypto::{commitment, new_channel_key},
-        ops::Invitee,
+        ops::{Invitee, MAX_LISTED_DEVICES},
     };
 
     struct Chain {
@@ -711,19 +655,31 @@ mod tests {
             }
         }
 
-        fn judge(&self, author: PublicKey, op: &PrivateOp) -> Verdict {
-            judge_owner_change(&self.log, &self.channel, self.next_writing(&author), op).unwrap()
+        fn judge_at(&self, author: PublicKey, position: u64, change: &OwnerChange) -> Verdict {
+            judge_owner_change(&self.log, self.next_writing(&author), position, change).unwrap()
         }
 
-        /// Judges `op` as the managing device's next op and applies it if
-        /// allowed.
-        fn write(&mut self, op: PrivateOp) -> Verdict {
+        fn judge(&self, author: PublicKey, change: &OwnerChange) -> Verdict {
+            self.judge_at(author, self.next(), change)
+        }
+
+        /// Judges `change` as the managing device's next op and applies it
+        /// if allowed.
+        fn write(&mut self, change: OwnerChange) -> Verdict {
             let managing = self.managing;
-            let verdict = self.judge(managing, &op);
+            let verdict = self.judge(managing, &change);
             if matches!(verdict, Verdict::Apply) {
                 self.seq += 1;
+                let new_owner = match &change {
+                    OwnerChange::HandOver { to, .. } => Some(*to),
+                    _ => None,
+                };
+                let op = PrivateOp::Owner {
+                    position: self.next(),
+                    change,
+                };
                 self.apply(managing, self.seq, &op);
-                if let PrivateOp::HandOver { to, .. } = op {
+                if let Some(to) = new_owner {
                     self.managing = self.devices.designated_device(&to).unwrap();
                 }
             }
@@ -731,16 +687,7 @@ mod tests {
         }
 
         fn apply(&mut self, author: PublicKey, seq: u64, op: &PrivateOp) {
-            let effects = owner_effects(
-                &self.log,
-                author,
-                author,
-                seq,
-                op,
-                &ListedDevices::default(),
-                &self.devices,
-            )
-            .unwrap();
+            let effects = owner_effects(&self.log, author, author, seq, op, &self.devices).unwrap();
             self.log.apply(&author, seq, &effects);
         }
 
@@ -748,22 +695,45 @@ mod tests {
             self.log.next_position().unwrap()
         }
 
-        fn add(&self, member: PublicKey) -> PrivateOp {
-            PrivateOp::Add {
+        fn add(&self, member: PublicKey) -> OwnerChange {
+            OwnerChange::Add {
                 invitee: Invitee { member, after_seq: 0 },
                 from_generation: self.log.latest_generation().unwrap(),
-                position: self.next(),
+                siblings: Vec::new(),
             }
         }
 
-        fn remove(&self, member: PublicKey) -> PrivateOp {
-            PrivateOp::Remove {
+        fn remove(&self, member: PublicKey) -> OwnerChange {
+            removal(
                 member,
-                last_seq: 0,
-                generation: self.log.latest_generation().unwrap() + 1,
-                commitment: commitment(&new_channel_key()),
-                position: self.next(),
-            }
+                self.log.latest_generation().unwrap() + 1,
+                commitment(&new_channel_key()),
+            )
+        }
+    }
+
+    fn removal(member: PublicKey, generation: u64, commitment: Commitment) -> OwnerChange {
+        OwnerChange::Remove {
+            member,
+            last_seq: 0,
+            generation,
+            commitment,
+            siblings: Vec::new(),
+        }
+    }
+
+    fn rotation(generation: u64) -> OwnerChange {
+        OwnerChange::Rotate {
+            generation,
+            commitment: commitment(&new_channel_key()),
+        }
+    }
+
+    fn hand_over(to: PublicKey) -> OwnerChange {
+        OwnerChange::HandOver {
+            to,
+            old_siblings: Vec::new(),
+            new_devices: Vec::new(),
         }
     }
 
@@ -771,18 +741,22 @@ mod tests {
     /// commitment of the key it announces.
     fn creation(owner: PublicKey, members: &[PublicKey]) -> (String, PrivateOp, Commitment) {
         let announced = commitment(&new_channel_key());
-        let invitees: Vec<Invitee> = members
+        let members: Vec<FirstMember> = members
             .iter()
-            .map(|member| Invitee {
-                member: *member,
-                after_seq: 0,
+            .map(|member| FirstMember {
+                invitee: Invitee {
+                    member: *member,
+                    after_seq: 0,
+                },
+                siblings: Vec::new(),
             })
             .collect();
-        let channel = private_channel_id(&owner, &announced, "plans", &invitees).unwrap();
+        let channel = private_channel_id(&owner, &announced, "plans", &[], &members).unwrap();
         let create = PrivateOp::Create {
             name: "plans".into(),
             commitment: announced,
-            members: invitees,
+            creator_siblings: Vec::new(),
+            members,
         };
         (channel, create, announced)
     }
@@ -804,10 +778,7 @@ mod tests {
         assert_eq!(chain.log.generation_position(2).unwrap(), Some(3));
 
         let position = chain.next();
-        assert!(matches!(
-            chain.write(PrivateOp::HandOver { to: cyd, position }),
-            Verdict::Apply
-        ));
+        assert!(matches!(chain.write(hand_over(cyd)), Verdict::Apply));
         assert_eq!(chain.log.owner_at(position).unwrap(), Some(ada));
         assert_eq!(chain.log.owner_at(position + 1).unwrap(), Some(cyd));
     }
@@ -821,19 +792,9 @@ mod tests {
             chain.judge(bob, &chain.add(cyd)),
             Verdict::Void(NOT_MANAGING)
         ));
-        let ahead = PrivateOp::Rotate {
-            generation: 2,
-            commitment: commitment(&new_channel_key()),
-            position: chain.next() + 1,
-        };
-        let taken = PrivateOp::Rotate {
-            generation: 2,
-            commitment: commitment(&new_channel_key()),
-            position: 1,
-        };
-        for off_the_end in [ahead, taken] {
+        for off_the_end in [chain.next() + 1, 1] {
             assert!(matches!(
-                chain.judge(ada, &off_the_end),
+                chain.judge_at(ada, off_the_end, &rotation(2)),
                 Verdict::Void("not the next position")
             ));
         }
@@ -852,21 +813,20 @@ mod tests {
             chain.write(chain.remove(cyd)),
             Verdict::Void("they aren't in the channel")
         ));
-        let stale_add = PrivateOp::Add {
+        let stale_add = OwnerChange::Add {
             invitee: Invitee {
                 member: cyd,
                 after_seq: 0,
             },
             from_generation: 7,
-            position: chain.next(),
+            siblings: Vec::new(),
         };
         assert!(matches!(
             chain.write(stale_add),
             Verdict::Void("an add from another key generation")
         ));
-        let position = chain.next();
         assert!(matches!(
-            chain.write(PrivateOp::HandOver { to: cyd, position }),
+            chain.write(hand_over(cyd)),
             Verdict::Void("handed over to someone who isn't in the channel")
         ));
     }
@@ -935,13 +895,7 @@ mod tests {
         let chain = Chain::created(ada, &[bob]);
 
         for generation in [1, 3] {
-            let remove = PrivateOp::Remove {
-                member: bob,
-                last_seq: 0,
-                generation,
-                commitment: commitment(&new_channel_key()),
-                position: chain.next(),
-            };
+            let remove = removal(bob, generation, commitment(&new_channel_key()));
             assert!(matches!(
                 chain.judge(ada, &remove),
                 Verdict::Void("not the next key generation")
@@ -954,13 +908,8 @@ mod tests {
         let [ada, bob] = keys();
         let chain = Chain::created(ada, &[bob]);
 
-        let to_self = PrivateOp::HandOver {
-            to: ada,
-            position: chain.next(),
-        };
-
         assert!(matches!(
-            chain.judge(ada, &to_self),
+            chain.judge(ada, &hand_over(ada)),
             Verdict::Void("handed over to someone who isn't in the channel")
         ));
     }
@@ -974,13 +923,9 @@ mod tests {
             person: &ada,
             generation: chain.log.latest_generation().unwrap(),
         };
-        let hand_over = PrivateOp::HandOver {
-            to: bob,
-            position: chain.next(),
-        };
 
-        for op in [chain.add(cyd), hand_over] {
-            let verdict = judge_owner_change(&chain.log, &chain.channel, from_the_phone, &op).unwrap();
+        for change in [chain.add(cyd), hand_over(bob)] {
+            let verdict = judge_owner_change(&chain.log, from_the_phone, chain.next(), &change).unwrap();
             assert!(matches!(verdict, Verdict::Void(NOT_MANAGING)));
         }
     }
@@ -994,10 +939,7 @@ mod tests {
         chain.devices.designated.push((bob, bobs_phone));
         let position = chain.next();
 
-        assert!(matches!(
-            chain.write(PrivateOp::HandOver { to: bob, position }),
-            Verdict::Apply
-        ));
+        assert!(matches!(chain.write(hand_over(bob)), Verdict::Apply));
 
         assert_eq!(chain.log.owner_at(position + 1).unwrap(), Some(bob));
         assert_eq!(chain.log.managing_at(position + 1).unwrap(), Some(bobs_phone));
@@ -1010,28 +952,6 @@ mod tests {
         assert!(matches!(chain.write(chain.add(cyd)), Verdict::Apply));
     }
 
-    #[test]
-    fn an_owner_deletes_only_inside_their_channel() {
-        let [ada, bob] = keys();
-        let chain = Chain::created(ada, &[bob]);
-        let (elsewhere, ..) = creation(bob, &[]);
-
-        let delete_elsewhere = PrivateOp::OwnerDelete {
-            id: elsewhere,
-            position: chain.next(),
-        };
-        let delete_channel = PrivateOp::OwnerDelete {
-            id: chain.channel.clone(),
-            position: chain.next(),
-        };
-
-        assert!(matches!(
-            chain.judge(ada, &delete_elsewhere),
-            Verdict::Void("a delete outside the channel")
-        ));
-        assert!(matches!(chain.judge(ada, &delete_channel), Verdict::Apply));
-    }
-
     /// A key's commitment is announced once: one announced again, under
     /// another number, would make which number it goes by depend on the
     /// lookup.
@@ -1040,26 +960,15 @@ mod tests {
         let [ada, bob] = keys();
         let mut chain = Chain::created(ada, &[bob]);
         let second = commitment(&new_channel_key());
-        let rotate = |generation, commitment, position| PrivateOp::Rotate {
+        let rotate = |generation| OwnerChange::Rotate {
             generation,
-            commitment,
-            position,
+            commitment: second,
         };
-        assert!(matches!(
-            chain.write(rotate(2, second, chain.next())),
-            Verdict::Apply
-        ));
+        assert!(matches!(chain.write(rotate(2)), Verdict::Apply));
 
-        let again = rotate(3, second, chain.next());
-        let first_again = PrivateOp::Remove {
-            member: bob,
-            last_seq: 0,
-            generation: 3,
-            commitment: chain.log.generations[0].1,
-            position: chain.next(),
-        };
+        let first_again = removal(bob, 3, chain.log.generations[0].1);
 
-        for repeat in [again, first_again] {
+        for repeat in [rotate(3), first_again] {
             assert!(matches!(
                 chain.judge(ada, &repeat),
                 Verdict::Void("a key announced before")
@@ -1067,24 +976,110 @@ mod tests {
         }
     }
 
+    /// The id commits to every device list, so nobody can start a channel
+    /// listing other cuts than the ones its id was made from.
+    #[test]
+    fn a_creation_listing_other_devices_than_its_id_doesnt_count() {
+        let [ada, adas_phone, bob, bobs_phone] = keys();
+        let writing = Writing {
+            author: &ada,
+            person: &ada,
+            generation: 1,
+        };
+        let phone_from = |device| DeviceCut { device, seq: 3 };
+        let (channel, create, announced) = creation(ada, &[bob]);
+        let PrivateOp::Create {
+            name,
+            commitment,
+            members,
+            ..
+        } = create
+        else {
+            unreachable!("a creation")
+        };
+        let mut other_members = members.clone();
+        other_members[0].siblings.push(phone_from(bobs_phone));
+        let listing = |creator_siblings, members| PrivateOp::Create {
+            name: name.clone(),
+            commitment,
+            creator_siblings,
+            members,
+        };
+
+        for altered in [
+            listing(vec![phone_from(adas_phone)], members.clone()),
+            listing(Vec::new(), other_members),
+        ] {
+            let verdict =
+                judge_creation(&OwnerLog::default(), &channel, writing, &altered, &announced).unwrap();
+            assert!(matches!(
+                verdict,
+                Verdict::Void("a creation that doesn't match the channel's id")
+            ));
+        }
+    }
+
+    /// A forger can make an id for any lists, so the bounds are checked on
+    /// the creation itself.
+    #[test]
+    fn a_creation_past_its_bounds_doesnt_count() {
+        let [ada] = keys();
+        let too_many: Vec<PublicKey> = (0..=MAX_INITIAL_MEMBERS)
+            .map(|_| SecretKey::generate().public())
+            .collect();
+        let cut = |device| DeviceCut { device, seq: 0 };
+        let phone = SecretKey::generate().public();
+        let too_long: Vec<DeviceCut> = (0..=MAX_LISTED_DEVICES)
+            .map(|_| cut(SecretKey::generate().public()))
+            .collect();
+        let writing = Writing {
+            author: &ada,
+            person: &ada,
+            generation: 1,
+        };
+        let listing = |creator_siblings: Vec<DeviceCut>, members_siblings: Vec<DeviceCut>| {
+            let (_, create, announced) = creation(ada, &keys::<1>());
+            let PrivateOp::Create {
+                name, mut members, ..
+            } = create
+            else {
+                unreachable!("a creation")
+            };
+            members[0].siblings = members_siblings;
+            let channel = private_channel_id(&ada, &announced, &name, &creator_siblings, &members).unwrap();
+            let create = PrivateOp::Create {
+                name,
+                commitment: announced,
+                creator_siblings,
+                members,
+            };
+            (channel, create, announced)
+        };
+
+        let (channel, create, announced) = creation(ada, &too_many);
+        let verdict = judge_creation(&OwnerLog::default(), &channel, writing, &create, &announced).unwrap();
+        assert!(matches!(verdict, Verdict::Void("too many first members")));
+        for (creator_siblings, members_siblings) in [
+            (too_long.clone(), Vec::new()),
+            (Vec::new(), too_long),
+            (vec![cut(phone), cut(phone)], Vec::new()),
+            (Vec::new(), vec![cut(phone), cut(phone)]),
+        ] {
+            let (channel, create, announced) = listing(creator_siblings, members_siblings);
+            let verdict =
+                judge_creation(&OwnerLog::default(), &channel, writing, &create, &announced).unwrap();
+            assert!(matches!(
+                verdict,
+                Verdict::Void("a device list too long, or naming a device twice")
+            ));
+        }
+    }
+
     #[test]
     fn a_creation_naming_someone_twice_or_the_creator_doesnt_count() {
         let [ada, bob] = keys();
-        for members in [vec![bob, bob], vec![bob, ada]] {
-            let invitees: Vec<Invitee> = members
-                .iter()
-                .map(|member| Invitee {
-                    member: *member,
-                    after_seq: 0,
-                })
-                .collect();
-            let announced = commitment(&new_channel_key());
-            let channel = private_channel_id(&ada, &announced, "plans", &invitees).unwrap();
-            let create = PrivateOp::Create {
-                name: "plans".into(),
-                commitment: announced,
-                members: invitees,
-            };
+        for named in [[bob, bob], [bob, ada]] {
+            let (channel, create, announced) = creation(ada, &named);
             let writing = Writing {
                 author: &ada,
                 person: &ada,

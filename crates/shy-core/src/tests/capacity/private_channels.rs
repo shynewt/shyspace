@@ -3,9 +3,13 @@
 //! junk keys a member left.
 
 use super::{median_time, ms, scaled, timed};
-use crate::tests::{
-    private_attacks::{forged_grant, four_members, newest_key},
-    support::*,
+use crate::{
+    private::crypto::{commitment, new_channel_key},
+    tests::{
+        forged_ops::rotation_op,
+        private_attacks::{forged_grant, four_members, newest_key},
+        support::*,
+    },
 };
 
 const OWED_IN_ONE_PASS: usize = 10;
@@ -89,29 +93,21 @@ async fn a_member_rebuilds_a_long_private_channel() {
 
 /// Owner ops alone: how a member's receiving and rebuilding grow with a
 /// channel's chain of owner ops, which any owner can make long. The owner
-/// deletes the same message over and over, so no key is announced and the
-/// keys held don't grow.
+/// rotates again and again under the first key, granting the new keys to
+/// nobody, so the keys held don't grow.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "capacity probe; run with --ignored"]
 async fn a_member_follows_a_long_chain_of_owner_ops() {
-    let deletes = scaled(2_000);
+    let owner_ops = scaled(2_000);
     let (_root, _bucket, admin, bob, carol, _dave) = four_members().await;
     let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
-    bob.send_message(&channel, "deleted again and again", None)
-        .unwrap();
     sync_all(&[&admin, &bob, &carol]).await;
     let first = newest_key(&carol, &channel);
-    let message = carol.messages(&channel, None, 1).unwrap()[0].id.clone();
     let mut forger = Forger::new(&bob);
-    let ops: Vec<_> = (0..deletes as u64)
+    let ops: Vec<_> = (0..owner_ops as u64)
         .map(|index| {
-            forger.seal_private(
-                &first,
-                crate::private::ops::PrivateOp::OwnerDelete {
-                    id: message.clone(),
-                    position: index + 2,
-                },
-            )
+            let unshared = commitment(&new_channel_key());
+            forger.seal_private(&first, rotation_op(index + 2, index + 2, unshared))
         })
         .collect();
 
@@ -122,16 +118,16 @@ async fn a_member_follows_a_long_chain_of_owner_ops() {
     });
     let state = carol.state();
     let store = &state.store;
-    assert_eq!(store.next_position(&channel).unwrap(), deletes as u64 + 2);
+    assert_eq!(store.next_position(&channel).unwrap(), owner_ops as u64 + 2);
 
     let ((), rebuild) = timed(|| {
         store
             .atomically(|store| store.rebuild_views(carol.apply_context()))
             .unwrap()
     });
-    assert_eq!(store.next_position(&channel).unwrap(), deletes as u64 + 2);
+    assert_eq!(store.next_position(&channel).unwrap(), owner_ops as u64 + 2);
     println!(
-        "owner chain: {deletes} owner ops under one key: received in {}, rebuild {}",
+        "owner chain: {owner_ops} owner ops under one key: received in {}, rebuild {}",
         ms(receive),
         ms(rebuild)
     );

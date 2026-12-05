@@ -316,14 +316,10 @@ impl Store {
         let author = &verified.author;
         let mut applied = Applied::default();
         match &body.op {
-            PrivateOp::Leave | PrivateOp::LeaveWithSiblings { .. } => {
+            PrivateOp::Leave { siblings } => {
                 let origin = Origin {
                     author,
                     seq: verified.seq,
-                };
-                let siblings: &[DeviceCut] = match &body.op {
-                    PrivateOp::LeaveWithSiblings { siblings } => siblings,
-                    _ => &[],
                 };
                 let person = self.person_at(author, verified.epoch)?;
                 let mut device_ends = siblings.to_vec();
@@ -352,11 +348,13 @@ impl Store {
                 applied.changes.push(Change::Channels);
             }
             PrivateOp::Content(op) => applied.extend(self.apply_content(verified, op.clone())?),
-            PrivateOp::OwnerDeleteMessage { id } => {
+            PrivateOp::OwnerDelete { id } => {
                 applied.extend(self.apply_content(verified, Op::Delete { id: id.clone() })?);
             }
             PrivateOp::Joined => applied.changes.push(Change::Channels),
-            _ => applied.extend(self.apply_owner_op(verified, body)?),
+            PrivateOp::Create { .. } | PrivateOp::Owner { .. } => {
+                applied.extend(self.apply_owner_op(verified, body)?);
+            }
         }
         Ok(applied)
     }
@@ -421,7 +419,7 @@ fn may_settle_now(settling: Settling, op: &PrivateOp) -> bool {
     match settling {
         Settling::Nothing => false,
         Settling::OwnerOps => op.is_owner_op(),
-        Settling::Leaves => op.is_owner_op() || op.is_leave(),
+        Settling::Leaves => op.is_owner_op() || matches!(op, PrivateOp::Leave { .. }),
         Settling::Everything => true,
     }
 }

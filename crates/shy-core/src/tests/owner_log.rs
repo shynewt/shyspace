@@ -3,6 +3,7 @@
 //! `private/owner_chain.rs`).
 
 use super::{
+    forged_ops::{add_op, creation_op, first_members, rotation_op},
     private_attacks::{forged_grant, four_members, members_of, message, newest_key, owner},
     support::*,
 };
@@ -24,17 +25,6 @@ pub(super) fn op_at(member: &Workspace, channel: &str, position: u64) -> (iroh::
         .position_origin(channel, position)
         .unwrap()
         .unwrap()
-}
-
-/// The owner op that took `position`, opened.
-pub(super) fn owner_op_at(member: &Workspace, channel: &str, position: u64) -> PrivateOp {
-    let index = usize::try_from(position - 1).unwrap();
-    let state = member.state();
-    let mut opened = state
-        .store
-        .opened_owner_ops(channel, member.apply_context())
-        .unwrap();
-    opened.swap_remove(index).1.op
 }
 
 fn op_of(envelope: &Envelope, author: &Workspace) -> (iroh::PublicKey, u64) {
@@ -77,30 +67,9 @@ async fn a_devices_earliest_op_for_a_position_wins_even_when_it_opens_last() {
     let mut forger = Forger::new(&bob);
     let ops = [
         forger.seal(forged_grant(&bob, &dave, &channel, 2, second.key)),
-        forger.seal_private(
-            &first,
-            PrivateOp::Rotate {
-                generation: 2,
-                commitment: commitment(&second.key),
-                position: 2,
-            },
-        ),
-        forger.seal_private(
-            &second,
-            PrivateOp::Add {
-                invitee: invitee(&erin, &bob),
-                from_generation: 2,
-                position: 3,
-            },
-        ),
-        forger.seal_private(
-            &first,
-            PrivateOp::Add {
-                invitee: invitee(&gus, &bob),
-                from_generation: 2,
-                position: 3,
-            },
-        ),
+        forger.seal_private(&first, rotation_op(2, 2, commitment(&second.key))),
+        forger.seal_private(&second, add_op(3, invitee(&erin, &bob), 2)),
+        forger.seal_private(&first, add_op(3, invitee(&gus, &bob), 2)),
     ];
     for envelope in &ops {
         carol.receive(envelope.clone()).unwrap();
@@ -134,14 +103,7 @@ async fn a_rotated_channel() -> ([Workspace; 4], String, StoredKey, Envelope) {
         .unwrap();
     sync_all(&[&admin, &bob, &carol, &dave]).await;
     let first = newest_key(&bob, &channel);
-    let rotation = Forger::new(&bob).seal_private(
-        &first,
-        PrivateOp::Rotate {
-            generation: 2,
-            commitment: commitment(&new_channel_key()),
-            position: 2,
-        },
-    );
+    let rotation = Forger::new(&bob).seal_private(&first, rotation_op(2, 2, commitment(&new_channel_key())));
     carol.receive(rotation.clone()).unwrap();
     carol.finish_view_work().unwrap();
     assert_eq!(op_at(&carol, &channel, 2), op_of(&rotation, &bob));
@@ -171,14 +133,7 @@ fn assert_void_without_rebuild(
 #[tokio::test(flavor = "multi_thread")]
 async fn another_devices_op_for_a_taken_position_is_void() {
     let ([_admin, bob, carol, dave], channel, first, rotation) = a_rotated_channel().await;
-    let by_dave = Forger::new(&dave).seal_private(
-        &first,
-        PrivateOp::Rotate {
-            generation: 2,
-            commitment: commitment(&new_channel_key()),
-            position: 2,
-        },
-    );
+    let by_dave = Forger::new(&dave).seal_private(&first, rotation_op(2, 2, commitment(&new_channel_key())));
     assert!(by_dave.seq < rotation.seq, "earlier in its own log");
     assert_void_without_rebuild(&carol, &channel, 2, op_of(&rotation, &bob), by_dave);
 }
@@ -189,14 +144,7 @@ async fn a_later_op_of_the_same_device_for_a_taken_position_is_void() {
     let ([_admin, bob, carol, _dave], channel, first, rotation) = a_rotated_channel().await;
     let mut forger = Forger::new(&bob);
     forger.seal_private(&first, PrivateOp::Content(message(&bob, &channel, "skipped")));
-    let later = forger.seal_private(
-        &first,
-        PrivateOp::Rotate {
-            generation: 2,
-            commitment: commitment(&new_channel_key()),
-            position: 2,
-        },
-    );
+    let later = forger.seal_private(&first, rotation_op(2, 2, commitment(&new_channel_key())));
     assert!(later.seq > rotation.seq);
     assert_void_without_rebuild(&carol, &channel, 2, op_of(&rotation, &bob), later);
 }
@@ -215,22 +163,8 @@ async fn an_earlier_op_under_a_key_its_position_announced_is_void() {
     let second = next_key(&channel, 2);
     let mut forger = Forger::new(&bob);
     let grant = forger.seal(forged_grant(&bob, &carol, &channel, 2, second.key));
-    let early = forger.seal_private(
-        &second,
-        PrivateOp::Rotate {
-            generation: 3,
-            commitment: commitment(&new_channel_key()),
-            position: 2,
-        },
-    );
-    let rotation = forger.seal_private(
-        &first,
-        PrivateOp::Rotate {
-            generation: 2,
-            commitment: commitment(&second.key),
-            position: 2,
-        },
-    );
+    let early = forger.seal_private(&second, rotation_op(2, 3, commitment(&new_channel_key())));
+    let rotation = forger.seal_private(&first, rotation_op(2, 2, commitment(&second.key)));
     carol.receive(grant).unwrap();
     carol.receive(early).unwrap();
     for _ in 0..2 {
@@ -377,21 +311,17 @@ async fn a_chain_whose_keys_arrive_backwards_settles_and_rebuilds_the_same() {
     assert!(carol.state().store.holds_newest_key(&channel).unwrap());
 }
 
-/// A numbered owner op at position 0 is void, from anyone, whether it
-/// arrives at once or waits behind an owed rebuild.
+/// An owner op at position 0 is void, from anyone, whether it arrives at
+/// once or waits behind an owed rebuild.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_numbered_owner_op_at_position_zero_is_void() {
+async fn an_owner_op_at_position_zero_is_void() {
     let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
     let channel = bob
         .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
         .unwrap();
     sync_all(&[&admin, &bob, &carol, &dave]).await;
     let key = newest_key(&carol, &channel);
-    let rotate_at_zero = || PrivateOp::Rotate {
-        generation: 2,
-        commitment: commitment(&new_channel_key()),
-        position: 0,
-    };
+    let rotate_at_zero = || rotation_op(0, 2, commitment(&new_channel_key()));
 
     let mut forger = Forger::new(&dave);
     carol
@@ -425,14 +355,7 @@ async fn an_owner_op_from_someone_else_waiting_for_a_key_doesnt_stop_the_key() {
 
     let mut owner = Forger::new(&bob);
     carol
-        .receive(owner.seal_private(
-            &first,
-            PrivateOp::Rotate {
-                generation: 2,
-                commitment: commitment(&second.key),
-                position: 2,
-            },
-        ))
+        .receive(owner.seal_private(&first, rotation_op(2, 2, commitment(&second.key))))
         .unwrap();
     carol
         .receive(Forger::new(&dave).seal_private(
@@ -464,8 +387,14 @@ async fn a_creation_naming_a_member_twice_is_void_and_holds_nothing_up() {
     sync_all(&[&admin, &bob, &carol, &dave]).await;
     let key = new_channel_key();
     let invitees = vec![invitee(&carol, &bob), invitee(&carol, &bob)];
-    let channel =
-        crate::private::ids::private_channel_id(&bob.me(), &commitment(&key), "twice", &invitees).unwrap();
+    let channel = crate::private::ids::private_channel_id(
+        &bob.me(),
+        &commitment(&key),
+        "twice",
+        &[],
+        &first_members(&invitees),
+    )
+    .unwrap();
     let first = StoredKey {
         channel: channel.clone(),
         generation: 1,
@@ -476,14 +405,7 @@ async fn a_creation_naming_a_member_twice_is_void_and_holds_nothing_up() {
         .receive(forger.seal(forged_grant(&bob, &carol, &channel, 1, key)))
         .unwrap();
     carol
-        .receive(forger.seal_private(
-            &first,
-            PrivateOp::Create {
-                name: "twice".into(),
-                commitment: commitment(&key),
-                members: invitees,
-            },
-        ))
+        .receive(forger.seal_private(&first, creation_op("twice", commitment(&key), &invitees)))
         .unwrap();
 
     assert!(
@@ -568,22 +490,8 @@ async fn a_member_who_gets_a_new_key_late_waits_then_settles() {
     let mut forger = Forger::new(&bob);
     let ops = [
         forger.seal(forged_grant(&bob, &dave, &channel, 2, second.key)),
-        forger.seal_private(
-            &first,
-            PrivateOp::Rotate {
-                generation: 2,
-                commitment: commitment(&second.key),
-                position: 2,
-            },
-        ),
-        forger.seal_private(
-            &second,
-            PrivateOp::Add {
-                invitee: invitee(&erin, &bob),
-                from_generation: 2,
-                position: 3,
-            },
-        ),
+        forger.seal_private(&first, rotation_op(2, 2, commitment(&second.key))),
+        forger.seal_private(&second, add_op(3, invitee(&erin, &bob), 2)),
     ];
     for envelope in &ops {
         carol.receive(envelope.clone()).unwrap();
@@ -602,8 +510,8 @@ async fn a_member_who_gets_a_new_key_late_waits_then_settles() {
     assert!(!carol.state().store.has_view_rebuild_pending().unwrap());
 }
 
-/// A person with a linked device writes owner ops listing device cuts, as
-/// their numbered ones no longer count; those count as usual.
+/// An owner with a linked device changes who is in the channel as one with
+/// a single device does.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_owner_with_a_linked_device_writes_owner_ops_listing_devices() {
     let (root, bucket, admin, bob, carol, dave) = four_members().await;
@@ -616,29 +524,6 @@ async fn an_owner_with_a_linked_device_writes_owner_ops_listing_devices() {
     sync_all(&[&admin, &bob, &carol, &dave]).await;
 
     assert!(members_of(&carol, &channel).contains(&dave.my_id()));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_numbered_owner_op_from_a_person_with_a_linked_device_doesnt_count() {
-    let (root, bucket, admin, bob, carol, dave) = four_members().await;
-    let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
-    sync_all(&[&admin, &bob, &carol, &dave]).await;
-    let _phone = link_device(&admin, &bob, &root.path().join("bobs-phone"), &bucket).await;
-    sync_all(&[&admin, &bob, &carol, &dave]).await;
-    let key = newest_key(&carol, &channel);
-
-    carol
-        .receive(Forger::new(&bob).seal_private(
-            &key,
-            PrivateOp::Add {
-                invitee: invitee(&dave, &bob),
-                from_generation: 1,
-                position: 2,
-            },
-        ))
-        .unwrap();
-
-    assert!(!members_of(&carol, &channel).contains(&dave.my_id()));
 }
 
 /// An owner with a linked device deletes others' messages, as one with a
@@ -833,14 +718,7 @@ async fn a_message_under_a_key_announced_late_counts(order: [usize; 3]) {
     let second = next_key(&channel, 2);
     let mut owner = Forger::new(&bob);
     let grant = owner.seal(forged_grant(&bob, &dave, &channel, 2, second.key));
-    let rotate = owner.seal_private(
-        &first,
-        PrivateOp::Rotate {
-            generation: 2,
-            commitment: commitment(&second.key),
-            position: 2,
-        },
-    );
+    let rotate = owner.seal_private(&first, rotation_op(2, 2, commitment(&second.key)));
     let message = Forger::new(&carol).seal_private(
         &second,
         PrivateOp::Content(message(&carol, &channel, "under the new key")),
@@ -956,28 +834,4 @@ async fn a_refused_removal_leaves_no_key_granted() {
         "nothing was written"
     );
     assert!(members_of(&bob, &channel).contains(&carol.my_id()));
-}
-
-/// An owner op in a form no release wrote counts for nothing and doesn't
-/// wait, from the channel's managing device too.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_owner_op_in_a_retired_form_counts_for_nothing() {
-    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
-    let channel = bob
-        .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
-        .unwrap();
-    sync_all(&[&admin, &bob, &carol, &dave]).await;
-    let key = newest_key(&carol, &channel);
-    let members = members_of(&carol, &channel);
-
-    carol
-        .receive(Forger::new(&bob).seal_private(&key, PrivateOp::RetiredOwnerForm))
-        .unwrap();
-
-    {
-        let state = carol.state();
-        assert!(state.store.waiting_in(&channel).unwrap().is_empty());
-        assert_eq!(state.store.next_position(&channel).unwrap(), 2);
-    }
-    assert_eq!(members_of(&carol, &channel), members);
 }

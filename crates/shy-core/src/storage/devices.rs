@@ -275,18 +275,6 @@ impl Store {
         )? && !self.is_linked_device_at(key, epoch)?)
     }
 
-    /// Whether `person` had a device linked to them in `epoch`.
-    pub fn has_linked_device_at(&self, person: &PublicKey, epoch: u64) -> Result<bool> {
-        self.exists(
-            "SELECT 1 FROM devices WHERE person = ? AND added_epoch <= ?",
-            params![person.as_bytes(), epoch],
-        )
-    }
-
-    pub fn has_devices(&self) -> Result<bool> {
-        self.exists("SELECT 1 FROM devices LIMIT 1", [])
-    }
-
     /// Notes the epoch this device joined at (or created the workspace in).
     pub fn record_joined_epoch(&self, epoch: u64) -> Result<()> {
         self.set_meta(JOINED_EPOCH_META, &epoch.to_le_bytes())

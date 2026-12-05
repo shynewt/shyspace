@@ -4,7 +4,7 @@
 //! rules say about a linked device's ops at given seqs.
 
 use super::{
-    owner_log::{invitee, op_at, owner_op_at},
+    owner_log::{invitee, op_at},
     private_attacks::{four_members, newest_key},
     support::*,
 };
@@ -49,25 +49,15 @@ async fn a_siblings_ops_count_only_after_its_cut_in_the_add() {
     assert!(is_covered(&bob, &channel, &phone, listed + 1, 1));
 }
 
-/// A channel made before anyone linked a device (its creation and adds in
-/// the old numbered form, as an earlier version wrote them) takes in a
-/// device its members link later, from its first op, with nobody adding
-/// them again; a rebuild, as an upgrade brings, agrees.
+/// A channel made before anyone linked a device (its creation and adds
+/// listing no devices) takes in a device its members link later, from its
+/// first op, with nobody adding them again; a rebuild agrees.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_linked_after_the_add_counts_from_its_first_op() {
     let (root, bucket, admin, bob, carol, dave) = four_members().await;
     let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
     bob.add_to_private_channel(&channel, &dave.my_id()).unwrap();
     sync_all(&[&admin, &bob, &carol, &dave]).await;
-    for position in [1, 2] {
-        assert!(
-            matches!(
-                owner_op_at(&bob, &channel, position),
-                PrivateOp::Create { .. } | PrivateOp::Add { .. }
-            ),
-            "written in the old form"
-        );
-    }
 
     let carols_phone = link_device(&admin, &carol, &root.path().join("carols-phone"), &bucket).await;
     let daves_phone = link_device(&admin, &dave, &root.path().join("daves-phone"), &bucket).await;
@@ -210,7 +200,7 @@ async fn an_old_owner_cannot_delete_after_handing_over() {
     let id = carol.messages(&channel, None, 10).unwrap()[0].id.clone();
     let key = newest_key(&carol, &channel);
     carol
-        .receive(Forger::new(&bob).seal_private(&key, PrivateOp::OwnerDeleteMessage { id }))
+        .receive(Forger::new(&bob).seal_private(&key, PrivateOp::OwnerDelete { id }))
         .unwrap();
     assert_eq!(
         carol.messages(&channel, None, 10).unwrap().len(),
@@ -404,9 +394,7 @@ async fn ownership_cuts_follow_each_owner_device() {
     );
 }
 
-/// A numbered hand-over (written before anyone linked a device) starts the
-/// new owner's device from its first op; a device linked after an
-/// ownership ended holds none of it.
+/// A device linked after an ownership ended holds none of it.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_ended_ownership_holds_no_device_linked_after_it() {
     let (root, bucket, admin, bob, carol, dave) = four_members().await;
@@ -415,11 +403,8 @@ async fn an_ended_ownership_holds_no_device_linked_after_it() {
         .unwrap();
     bob.hand_over_private_channel(&channel, &carol.my_id()).unwrap();
     sync_all(&[&admin, &bob, &carol, &dave]).await;
-    assert!(
-        matches!(owner_op_at(&dave, &channel, 2), PrivateOp::HandOver { .. }),
-        "a numbered hand-over"
-    );
-    assert!(owned(&dave, &channel, &carol, 1));
+    let carols_next = dave.state().store.last_seq(&carol.me()).unwrap() + 1;
+    assert!(owned(&dave, &channel, &carol, carols_next));
 
     let phone = link_device(&admin, &bob, &root.path().join("bobs-phone"), &bucket).await;
     sync_all(&[&admin, &bob, &carol, &dave, &phone]).await;

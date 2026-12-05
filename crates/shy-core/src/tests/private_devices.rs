@@ -2,6 +2,7 @@
 //! acts as the person.
 
 use super::{
+    forged_ops::add_op,
     private_attacks::{
         forged_grant, forged_rotation, four_members, members_of, newest_key, own_last_seq, owner,
     },
@@ -12,7 +13,7 @@ use crate::{
     ops::Envelope,
     private::{
         crypto::{commitment, new_channel_key},
-        ids::private_channel_id_listing_devices,
+        ids::private_channel_id,
         ops::{DeviceCut, FirstMember, Invitee, OwnerChange, PrivateOp},
     },
     storage::StoredKey,
@@ -487,19 +488,7 @@ async fn owner_ops_forged_by_a_device_not_managing_never_count() {
     };
     let mut forger = Forger::new(&phone);
     let forged = [
-        PrivateOp::Add {
-            invitee,
-            from_generation: 1,
-            position,
-        },
-        PrivateOp::Owner {
-            position,
-            change: OwnerChange::Add {
-                invitee,
-                from_generation: 1,
-                siblings: Vec::new(),
-            },
-        },
+        add_op(position, invitee, 1),
         PrivateOp::Owner {
             position,
             change: OwnerChange::HandOver {
@@ -730,8 +719,7 @@ async fn a_creation_that_leaves_out_the_first_device_counts_it_from_its_first_op
         },
         siblings: Vec::new(),
     }];
-    let channel =
-        private_channel_id_listing_devices(&phone.me(), &commitment(&key), "plans", &[], &members).unwrap();
+    let channel = private_channel_id(&phone.me(), &commitment(&key), "plans", &[], &members).unwrap();
     let first = StoredKey {
         channel: channel.clone(),
         generation: 1,
@@ -743,7 +731,7 @@ async fn a_creation_that_leaves_out_the_first_device_counts_it_from_its_first_op
         forger.seal(forged_grant(&phone, &bob, &channel, 1, key)),
         forger.seal_private(
             &first,
-            PrivateOp::CreateWithDevices {
+            PrivateOp::Create {
                 name: "plans".into(),
                 commitment: commitment(&key),
                 creator_siblings: Vec::new(),

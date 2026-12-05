@@ -23,7 +23,7 @@ use iroh::PublicKey;
 
 use super::{
     crypto::{Slot, key_hint, open},
-    ops::{PrivateBody, PrivateOp},
+    ops::{OwnerChange, PrivateBody, PrivateOp},
     owner_log::{OwnerFacts, Verdict},
 };
 use crate::{
@@ -87,7 +87,13 @@ impl Store {
         for earlier in &candidates[..rank] {
             let may_still_claim = !self.is_person_removal_settled(earlier)?
                 || self.has_waiting_owner_op(channel, earlier, position, context, |op| {
-                    matches!(op, PrivateOp::Succeed { .. })
+                    matches!(
+                        op,
+                        PrivateOp::Owner {
+                            change: OwnerChange::Claim { .. },
+                            ..
+                        }
+                    )
                 })?;
             if may_still_claim {
                 return Ok(Verdict::Wait);
@@ -142,9 +148,7 @@ impl Store {
             let is_announced_before = self
                 .generation_position(channel, body.generation)?
                 .is_some_and(|announced_at| announced_at < position);
-            // Judged in its numbered form, so a claim listing devices is a claim.
-            let (numbered, _) = body.op.as_numbered();
-            if numbered.position() == Some(position) && kind(&numbered) && is_announced_before {
+            if body.op.position() == Some(position) && kind(&body.op) && is_announced_before {
                 return Ok(true);
             }
         }

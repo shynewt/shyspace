@@ -7,6 +7,7 @@ mod drafts;
 mod editing;
 mod file_attacks;
 mod files;
+mod forged_ops;
 mod forks;
 mod hardening;
 mod huddle_ring;

@@ -1,7 +1,7 @@
 //! A private channel whose owner is removed from the workspace passes to the
 //! member its owner added earliest, the same on every device.
 
-use super::support::*;
+use super::{forged_ops::claim_op, support::*};
 use crate::{
     Workspace,
     private::ops::{DeviceCut, OwnerChange, PrivateOp},
@@ -143,8 +143,7 @@ async fn a_claim_from_someone_not_next_in_line_never_counts() {
     admin.remove_member(&bob.my_id()).await.unwrap();
     sync_all(&[&admin, &dave]).await;
     // Written after the removal, so only the order of succession stops it.
-    let jumping_the_queue =
-        Forger::new(&dave).seal_private(&newest_key(&dave, &channel), PrivateOp::Succeed { position });
+    let jumping_the_queue = Forger::new(&dave).seal_private(&newest_key(&dave, &channel), claim_op(position));
 
     carol.receive(jumping_the_queue).unwrap();
     sync_all(&[&admin, &carol]).await;
@@ -165,14 +164,8 @@ async fn a_claim_planted_before_the_owner_was_removed_never_counts() {
     let key = newest_key(&carol, &channel);
     let mut forger = Forger::new(&carol);
     let planted = [
-        forger.seal_private(&key, PrivateOp::Succeed { position }),
-        forger.seal_private(
-            &key,
-            PrivateOp::OwnerDelete {
-                id: channel.clone(),
-                position: position + 1,
-            },
-        ),
+        forger.seal_private(&key, claim_op(position)),
+        forger.seal_private(&key, PrivateOp::OwnerDelete { id: channel.clone() }),
     ];
     for envelope in &planted {
         admin.receive(envelope.clone()).unwrap();
@@ -248,13 +241,8 @@ async fn a_rebuild_lets_the_removed_owner_s_last_change_beat_a_claim_for_its_pos
         .channel_keys(Some(&channel))
         .unwrap()
         .remove(0);
-    dave.receive(Forger::new(&carol).seal_private(
-        &key_then,
-        PrivateOp::Succeed {
-            position: bobs_last_position,
-        },
-    ))
-    .unwrap();
+    dave.receive(Forger::new(&carol).seal_private(&key_then, claim_op(bobs_last_position)))
+        .unwrap();
 
     dave.state().store.rebuild_views(dave.apply_context()).unwrap();
 
@@ -273,8 +261,7 @@ async fn someone_the_owner_removed_from_the_channel_cannot_take_over() {
     let position = next_position(&dave, &channel);
     admin.remove_member(&bob.my_id()).await.unwrap();
     sync_all(&[&admin, &carol]).await;
-    let claim =
-        Forger::new(&carol).seal_private(&newest_key(&carol, &channel), PrivateOp::Succeed { position });
+    let claim = Forger::new(&carol).seal_private(&newest_key(&carol, &channel), claim_op(position));
 
     dave.receive(claim).unwrap();
     sync_all(&[&admin, &dave]).await;
@@ -403,7 +390,7 @@ async fn an_earlier_waiting_claim_holds_a_later_one_back(
     let claim = |member: &Workspace, siblings: Vec<DeviceCut>| {
         let (epoch, epoch_key) = current_key(&admin);
         let op = match siblings.is_empty() {
-            true => PrivateOp::Succeed { position },
+            true => claim_op(position),
             false => PrivateOp::Owner {
                 position,
                 change: OwnerChange::Claim { siblings },

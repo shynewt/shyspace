@@ -6,15 +6,14 @@ use iroh::PublicKey;
 
 use super::{
     crypto::Commitment,
-    ops::{DeviceCut, FirstMember, Invitee},
+    ops::{DeviceCut, FirstMember},
 };
 use crate::ops::{EntityId, new_owned_id};
 
 const CHANNEL_PREFIX: &str = "p:";
 const DM_PREFIX: &str = "dm:";
 const DM_ID_CONTEXT: &str = "shyspace dm id v1";
-const CHANNEL_ID_CONTEXT: &str = "shyspace private channel id v1";
-const CHANNEL_ID_LISTING_DEVICES_CONTEXT: &str = "shyspace private channel id listing devices v1";
+const CHANNEL_ID_CONTEXT: &str = "shyspace private channel id listing devices v1";
 /// Hex characters of the creator's key at the start of a channel id, as in
 /// owned ids.
 const CREATOR_PREFIX_HEX: usize = 32;
@@ -28,23 +27,9 @@ pub enum PrivateKind {
 }
 
 /// A private channel's id names its creator and commits to how it starts
-/// (its first key, name and members), so only one creation can count.
+/// (its first key, name, and first members with everyone's other devices),
+/// so only one creation can count.
 pub fn private_channel_id(
-    creator: &PublicKey,
-    commitment: &Commitment,
-    name: &str,
-    members: &[Invitee],
-) -> Result<EntityId> {
-    let start = blake3::derive_key(
-        CHANNEL_ID_CONTEXT,
-        &postcard::to_stdvec(&(commitment, name, members))?,
-    );
-    Ok(channel_id(creator, &start))
-}
-
-/// The id of a creation listing devices: like [`private_channel_id`], but
-/// committing to the device lists too.
-pub fn private_channel_id_listing_devices(
     creator: &PublicKey,
     commitment: &Commitment,
     name: &str,
@@ -52,7 +37,7 @@ pub fn private_channel_id_listing_devices(
     members: &[FirstMember],
 ) -> Result<EntityId> {
     let start = blake3::derive_key(
-        CHANNEL_ID_LISTING_DEVICES_CONTEXT,
+        CHANNEL_ID_CONTEXT,
         &postcard::to_stdvec(&(commitment, name, creator_siblings, members))?,
     );
     Ok(channel_id(creator, &start))
@@ -130,7 +115,7 @@ mod tests {
     use crate::ops::is_owned_by;
 
     fn channel_of(creator: &PublicKey) -> EntityId {
-        private_channel_id(creator, &[7; 32], "plans", &[]).unwrap()
+        private_channel_id(creator, &[7; 32], "plans", &[], &[]).unwrap()
     }
 
     #[test]
@@ -156,8 +141,14 @@ mod tests {
         let channel = channel_of(&ada);
         assert!(is_creator_of(&channel, &ada));
         assert!(!is_creator_of(&channel, &bob));
-        assert_ne!(channel, private_channel_id(&ada, &[8; 32], "plans", &[]).unwrap());
-        assert_ne!(channel, private_channel_id(&ada, &[7; 32], "other", &[]).unwrap());
+        assert_ne!(
+            channel,
+            private_channel_id(&ada, &[8; 32], "plans", &[], &[]).unwrap()
+        );
+        assert_ne!(
+            channel,
+            private_channel_id(&ada, &[7; 32], "other", &[], &[]).unwrap()
+        );
         let message = new_private_message_id(&channel, &bob);
         assert!(is_owned_by(&message, &bob));
         assert!(!is_owned_by(&message, &ada));

@@ -11,7 +11,7 @@ use anyhow::{Result, bail};
 use super::{
     crypto::commitment,
     ids::{PrivateKind, is_message_in, private_kind},
-    ops::{PrivateBody, PrivateOp, is_bounded_list},
+    ops::{DeviceCut, PrivateBody, PrivateOp, is_bounded_list},
     owner_log::Verdict,
 };
 use crate::{
@@ -46,7 +46,7 @@ impl Store {
         context: ApplyContext<'_>,
     ) -> Result<Verdict> {
         let channel = body.channel.as_str();
-        if body.op.is_creation() {
+        if let PrivateOp::Create { .. } = body.op {
             return self.judge_owner_op(verified, body, key, context);
         }
         // The key is told by its commitment, not its generation number.
@@ -61,16 +61,14 @@ impl Store {
         }
         let membership = self.judge_membership(verified, channel, key.generation)?;
         match &body.op {
-            PrivateOp::LeaveWithSiblings { siblings } if !is_bounded_list(siblings) => {
+            PrivateOp::Leave { siblings } if !is_bounded_list(siblings) => {
                 Ok(Verdict::Void("a device list too long, or naming a device twice"))
             }
-            PrivateOp::Leave | PrivateOp::LeaveWithSiblings { .. }
-                if self.leaves_out_first_device(verified, &body.op)? =>
-            {
+            PrivateOp::Leave { siblings } if self.leaves_out_first_device(verified, siblings)? => {
                 Ok(Verdict::Void("a leave leaving out its person's first device"))
             }
-            PrivateOp::Leave | PrivateOp::LeaveWithSiblings { .. } | PrivateOp::Joined => Ok(membership),
-            PrivateOp::OwnerDeleteMessage { id } => Ok(match membership {
+            PrivateOp::Leave { .. } | PrivateOp::Joined => Ok(membership),
+            PrivateOp::OwnerDelete { id } => Ok(match membership {
                 Verdict::Apply if id != channel && !is_message_in(id, channel) => {
                     Verdict::Void("a delete outside the channel")
                 }
@@ -83,8 +81,7 @@ impl Store {
                 Verdict::Apply => self.judge_content(channel, verified, op, PrivateKind::Channel),
                 other => Ok(other),
             },
-            PrivateOp::RetiredOwnerForm => Ok(Verdict::Void("a form of owner op no version writes")),
-            _ => bail!("an owner op judged by membership"),
+            PrivateOp::Create { .. } | PrivateOp::Owner { .. } => bail!("an owner op judged by membership"),
         }
     }
 
@@ -105,15 +102,12 @@ impl Store {
     /// Whether a leave from a linked device fails to list its person's first
     /// device while that device is current: the person's own time ends at
     /// that device's cut.
-    fn leaves_out_first_device(&self, verified: &VerifiedOp, leave: &PrivateOp) -> Result<bool> {
+    fn leaves_out_first_device(&self, verified: &VerifiedOp, siblings: &[DeviceCut]) -> Result<bool> {
         let person = self.person_at(&verified.author, verified.epoch)?;
         if person == verified.author {
             return Ok(false);
         }
-        let is_listed = matches!(
-            leave,
-            PrivateOp::LeaveWithSiblings { siblings } if siblings.iter().any(|cut| cut.device == person)
-        );
+        let is_listed = siblings.iter().any(|cut| cut.device == person);
         Ok(!is_listed && self.was_member_at(verified.epoch, &person)?)
     }
 

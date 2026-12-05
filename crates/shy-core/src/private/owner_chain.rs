@@ -15,7 +15,7 @@ use super::{
     owner_log::{OwnerEffect, People, Verdict, Writing, judge_creation, judge_owner_change, owner_effects},
 };
 use crate::{
-    ops::{Op, VerifiedOp},
+    ops::VerifiedOp,
     storage::{Applied, ApplyContext, Origin, Store, StoredKey},
     views::Change,
 };
@@ -70,45 +70,27 @@ impl Store {
             person: &person,
             generation: key.generation,
         };
-        if body.op.is_creation() {
+        let PrivateOp::Owner { change, .. } = &body.op else {
             return judge_creation(&facts, channel, writing, &body.op, &commitment(&key.key));
-        }
-        let (op, _) = body.op.as_numbered();
-        if let PrivateOp::Create { .. } = op {
-            return Ok(Verdict::Void("the channel was already started"));
-        }
-        if let PrivateOp::Owner { change, .. } = &body.op
-            && !change.has_bounded_lists()
-        {
+        };
+        if !change.has_bounded_lists() {
             return Ok(Verdict::Void("a device list too long, or naming a device twice"));
-        }
-        if !matches!(body.op, PrivateOp::Owner { .. })
-            && self.has_linked_device_at(&person, verified.epoch)?
-        {
-            return Ok(Verdict::Void(
-                "a numbered owner op from a person with several devices",
-            ));
         }
         if verified.epoch < self.position_epoch(channel, position - 1)? {
             return Ok(Verdict::Void("sealed in an epoch before the op it follows"));
         }
-        if let PrivateOp::Succeed { .. } = op {
+        if let OwnerChange::Claim { .. } = change {
             return self.judge_succession(channel, position, &verified.author, verified.epoch, context);
         }
-        if let PrivateOp::HandOver { to, .. } = &op
-            && !self.was_person_member_at(verified.epoch, to)?
-        {
-            return Ok(Verdict::Void("handed over to someone who isn't in the workspace"));
+        if let OwnerChange::HandOver { to, new_devices, .. } = change {
+            if !self.was_person_member_at(verified.epoch, to)? {
+                return Ok(Verdict::Void("handed over to someone who isn't in the workspace"));
+            }
+            if !self.lists_every_device_of(to, new_devices, verified.epoch)? {
+                return Ok(Verdict::Void("a hand-over leaving out a device of the new owner"));
+            }
         }
-        if let PrivateOp::Owner {
-            change: OwnerChange::HandOver { to, new_devices, .. },
-            ..
-        } = &body.op
-            && !self.lists_every_device_of(to, new_devices, verified.epoch)?
-        {
-            return Ok(Verdict::Void("a hand-over leaving out a device of the new owner"));
-        }
-        judge_owner_change(&facts, channel, writing, &op)
+        judge_owner_change(&facts, writing, position, change)
     }
 
     /// The verdict on an owner op for a position another op took: it
@@ -139,12 +121,11 @@ impl Store {
     pub(super) fn apply_owner_op(&self, verified: &VerifiedOp, body: &PrivateBody) -> Result<Applied> {
         let channel = body.channel.as_str();
         let author = verified.author;
-        let (numbered, listed) = body.op.as_numbered();
         let origin = Origin {
             author: &author,
             seq: verified.seq,
         };
-        if let PrivateOp::Create { .. } = &numbered {
+        if let PrivateOp::Create { .. } = &body.op {
             self.record_private_channel(channel, PrivateKind::Channel, origin)?;
         }
         let effects = owner_effects(
@@ -152,40 +133,34 @@ impl Store {
             author,
             self.person_at(&author, verified.epoch)?,
             verified.seq,
-            &numbered,
-            &listed,
+            &body.op,
             &self.people_at(verified.epoch),
         )?;
         self.apply_owner_effects(channel, &effects, origin, verified.epoch)?;
         let mut applied = Applied::default();
-        match &numbered {
+        match &body.op {
             PrivateOp::Create { name, .. } => {
                 self.show_channel(channel, name, verified)?;
                 applied.changes.push(Change::Channels);
             }
-            PrivateOp::Add { .. } | PrivateOp::HandOver { .. } | PrivateOp::Succeed { .. } => {
-                applied.changes.push(Change::Channels);
-            }
-            PrivateOp::Remove { member, .. } => {
-                for effect in &effects {
-                    if let OwnerEffect::Removal { at_seq, .. } = effect {
-                        applied.needs_rebuild = self.has_applied_after(channel, member, *at_seq)?;
+            PrivateOp::Owner { change, .. } => {
+                if let OwnerChange::Remove { member, .. } = change {
+                    for effect in &effects {
+                        if let OwnerEffect::Removal { at_seq, .. } = effect {
+                            applied.needs_rebuild = self.has_applied_after(channel, member, *at_seq)?;
+                        }
                     }
                 }
-                applied.changes.push(Change::Channels);
+                if !matches!(change, OwnerChange::Rotate { .. }) {
+                    applied.changes.push(Change::Channels);
+                }
             }
-            PrivateOp::Rotate { .. } => {}
-            PrivateOp::OwnerDelete { id, .. } => {
-                applied.extend(self.apply_content(verified, Op::Delete { id: id.clone() })?);
-            }
-            PrivateOp::Leave
+            PrivateOp::OwnerDelete { .. }
+            | PrivateOp::Leave { .. }
             | PrivateOp::Content(_)
-            | PrivateOp::Joined
-            | PrivateOp::RetiredOwnerForm
-            | PrivateOp::Owner { .. }
-            | PrivateOp::CreateWithDevices { .. }
-            | PrivateOp::LeaveWithSiblings { .. }
-            | PrivateOp::OwnerDeleteMessage { .. } => bail!("not a numbered owner op"),
+            | PrivateOp::Joined => {
+                bail!("not an owner op")
+            }
         }
         Ok(applied)
     }
