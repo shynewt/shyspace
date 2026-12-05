@@ -52,6 +52,7 @@ pub use private_members::{Closure, Ending, Membership};
 pub use queries::SearchFilters;
 pub use reading::{PersonalReading, UnreadMention};
 pub use revisions::ItemKind;
+pub use schema::StoreVersionRefusal;
 pub(crate) use schema::{VIEW_RULES, VIEW_RULES_META};
 pub use sealed::WaitingSealed;
 pub use sealing::{CountedKey, SecretKind};

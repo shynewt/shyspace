@@ -9334,14 +9334,16 @@ mod other_versions {
     /// that version lies, and left as it was for that version to open.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_workspace_from_another_version_is_refused_and_left_as_it_was() {
-        for (format, expected) in [
+        for (format, expected, refusal) in [
             (
                 crypto::OP_FORMAT - 1,
                 "made by an older version of shyspace, which this version can't open. Remove it from this device and set it up again.",
+                crate::storage::StoreVersionRefusal::Older,
             ),
             (
                 crypto::OP_FORMAT + 1,
-                "opened by a newer version of shyspace; update shyspace",
+                "opened by a newer version of shyspace. Update shyspace to open it.",
+                crate::storage::StoreVersionRefusal::Newer,
             ),
         ] {
             let (root, bucket, _admin, bob) = admin_and_bob().await;
@@ -9362,6 +9364,11 @@ mod other_versions {
                 assert!(
                     refused.to_string().contains(expected),
                     "{format}, {attempt}: {refused:#}"
+                );
+                assert_eq!(
+                    crate::storage::StoreVersionRefusal::of(&refused),
+                    Some(refusal),
+                    "{format}, {attempt}"
                 );
             }
         }

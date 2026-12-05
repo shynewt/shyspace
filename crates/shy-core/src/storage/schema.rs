@@ -286,10 +286,46 @@ pub(crate) const VIEW_RULES_META: &str = "view_rules";
 /// when the store is made. A store in any other format is refused, never
 /// converted: its log holds ops this version doesn't read.
 pub(crate) const OP_FORMAT_META: &str = "op_format";
-const NEWER_VERSION: &str = "this workspace was opened by a newer version of shyspace; update shyspace";
+const NEWER_VERSION: &str =
+    "This workspace was opened by a newer version of shyspace. Update shyspace to open it.";
 const OLDER_VERSION: &str = "This workspace was made by an older version of shyspace, which this version can't open. Remove it from this device and set it up again.";
 const OTHER_SCHEMA: &str = "This workspace was made by a different version of shyspace. Update shyspace; if it still won't open, remove it from this device and set it up again.";
 const SCHEMA_META: &str = "schema";
+
+/// Why a store from another version of shyspace is refused, so the app can
+/// offer only what helps. Its message says the same in words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreVersionRefusal {
+    /// Made by an older version: only removing it from this device helps.
+    Older,
+    /// Opened by a newer version: updating shyspace opens it.
+    Newer,
+    /// Made by a build with another schema: updating may open it; if not,
+    /// removing it from this device.
+    Different,
+}
+
+impl StoreVersionRefusal {
+    /// The refusal that made opening fail, if one did, under any context.
+    pub fn of(error: &anyhow::Error) -> Option<Self> {
+        error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<Self>())
+            .copied()
+    }
+}
+
+impl std::fmt::Display for StoreVersionRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Older => OLDER_VERSION,
+            Self::Newer => NEWER_VERSION,
+            Self::Different => OTHER_SCHEMA,
+        })
+    }
+}
+
+impl std::error::Error for StoreVersionRefusal {}
 
 /// Above this, a `user_version` is no migration count but the fingerprint
 /// of a build that never shipped.
@@ -308,7 +344,7 @@ fn refuse_newer_rules(db: &Connection) -> Result<()> {
         let [rules] = rules.as_slice() else {
             anyhow::bail!("the stored view rules are damaged");
         };
-        ensure!(*rules <= VIEW_RULES, NEWER_VERSION);
+        ensure!(*rules <= VIEW_RULES, StoreVersionRefusal::Newer);
     }
     Ok(())
 }
@@ -318,8 +354,8 @@ fn refuse_newer_rules(db: &Connection) -> Result<()> {
 /// records its op format; one without is from before that.
 fn refuse_another_op_format(db: &Connection) -> Result<()> {
     let format = stored_op_format(db)?.unwrap_or(0);
-    ensure!(format <= OP_FORMAT, NEWER_VERSION);
-    ensure!(format == OP_FORMAT, OLDER_VERSION);
+    ensure!(format <= OP_FORMAT, StoreVersionRefusal::Newer);
+    ensure!(format == OP_FORMAT, StoreVersionRefusal::Older);
     Ok(())
 }
 
@@ -343,7 +379,10 @@ fn stored(db: &Connection, key: &str) -> Result<Option<Vec<u8>>> {
 fn migrate(db: &mut Connection, migrations: &[&str]) -> Result<()> {
     let applied: i32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let known = i32::try_from(migrations.len())?;
-    ensure!((0..=LARGEST_COUNT).contains(&applied), OTHER_SCHEMA);
+    ensure!(
+        (0..=LARGEST_COUNT).contains(&applied),
+        StoreVersionRefusal::Different
+    );
     let tables: i64 = db.query_row("SELECT COUNT(*) FROM sqlite_master", [], |row| row.get(0))?;
     ensure!(
         applied > 0 || tables == 0,
@@ -351,10 +390,10 @@ fn migrate(db: &mut Connection, migrations: &[&str]) -> Result<()> {
     );
     if applied > 0 {
         refuse_another_op_format(db)?;
-        ensure!(applied <= known, NEWER_VERSION);
+        ensure!(applied <= known, StoreVersionRefusal::Newer);
         let fingerprint = schema_fingerprint(migrations);
         let is_same_schema = stored(db, SCHEMA_META)?.as_deref() == Some(fingerprint.as_slice());
-        ensure!(is_same_schema, OTHER_SCHEMA);
+        ensure!(is_same_schema, StoreVersionRefusal::Different);
         return Ok(());
     }
     let transaction = db.transaction()?;
@@ -428,6 +467,11 @@ mod tests {
             let error = create_or_migrate(&mut db).unwrap_err();
 
             assert!(error.to_string().contains("set it up again"), "{case}: {error}");
+            assert_eq!(
+                StoreVersionRefusal::of(&error),
+                Some(StoreVersionRefusal::Different),
+                "{case}"
+            );
             assert_eq!(version(&db), made_with, "{case}: left as it was");
         }
     }
@@ -442,6 +486,10 @@ mod tests {
         let error = create_or_migrate(&mut db).unwrap_err();
 
         assert!(error.to_string().contains("set it up again"), "{error}");
+        assert_eq!(
+            StoreVersionRefusal::of(&error),
+            Some(StoreVersionRefusal::Different)
+        );
     }
 
     #[test]
@@ -453,7 +501,8 @@ mod tests {
 
         let error = create_or_migrate(&mut db).unwrap_err();
 
-        assert!(error.to_string().contains("update shyspace"), "{error}");
+        assert!(error.to_string().contains("Update shyspace"), "{error}");
+        assert_eq!(StoreVersionRefusal::of(&error), Some(StoreVersionRefusal::Newer));
         assert_eq!(
             version(&db),
             i32::try_from(newer.len()).unwrap(),
@@ -491,7 +540,12 @@ mod tests {
 
             let error = create_or_migrate(&mut db).unwrap_err();
 
-            assert!(error.to_string().contains("update shyspace"), "{key}: {error}");
+            assert!(error.to_string().contains("Update shyspace"), "{key}: {error}");
+            assert_eq!(
+                StoreVersionRefusal::of(&error),
+                Some(StoreVersionRefusal::Newer),
+                "{key}"
+            );
             assert_eq!(meta(&db, key).as_deref(), Some(value), "left as it was");
         }
     }
@@ -506,6 +560,7 @@ mod tests {
             let error = create_or_migrate(&mut db).unwrap_err();
 
             assert!(error.to_string().contains("damaged"), "{key}: {error}");
+            assert_eq!(StoreVersionRefusal::of(&error), None, "{key}");
         }
     }
 
@@ -547,6 +602,11 @@ mod tests {
 
             assert_eq!(error.to_string(), OLDER_VERSION, "{case}");
             assert_eq!(
+                StoreVersionRefusal::of(&error),
+                Some(StoreVersionRefusal::Older),
+                "{case}"
+            );
+            assert_eq!(
                 meta(&db, OP_FORMAT_META).as_deref(),
                 format,
                 "{case}: left as it was"
@@ -564,7 +624,11 @@ mod tests {
             let error = create_or_migrate(&mut db).unwrap_err();
 
             let message = error.to_string();
-            assert!(!message.contains("update shyspace"), "{unknown}: {message}");
+            assert_eq!(
+                StoreVersionRefusal::of(&error),
+                Some(StoreVersionRefusal::Different),
+                "{unknown}: {message}"
+            );
             assert!(message.contains("set it up again"), "{unknown}: {message}");
             assert_eq!(version(&db), unknown, "left as it was");
         }
@@ -582,5 +646,16 @@ mod tests {
             error.to_string().contains("isn't a shyspace workspace"),
             "{error}"
         );
+        assert_eq!(StoreVersionRefusal::of(&error), None);
+    }
+
+    #[test]
+    fn a_refusal_is_told_apart_under_any_context() {
+        let error = anyhow::Error::new(StoreVersionRefusal::Older)
+            .context("opening the store")
+            .context("opening a workspace");
+
+        assert_eq!(StoreVersionRefusal::of(&error), Some(StoreVersionRefusal::Older));
+        assert_eq!(StoreVersionRefusal::of(&anyhow::anyhow!("{error:#}")), None);
     }
 }
