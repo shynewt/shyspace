@@ -45,23 +45,7 @@ const OVERSIZED_GENERATION_META: &str = "recovery_oversized_generation";
 /// How large the last snapshot was, uploaded or not.
 const SNAPSHOT_BYTES_META: &str = "recovery_snapshot_bytes";
 
-/// The key a snapshot is sealed under. A 0.1.4 app can't read the commits
-/// of a workspace with a linked device, so it couldn't tell such a snapshot
-/// is stale; one sealed under the newer label just doesn't open for it.
-#[derive(Clone, Copy)]
-enum SnapshotLabel {
-    BeforeDevices,
-    WithDevices,
-}
-
-impl SnapshotLabel {
-    fn context(self) -> &'static str {
-        match self {
-            Self::BeforeDevices => "shyspace recovery snapshot v1",
-            Self::WithDevices => "shyspace recovery snapshot v2",
-        }
-    }
-}
+const SNAPSHOT_KEY_CONTEXT: &str = "shyspace recovery snapshot v2";
 
 /// Everything needed to restore the admin on a new device. A secret: it
 /// unlocks the admin role and contains the bucket credentials.
@@ -111,20 +95,15 @@ struct Snapshot {
     mls_db: Vec<u8>,
 }
 
-fn snapshot_cipher(recovery_key: &[u8; 32], label: SnapshotLabel) -> XChaCha20Poly1305 {
-    let key = Zeroizing::new(blake3::derive_key(label.context(), recovery_key));
+fn snapshot_cipher(recovery_key: &[u8; 32]) -> XChaCha20Poly1305 {
+    let key = Zeroizing::new(blake3::derive_key(SNAPSHOT_KEY_CONTEXT, recovery_key));
     XChaCha20Poly1305::new((&*key).into())
 }
 
-fn seal_snapshot(
-    recovery_key: &[u8; 32],
-    workspace_id: &str,
-    snapshot: &Snapshot,
-    label: SnapshotLabel,
-) -> Result<Vec<u8>> {
+fn seal_snapshot(recovery_key: &[u8; 32], workspace_id: &str, snapshot: &Snapshot) -> Result<Vec<u8>> {
     let plaintext = Zeroizing::new(postcard::to_stdvec(snapshot)?);
     let nonce = XNonce::generate();
-    let ciphertext = snapshot_cipher(recovery_key, label)
+    let ciphertext = snapshot_cipher(recovery_key)
         .encrypt(
             &nonce,
             Payload {
@@ -138,35 +117,9 @@ fn seal_snapshot(
 
 fn open_snapshot(recovery_key: &[u8; 32], workspace_id: &str, sealed: &[u8]) -> Result<Snapshot> {
     ensure!(sealed.len() > 24, "the recovery snapshot is damaged");
-    let plaintext = open_snapshot_under(recovery_key, workspace_id, sealed, SnapshotLabel::WithDevices)
-        .or_else(|_| open_snapshot_under(recovery_key, workspace_id, sealed, SnapshotLabel::BeforeDevices))
-        .map_err(|_| anyhow!("the recovery snapshot doesn't match this kit"))?;
-    Ok(postcard::from_bytes(&plaintext)?)
-}
-
-/// Whether `sealed` opens under the label from before linked devices, as a
-/// 0.1.4 app would try it.
-#[cfg(test)]
-pub(crate) fn opens_under_the_label_before_devices(recovery_kit: &str, sealed: &[u8]) -> Result<bool> {
-    let kit = RecoveryKit::decode(recovery_kit)?;
-    Ok(open_snapshot_under(
-        &kit.recovery_key,
-        &kit.workspace_id,
-        sealed,
-        SnapshotLabel::BeforeDevices,
-    )
-    .is_ok())
-}
-
-fn open_snapshot_under(
-    recovery_key: &[u8; 32],
-    workspace_id: &str,
-    sealed: &[u8],
-    label: SnapshotLabel,
-) -> Result<Zeroizing<Vec<u8>>> {
     let (nonce, ciphertext) = sealed.split_at(24);
     let nonce: [u8; 24] = nonce.try_into()?;
-    let plaintext = snapshot_cipher(recovery_key, label)
+    let plaintext = snapshot_cipher(recovery_key)
         .decrypt(
             &nonce.into(),
             Payload {
@@ -174,8 +127,9 @@ fn open_snapshot_under(
                 aad: workspace_id.as_bytes(),
             },
         )
-        .map_err(|_| anyhow!("the recovery snapshot doesn't open under this label"))?;
-    Ok(Zeroizing::new(plaintext))
+        .map(Zeroizing::new)
+        .map_err(|_| anyhow!("the recovery snapshot doesn't match this kit"))?;
+    Ok(postcard::from_bytes(&plaintext)?)
 }
 
 fn generation(store: &crate::storage::Store, key: &str) -> Result<u64> {
@@ -279,11 +233,7 @@ impl Workspace {
             );
             // Taken under the state lock so the store and MLS copies agree.
             let snapshot = self.take_snapshot(state.mls.epoch()?)?;
-            let label = match state.store.has_devices()? {
-                true => SnapshotLabel::WithDevices,
-                false => SnapshotLabel::BeforeDevices,
-            };
-            let sealed = seal_snapshot(&recovery_key, &self.inner.config.workspace_id, &snapshot, label)?;
+            let sealed = seal_snapshot(&recovery_key, &self.inner.config.workspace_id, &snapshot)?;
             (current, sealed)
         };
         let size = sealed.len() as u64;
@@ -568,19 +518,19 @@ mod tests {
             store_db: vec![2; 10],
             mls_db: vec![3; 10],
         };
-        for label in [SnapshotLabel::BeforeDevices, SnapshotLabel::WithDevices] {
-            let sealed = seal_snapshot(&[9; 32], "ws", &snapshot, label).unwrap();
-            assert_eq!(
-                open_snapshot(&[9; 32], "ws", &sealed).unwrap().store_db,
-                vec![2; 10]
-            );
-            assert!(open_snapshot(&[8; 32], "ws", &sealed).is_err());
-            assert!(open_snapshot(&[9; 32], "other", &sealed).is_err());
-        }
+        let sealed = seal_snapshot(&[9; 32], "ws", &snapshot).unwrap();
+        assert_eq!(
+            open_snapshot(&[9; 32], "ws", &sealed).unwrap().store_db,
+            vec![2; 10]
+        );
+        assert!(open_snapshot(&[8; 32], "ws", &sealed).is_err());
+        assert!(open_snapshot(&[9; 32], "other", &sealed).is_err());
     }
 
+    /// 0.1.5 sealed a workspace's snapshot under this label until a device
+    /// was linked.
     #[test]
-    fn a_snapshot_from_a_workspace_with_devices_cannot_be_opened_under_the_old_label() {
+    fn a_snapshot_sealed_under_the_label_from_before_devices_doesnt_open() {
         let snapshot = Snapshot {
             epoch: 0,
             device_key: [1; 32],
@@ -588,9 +538,21 @@ mod tests {
             store_db: vec![2; 10],
             mls_db: vec![3; 10],
         };
-        let sealed = seal_snapshot(&[9; 32], "ws", &snapshot, SnapshotLabel::WithDevices).unwrap();
+        let older =
+            XChaCha20Poly1305::new(&blake3::derive_key("shyspace recovery snapshot v1", &[9; 32]).into());
+        let nonce = XNonce::generate();
+        let plaintext = postcard::to_stdvec(&snapshot).unwrap();
+        let ciphertext = older
+            .encrypt(
+                &nonce,
+                Payload {
+                    msg: &plaintext,
+                    aad: b"ws",
+                },
+            )
+            .unwrap();
+        let sealed = [nonce.as_slice(), &ciphertext].concat();
 
-        // All a 0.1.4 app tries.
-        assert!(open_snapshot_under(&[9; 32], "ws", &sealed, SnapshotLabel::BeforeDevices).is_err());
+        assert!(open_snapshot(&[9; 32], "ws", &sealed).is_err());
     }
 }

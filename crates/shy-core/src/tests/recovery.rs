@@ -642,11 +642,6 @@ async fn a_restored_admin_still_knows_whose_devices_are_whose_and_a_newcomer_lea
     sync_all(&[&admin, &bob, &phone]).await;
     let records = admin.state().store.device_records().unwrap();
     drop(admin);
-    let sealed = bucket.recovery_snapshot().await.unwrap().unwrap();
-    assert!(
-        !crate::membership::recovery::opens_under_the_label_before_devices(&kit, &sealed).unwrap(),
-        "a 0.1.4 app can't open it"
-    );
 
     let restored = Workspace::restore_with(
         &data_dir(&root.path().join("ada-new-laptop")),
