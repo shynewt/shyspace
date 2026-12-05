@@ -143,7 +143,7 @@ impl Workspace {
         };
         match batch.is_empty() {
             true => self.state().store.atomically(mark_all)?,
-            false => self.remove_leaves_with(batch, mark_all).await?,
+            false => self.remove_leaves_with(|_| Ok(batch), mark_all).await?,
         }
         Ok(())
     }

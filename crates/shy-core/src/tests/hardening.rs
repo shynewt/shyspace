@@ -6726,6 +6726,56 @@ async fn a_linked_device_keeps_its_own_row_when_it_recomputes_the_map() {
     assert_eq!(epoch_of(&phone), epoch_of(&admin));
 }
 
+/// A device linked while the admin is removing its person goes with them:
+/// the person's devices are read once no other commit can land.
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_person_while_their_device_is_linked_removes_that_device_too() {
+    let (root, _bucket, admin, bob) = admin_and_bob().await;
+    let (_phone, phone) = begin_link(&bob, &root.path().join("phone")).await;
+    let certificate = vouch(&bob, &phone);
+    let bob_id = bob.my_id();
+
+    // Both wait for the lock, the link first, so it commits first.
+    let held = admin.inner.sync_lock.lock().await;
+    let mut linking = Box::pin(admin.add_device(&phone.key_package, &phone.binding, &certificate));
+    assert!(futures_lite::future::poll_once(&mut linking).await.is_none());
+    let mut removing = Box::pin(admin.remove_member(&bob_id));
+    assert!(futures_lite::future::poll_once(&mut removing).await.is_none());
+    drop(held);
+    let (linked, removed) = tokio::join!(linking, removing);
+    linked.unwrap();
+    removed.unwrap();
+
+    let state = admin.state();
+    assert!(!state.mls.is_member(&bob.me()).unwrap());
+    assert!(!state.mls.is_member(&phone.device).unwrap(), "the phone went too");
+    assert!(state.store.frozen_last_seq(&phone.device).unwrap().is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_person_while_their_device_link_half_settles_removes_that_device_too() {
+    let (root, _bucket, admin, bob) = admin_and_bob().await;
+    let (_phone, phone) = begin_link(&bob, &root.path().join("phone")).await;
+    let certificate = vouch(&bob, &phone);
+    let bob_id = bob.my_id();
+
+    let held = admin.inner.sync_lock.lock().await;
+    let mut linking = Box::pin(admin.add_device(&phone.key_package, &phone.binding, &certificate));
+    assert!(futures_lite::future::poll_once(&mut linking).await.is_none());
+    let mut removing = Box::pin(admin.remove_member(&bob_id));
+    assert!(futures_lite::future::poll_once(&mut removing).await.is_none());
+    fail_epoch_key_writes(&admin);
+    drop(held);
+    assert!(linking.await.is_err(), "the link's settle failed");
+    allow_epoch_key_writes(&admin);
+    removing.await.unwrap();
+
+    let state = admin.state();
+    assert!(!state.mls.is_member(&bob.me()).unwrap());
+    assert!(!state.mls.is_member(&phone.device).unwrap(), "the phone went too");
+    assert!(state.store.frozen_last_seq(&phone.device).unwrap().is_some());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_welcome_from_anyone_but_the_links_admin_is_refused() {
     let (root, bucket, admin, bob) = admin_and_bob().await;

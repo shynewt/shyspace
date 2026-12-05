@@ -187,6 +187,17 @@ fn ensure_never_in_the_workspace(state: &State, key: &iroh::PublicKey) -> Result
     Ok(())
 }
 
+fn devices_in_group(state: &State, person: &iroh::PublicKey) -> Result<Vec<iroh::PublicKey>> {
+    let mut devices = Vec::new();
+    for member in state.mls.members()? {
+        if state.store.person_of(&member)? == *person {
+            devices.push(member);
+        }
+    }
+    ensure!(!devices.is_empty(), "not a member");
+    Ok(devices)
+}
+
 /// Same-named people are told apart by the start of their safety code, so
 /// no new key may share it with a member's device or with a person, even
 /// one whose first device is gone; trying keys can make one that does.
@@ -674,32 +685,24 @@ impl Workspace {
     /// pull everything they wrote.
     pub async fn remove_member(&self, member_id: &str) -> Result<()> {
         self.ensure_admin()?;
-        self.finish_unsettled_epoch()?;
-        let devices = {
-            let state = self.state();
-            let person = state.store.person_of(&parse_member_id(member_id)?)?;
-            if person == state.store.person_of(&self.me())? {
+        let member = parse_member_id(member_id)?;
+        let me = self.me();
+        self.remove_leaves(|state| {
+            let person = state.store.person_of(&member)?;
+            if person == state.store.person_of(&me)? {
                 bail!(
                     "the admin cannot remove themselves; to remove one of their other devices, remove that device"
                 );
             }
-            let mut devices = Vec::new();
-            for member in state.mls.members()? {
-                if state.store.person_of(&member)? == person {
-                    devices.push(member);
-                }
-            }
-            ensure!(!devices.is_empty(), "not a member");
-            devices
-        };
-        self.remove_leaves(devices).await
+            devices_in_group(state, &person)
+        })
+        .await
     }
 
     /// Removes these devices in one commit, as when a stolen device and the
     /// devices it linked go together. Their persons keep any other devices.
     pub async fn remove_devices(&self, device_ids: &[String]) -> Result<()> {
         self.ensure_admin()?;
-        self.finish_unsettled_epoch()?;
         let mut devices = device_ids
             .iter()
             .map(|id| parse_member_id(id))
@@ -711,28 +714,35 @@ impl Workspace {
             !devices.contains(&self.me()),
             "the admin cannot remove the device they're using"
         );
-        {
-            let state = self.state();
+        self.remove_leaves(|state| {
             for device in &devices {
                 ensure!(state.mls.is_member(device)?, "not a member");
             }
-        }
-        self.remove_leaves(devices).await
+            Ok(devices)
+        })
+        .await
     }
 
-    async fn remove_leaves(&self, devices: Vec<iroh::PublicKey>) -> Result<()> {
-        self.remove_leaves_with(devices, |_| Ok(())).await
+    async fn remove_leaves(
+        &self,
+        choose: impl FnOnce(&State) -> Result<Vec<iroh::PublicKey>> + Send,
+    ) -> Result<()> {
+        self.remove_leaves_with(choose, |_| Ok(())).await
     }
 
-    /// Removes `devices` in one commit, with `also` written in its own
-    /// transaction.
+    /// Removes the devices `choose` picks in one commit, with `also` written
+    /// in its own transaction. `choose` runs once no other commit can land,
+    /// so it sees every device added before.
     pub(crate) async fn remove_leaves_with(
         &self,
-        devices: Vec<iroh::PublicKey>,
+        choose: impl FnOnce(&State) -> Result<Vec<iroh::PublicKey>> + Send,
         also: impl FnOnce(&Store) -> Result<()> + Send,
     ) -> Result<()> {
-        // No pass may upload the commit before the snapshot below covers it.
+        // No pass may upload the commit before the snapshot below covers it,
+        // and no other commit can land while it is held.
         let _no_pass = self.inner.sync_lock.lock().await;
+        self.finish_unsettled_epoch()?;
+        let devices = choose(&self.state())?;
         for device in &devices {
             self.collect_removed_log(device)
                 .await
