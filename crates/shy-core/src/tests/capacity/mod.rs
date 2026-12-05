@@ -14,6 +14,7 @@
 
 mod budget;
 mod catch_up;
+mod commits;
 pub(super) mod counting_store;
 mod files;
 mod history;

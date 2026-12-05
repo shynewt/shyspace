@@ -7307,6 +7307,51 @@ async fn an_answer_waits_while_its_commit_is_still_staged() {
     assert_eq!(epoch_of(&dave), epoch_of(&admin));
 }
 
+/// No member's keys are ever sealed to a device's key that X25519 alone
+/// protects, which a quantum computer could later open from a recording.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_whose_key_package_uses_the_classical_suite_is_not_added() {
+    let (root, _bucket, admin, bob) = admin_and_bob().await;
+    let device = iroh::SecretKey::generate();
+    let mls = crate::membership::mls::Mls::open(
+        &root.path().join("device.db"),
+        crate::storage::TEST_DB_KEY,
+        &device,
+        None,
+        None,
+    )
+    .unwrap();
+    let classical = openmls::prelude::Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519;
+    let request = crate::DeviceRequest {
+        device: device.public(),
+        key_package: mls.key_package_in(classical).unwrap(),
+        binding: device
+            .sign(&crate::membership::mls::binding_message(mls.signer_public()))
+            .to_bytes()
+            .to_vec(),
+        acceptance: crate::membership::device::accept(
+            &device,
+            &admin.inner.config.workspace_id,
+            &bob.my_person(),
+        )
+        .unwrap(),
+    };
+    let epoch = epoch_of(&admin);
+
+    let refused = admin
+        .add_device(&request.key_package, &request.binding, &vouch(&bob, &request))
+        .await
+        .err()
+        .unwrap();
+
+    assert!(
+        format!("{refused:#}").contains("another cipher suite"),
+        "{refused:#}"
+    );
+    assert_eq!(epoch_of(&admin), epoch);
+    assert!(!admin.state().mls.is_member(&device.public()).unwrap());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_welcome_from_anyone_but_the_links_admin_is_refused() {
     let (root, bucket, admin, bob) = admin_and_bob().await;

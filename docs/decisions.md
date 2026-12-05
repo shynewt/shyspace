@@ -2,6 +2,12 @@
 
 Why things are the way they are. Add an entry when you make a choice that someone might later question. Newest first.
 
+## MLS uses the hybrid X-Wing suite (2026-12)
+Every MLS key exchange runs X-Wing (suite 0x004E), which combines ML-KEM-768 with X25519, so the epoch keys that seal everything stay secret unless both are broken. Without it, traffic copied from the bucket today could be opened by a quantum computer later, the one risk that grows with time. The cost is size: a key package grows from 308 B to 2.7 KB, and a commit that refreshes the admin's keys carries about 1.2 KB per member instead of 82 B (125 KB at 100 members, 603 KB at 500). The suite and X-Wing are drafts, so the crates are pinned exactly and X-Wing is tested against the draft's vectors. We kept `openmls_rust_crypto`, the provider we already used, over libcrux; libcrux uses the same seeds and encodings, so switching later needs no reset. Signatures stay Ed25519 for now: forging one takes a quantum computer at the time of the attack, so hybrid signatures come in the next release.
+
+## Adds don't refresh the admin's keys (2026-12)
+Under X-Wing, a commit that refreshes the admin's own MLS keys carries about 1.2 KB per member, so refreshing on every add would make each join cost every member a download that grows with the team. An add without it is about 3 KB at any size. The cost: if the admin's MLS keys leak, adds don't heal that; the next removal or key-only commit does, since both still refresh them. Joins far outnumber removals in a small team, and a removal is when a key is most likely to be in the wrong hands. Commits still grow with the team through removals; #314 is about that.
+
 ## Commits bind the epoch history as a stored fold (2026-12)
 A newcomer used to take the members and keys of every epoch before its join epoch on the admin's word. Now the device map's digest also covers a fold of the history through the epoch a commit leaves, so a newcomer proves every earlier epoch from the Welcome. Each epoch's row stores the fold through it, so a commit hashes one epoch, not the whole history: recomputing it each time would cost every member a pass over every epoch per commit (1.3 s with 100 members over 1000 epochs in a debug build, against 3 ms to store one epoch's fold). The cost is a column and the rule that epochs are stored in order, each once.
 

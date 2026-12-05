@@ -26,12 +26,16 @@ hex = "0.4.3"
 iroh = "1.5"
 iroh-gossip = "0.103"
 keyring = "4"
+# The hybrid MLS suite (X-Wing) and its KEM are drafts, so these are pinned
+# exactly: an update could change the wire format. x-wing and ml-kem are
+# listed only to pin them and to wipe their keys from memory.
+ml-kem = { version = "=0.3.4", features = ["zeroize"] }
 object_store = { version = "0.14", features = ["aws"] }
-openmls = "0.9"
-openmls_basic_credential = "0.6"
-openmls_rust_crypto = "0.6"
-openmls_sqlite_storage = "0.3"
-openmls_traits = "0.6"
+openmls = { version = "=0.9.2", features = ["draft-ietf-mls-pq-ciphersuites"] }
+openmls_basic_credential = { version = "=0.6.0", features = ["draft-ietf-mls-pq-ciphersuites"] }
+openmls_rust_crypto = { version = "=0.6.0", features = ["draft-ietf-mls-pq-ciphersuites"] }
+openmls_sqlite_storage = { version = "=0.3.0", features = ["draft-ietf-mls-pq-ciphersuites"] }
+openmls_traits = { version = "=0.6.0", features = ["draft-ietf-mls-pq-ciphersuites"] }
 postcard = { version = "1", features = ["use-std"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 # The version object_store already uses to parse bucket listings.
@@ -45,6 +49,7 @@ tempfile = "3"
 tokio = { version = "1", features = ["full"] }
 uniffi = { version = "0.31", optional = true }
 tracing = "0.1.44"
+x-wing = { version = "=0.1.1", features = ["zeroize"] }
 # Pinned to the version of the patched copy in vendor/yrs.
 yrs = "=0.28.1"
 zeroize = "1"

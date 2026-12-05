@@ -30,8 +30,9 @@ use crate::{
 /// The most admin commits an answer carries. A device further behind than
 /// this needs a new invite.
 pub const MAX_HANDOFF_COMMITS: usize = 64;
-/// The most bytes of commits an answer carries.
-pub const MAX_HANDOFF_COMMIT_BYTES: usize = 1024 * 1024;
+/// The most bytes of commits an answer carries: all 64 for a team of up to
+/// about 215, as an X-Wing commit carries about 1.2 KB per member.
+pub const MAX_HANDOFF_COMMIT_BYTES: usize = 16 * 1024 * 1024;
 /// Members asked per sync pass, so a pass never waits on everyone.
 const ASKS_PER_PASS: usize = 4;
 /// After asking everyone, how long before asking them all again.

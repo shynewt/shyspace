@@ -24,7 +24,10 @@ use crate::{
     storage::open_encrypted,
 };
 
-const CIPHERSUITE: Ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519;
+/// X-Wing (ML-KEM-768 with X25519) for keys, so a recording of today's
+/// traffic stays sealed against a future quantum computer. Signatures are
+/// still Ed25519 alone.
+const CIPHERSUITE: Ciphersuite = Ciphersuite::MLS_128_MLKEM768X25519_AES256GCM_SHA384_Ed25519;
 const SIGNATURE_SCHEME: SignatureScheme = SignatureScheme::ED25519;
 const CONTENT_KEY_LABEL: &str = "shyspace content key v1";
 const BINDING_LABEL: &[u8] = b"shyspace mls key binding v1";
@@ -231,6 +234,14 @@ impl Mls {
         Ok(MlsMessageOut::from(bundle.key_package().clone()).to_bytes()?)
     }
 
+    /// [`Self::key_package`] in another suite, as an attacker would send.
+    #[cfg(test)]
+    pub fn key_package_in(&self, ciphersuite: Ciphersuite) -> Result<Vec<u8>> {
+        let provider = provider_over(&self.crypto, &self.connection);
+        let bundle = KeyPackage::builder().build(ciphersuite, &provider, &self.signer, self.credential())?;
+        Ok(MlsMessageOut::from(bundle.key_package().clone()).to_bytes()?)
+    }
+
     /// Joins from a Welcome, but only if it is for the expected workspace and
     /// the admin in it uses the MLS key pinned by the invite. That stops a
     /// forged Welcome from luring us into someone else's group.
@@ -247,6 +258,10 @@ impl Mls {
         else {
             bail!("expected a Welcome message");
         };
+        ensure!(
+            welcome.ciphersuite() == CIPHERSUITE,
+            "the Welcome uses another cipher suite"
+        );
         let staged = StagedWelcome::new_from_welcome(&provider, &group_config(), welcome, None)?;
         ensure!(
             staged.group_context().group_id().as_slice() == group_id,
@@ -310,6 +325,10 @@ impl Mls {
             bail!("expected a key package");
         };
         let key_package = key_package.validate(provider.crypto(), ProtocolVersion::Mls10)?;
+        ensure!(
+            key_package.ciphersuite() == CIPHERSUITE,
+            "the key package uses another cipher suite"
+        );
         let leaf = key_package.leaf_node();
         let joiner = identity_of(leaf.credential())?;
         let binding: [u8; 64] = binding.try_into().context("malformed identity binding")?;
@@ -368,8 +387,9 @@ impl Mls {
         let nonce = provider.rand().random_vec(CIPHERSUITE.hash_length())?;
         let psk = PreSharedKeyId::external(MAP_KEY_ID.to_vec(), nonce);
         // A commit with no adds or removals exists only to change the keys,
-        // which takes the admin's own leaf changing.
-        let is_forcing_update = !adds.is_empty() || removals.is_empty();
+        // which takes the admin's own leaf changing. Adds leave it alone: under
+        // X-Wing that change costs about 1.2 KB per member (see decisions.md).
+        let is_forcing_update = adds.is_empty() && removals.is_empty();
         let group = self.group.as_mut().context("no group")?;
         group.set_aad(binding.to_vec());
         let staged = group
@@ -640,7 +660,18 @@ mod tests {
             self.mls.store_map_key(&MAP_KEY)?;
             self.mls.process_commit(commit, admin)
         }
+
+        fn join_request_in(&self, ciphersuite: Ciphersuite) -> (Vec<u8>, Vec<u8>) {
+            let binding = self.identity.sign(&binding_message(self.mls.signer_public()));
+            (
+                self.mls.key_package_in(ciphersuite).unwrap(),
+                binding.to_bytes().to_vec(),
+            )
+        }
     }
+
+    /// The suite this version replaced, protected by X25519 alone.
+    const CLASSICAL: Ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519;
 
     const GROUP: &[u8] = b"workspace-1";
     const MAP_KEY: [u8; 32] = [4; 32];
@@ -810,4 +841,158 @@ mod tests {
                 .is_err()
         );
     }
+
+    #[test]
+    fn refuses_a_key_package_in_another_suite() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut admin = TestMember::new(dir.path(), "admin");
+        admin.mls.create_group(GROUP).unwrap();
+        let joiner = TestMember::new(dir.path(), "joiner");
+        let (key_package, binding) = joiner.join_request_in(CLASSICAL);
+
+        let refused = admin.mls.verify_key_package(&key_package, &binding).unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("another cipher suite"),
+            "{refused:#}"
+        );
+    }
+
+    /// Even a Welcome for a key package this device holds is refused in
+    /// another suite, so a dishonest admin can't move a newcomer into a group
+    /// that X25519 alone protects.
+    #[test]
+    fn refuses_a_welcome_in_another_suite() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut admin = TestMember::new(dir.path(), "admin");
+        let mut joiner = TestMember::new(dir.path(), "joiner");
+        let config = MlsGroupCreateConfig::builder()
+            .ciphersuite(CLASSICAL)
+            .wire_format_policy(PURE_CIPHERTEXT_WIRE_FORMAT_POLICY)
+            .use_ratchet_tree_extension(true)
+            .build();
+        let provider = provider_over(&admin.mls.crypto, &admin.mls.connection);
+        let classical_group = MlsGroup::new_with_group_id(
+            &provider,
+            &admin.mls.signer,
+            &config,
+            GroupId::from_slice(GROUP),
+            admin.mls.credential(),
+        )
+        .unwrap();
+        admin.mls.group = Some(classical_group);
+        let (key_package, _) = joiner.join_request_in(CLASSICAL);
+        let MlsMessageBodyIn::KeyPackage(key_package) = MlsMessageIn::tls_deserialize_exact(&key_package)
+            .unwrap()
+            .extract()
+        else {
+            panic!("expected a key package");
+        };
+        let key_package = key_package
+            .validate(provider.crypto(), ProtocolVersion::Mls10)
+            .unwrap();
+        let (_, welcome) = admin.mls.add_member_without_map_key(key_package, &[]).unwrap();
+
+        let admin_key = admin.mls.signer_public().to_vec();
+        let refused = joiner
+            .mls
+            .join(&welcome, GROUP, &admin.id(), &admin_key)
+            .unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("another cipher suite"),
+            "{refused:#}"
+        );
+        assert!(!joiner.mls.is_active());
+    }
+
+    /// The suite's code point is still a draft's, so it is pinned here: an
+    /// openmls that renumbered it would break this, not the wire format.
+    #[test]
+    fn key_packages_name_the_hybrid_suite_on_the_wire() {
+        let dir = tempfile::tempdir().unwrap();
+        let member = TestMember::new(dir.path(), "member");
+        let key_package = member.mls.key_package().unwrap();
+        // MLS 1.0, a key package, MLS 1.0 again, then suite 0x004E.
+        assert_eq!(key_package[..8], [0x00, 0x01, 0x00, 0x05, 0x00, 0x01, 0x00, 0x4E]);
+    }
+
+    /// Adds leave the admin's own keys alone, so their commits don't grow
+    /// with the group, and the members already in it still follow them.
+    #[test]
+    fn add_commits_stay_the_same_size_as_the_group_grows() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut admin = TestMember::new(dir.path(), "admin");
+        admin.mls.create_group(GROUP).unwrap();
+        let admin_id = admin.id();
+        let mut joined: Vec<TestMember> = Vec::new();
+        let mut add_sizes = Vec::new();
+        for index in 0..10 {
+            let mut joiner = TestMember::new(dir.path(), &format!("member{index}"));
+            let commit = add(&mut admin, &mut joiner);
+            for member in &mut joined {
+                member.follow(&commit, &admin_id).unwrap();
+            }
+            add_sizes.push(commit.len());
+            joined.push(joiner);
+        }
+
+        let smallest = add_sizes.iter().min().unwrap();
+        let largest = add_sizes.iter().max().unwrap();
+        assert!(largest - smallest < 256, "{add_sizes:?}");
+        for member in &joined {
+            assert_eq!(member.mls.epoch_key().unwrap(), admin.mls.epoch_key().unwrap());
+        }
+    }
+
+    /// The X-Wing build our provider uses gives the draft's answers, from the
+    /// draft's own test vectors (draft-connolly-cfrg-xwing-kem-06, appendix C).
+    #[test]
+    fn x_wing_matches_the_draft_test_vectors() {
+        use x_wing::{Decapsulate, Encapsulate, Kem, KeyExport, XWingKem};
+
+        #[derive(serde::Deserialize)]
+        struct Vector {
+            seed: String,
+            sk: String,
+            pk: String,
+            eseed: String,
+            ct: String,
+            ss: String,
+        }
+        let vectors: Vec<Vector> = serde_json::from_str(include_str!("x_wing_draft06_vectors.json")).unwrap();
+        assert_eq!(vectors.len(), 3);
+        let bytes = |text: &str| hex::decode(text).unwrap();
+        for vector in vectors {
+            let (secret, public) = XWingKem::generate_keypair_from_rng(&mut FixedBytes(bytes(&vector.seed)));
+            assert_eq!(secret.as_bytes().to_vec(), bytes(&vector.sk));
+            assert_eq!(public.to_bytes().to_vec(), bytes(&vector.pk));
+            let (ciphertext, shared) = public.encapsulate_with_rng(&mut FixedBytes(bytes(&vector.eseed)));
+            assert_eq!(ciphertext.to_vec(), bytes(&vector.ct));
+            assert_eq!(shared.to_vec(), bytes(&vector.ss));
+            assert_eq!(secret.decapsulate(&ciphertext).to_vec(), bytes(&vector.ss));
+        }
+    }
+
+    /// Hands out the given bytes in order, as the draft's vectors expect of
+    /// the randomness.
+    struct FixedBytes(Vec<u8>);
+
+    impl rand::TryRng for FixedBytes {
+        type Error = std::convert::Infallible;
+
+        fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+            rand::rand_core::utils::next_word_via_fill(self)
+        }
+
+        fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+            rand::rand_core::utils::next_word_via_fill(self)
+        }
+
+        fn try_fill_bytes(&mut self, destination: &mut [u8]) -> Result<(), Self::Error> {
+            let taken: Vec<u8> = self.0.drain(..destination.len()).collect();
+            destination.copy_from_slice(&taken);
+            Ok(())
+        }
+    }
+
+    impl rand::TryCryptoRng for FixedBytes {}
 }
