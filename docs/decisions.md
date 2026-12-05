@@ -2,6 +2,9 @@
 
 Why things are the way they are. Add an entry when you make a choice that someone might later question. Newest first.
 
+## Commits bind the epoch history as a stored fold (2026-12)
+A newcomer used to take the members and keys of every epoch before its join epoch on the admin's word. Now the device map's digest also covers a fold of the history through the epoch a commit leaves, so a newcomer proves every earlier epoch from the Welcome. Each epoch's row stores the fold through it, so a commit hashes one epoch, not the whole history: recomputing it each time would cost every member a pass over every epoch per commit (1.3 s with 100 members over 1000 epochs in a debug build, against 3 ms to store one epoch's fold). The cost is a column and the rule that epochs are stored in order, each once.
+
 ## Listings drop names the S3 client can't read, in an HTTP connector (2026-12)
 `object_store` parses every name on a listing page and fails the whole page on one it can't read (an empty, `.` or `..` segment, or a control character), so one such object, which anyone with the bucket keys can put, would stop every listing of its folder for good. The bucket's connection goes through our own HTTP connector, `object_store`'s public hook for this, which cuts those entries out of listing replies before the client parses them. That fixes every listing in one place, with no change to callers; forking or patching `object_store`, or writing our own S3 client, would cost far more to keep up. The page is read with `quick-xml`, the version `object_store` already builds for the same job, rather than by hand.
 

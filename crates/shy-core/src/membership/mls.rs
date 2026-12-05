@@ -94,7 +94,7 @@ pub struct MapKeyMismatch;
 
 impl std::fmt::Display for MapKeyMismatch {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("this device's list of devices doesn't match the workspace's")
+        formatter.write_str("this device's members and devices don't match the workspace's")
     }
 }
 

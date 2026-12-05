@@ -160,7 +160,7 @@ CREATE TABLE device_notices (
 
 const FIRST_SCHEMA: &str = r#"
 CREATE TABLE meta (key TEXT PRIMARY KEY, value BLOB NOT NULL);
-CREATE TABLE epoch_keys (epoch INTEGER PRIMARY KEY, key BLOB NOT NULL);
+CREATE TABLE epoch_keys (epoch INTEGER PRIMARY KEY, key BLOB NOT NULL, history_fold BLOB NOT NULL);
 CREATE TABLE epoch_members (epoch INTEGER NOT NULL, member BLOB NOT NULL, PRIMARY KEY (epoch, member));
 CREATE INDEX epoch_members_by_member ON epoch_members (member, epoch);
 CREATE TABLE members (member BLOB PRIMARY KEY, active INTEGER NOT NULL);

@@ -1,28 +1,77 @@
-//! Epoch keys, who belonged to each epoch, removed members' frozen logs, and
-//! the admin's records of commits.
+//! Epoch keys, who belonged to each epoch and the history fold through it,
+//! removed members' frozen logs, and the admin's records of commits.
 
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use iroh::PublicKey;
 use rusqlite::{OptionalExtension, params};
 
 use super::{Store, to_public_key};
-use crate::{crypto::EpochKey, membership::device::BoundFreeze};
+use crate::{
+    crypto::EpochKey,
+    membership::{
+        device::BoundFreeze,
+        keyring::{HISTORY_START, fold_epoch, sorted_unique},
+    },
+};
 
 impl Store {
-    /// Remembers an epoch's key and who was a member during it. An op is only
-    /// accepted if its author was a member of the op's epoch.
+    /// Remembers an epoch's key and who was a member during it, with the
+    /// fold of the history through it. An op is only accepted if its author
+    /// was a member of the op's epoch. Each fold extends the one before, so
+    /// epochs are stored in order with none missing, and once: the same key
+    /// and members again change nothing, anything else fails.
     pub fn put_epoch(&self, epoch: u64, key: &EpochKey, members: &[PublicKey]) -> Result<()> {
-        self.db.execute(
-            "INSERT OR IGNORE INTO epoch_keys (epoch, key) VALUES (?, ?)",
-            params![epoch, key.as_slice()],
-        )?;
-        for member in members {
-            self.db.execute(
-                "INSERT OR IGNORE INTO epoch_members (epoch, member) VALUES (?, ?)",
-                params![epoch, member.as_bytes()],
+        let members = sorted_unique(members);
+        self.atomically(|store| {
+            if let Some(stored_key) = store.epoch_key(epoch)? {
+                let mut stored_members = store.epoch_members(epoch)?;
+                stored_members.sort_unstable();
+                ensure!(
+                    stored_key == *key && stored_members == members,
+                    "epoch {epoch} is already stored with another key or other members"
+                );
+                return Ok(());
+            }
+            let history_fold = fold_epoch(&store.fold_before(epoch)?, epoch, &members, key)?;
+            store.db.execute(
+                "INSERT INTO epoch_keys (epoch, key, history_fold) VALUES (?, ?, ?)",
+                params![epoch, key.as_slice(), history_fold.as_slice()],
             )?;
+            for member in &members {
+                store.db.execute(
+                    "INSERT INTO epoch_members (epoch, member) VALUES (?, ?)",
+                    params![epoch, member.as_bytes()],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The fold `epoch` extends: the one through the epoch before, or the
+    /// start for the first epoch stored.
+    fn fold_before(&self, epoch: u64) -> Result<[u8; 32]> {
+        if !self.exists("SELECT 1 FROM epoch_keys LIMIT 1", [])? {
+            return Ok(HISTORY_START);
         }
-        Ok(())
+        let previous = match epoch.checked_sub(1) {
+            Some(previous) => self.history_fold(previous)?,
+            None => None,
+        };
+        previous.with_context(|| format!("storing epoch {epoch} would leave a gap in the epoch history"))
+    }
+
+    /// The fold of every epoch up to and including `epoch`, if it is stored.
+    pub fn history_fold(&self, epoch: u64) -> Result<Option<[u8; 32]>> {
+        let fold: Option<Vec<u8>> = self
+            .db
+            .query_row(
+                "SELECT history_fold FROM epoch_keys WHERE epoch = ?",
+                [epoch],
+                |row| row.get(0),
+            )
+            .optional()?;
+        fold.map(|bytes| <[u8; 32]>::try_from(bytes.as_slice()).context("a stored history fold is damaged"))
+            .transpose()
     }
 
     pub fn epoch_key(&self, epoch: u64) -> Result<Option<EpochKey>> {
@@ -261,6 +310,60 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap()
+    }
+
+    #[test]
+    fn each_epoch_stored_extends_the_fold_of_the_one_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("db"), TEST_DB_KEY).unwrap();
+        let [ada, bob] = [(); 2].map(|()| SecretKey::generate().public());
+        store.put_epoch(4, &[4; 32], &[bob, ada]).unwrap();
+        store.put_epoch(5, &[5; 32], &[ada]).unwrap();
+
+        let first = fold_epoch(&HISTORY_START, 4, &[ada, bob], &[4; 32]).unwrap();
+        let second = fold_epoch(&first, 5, &[ada], &[5; 32]).unwrap();
+        assert_eq!(store.history_fold(4).unwrap(), Some(first));
+        assert_eq!(store.history_fold(5).unwrap(), Some(second));
+        assert_eq!(store.history_fold(6).unwrap(), None);
+    }
+
+    #[test]
+    fn an_epoch_that_would_leave_a_gap_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("db"), TEST_DB_KEY).unwrap();
+        let ada = SecretKey::generate().public();
+        store.put_epoch(4, &[4; 32], &[ada]).unwrap();
+
+        for epoch in [0, 3, 6] {
+            let refused = store.put_epoch(epoch, &[1; 32], &[ada]).unwrap_err();
+            assert!(refused.to_string().contains("gap"), "{refused:#}");
+            assert_eq!(store.epoch_key(epoch).unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn an_epoch_is_stored_once_and_only_the_same_again_is_let_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("db"), TEST_DB_KEY).unwrap();
+        let [ada, bob] = [(); 2].map(|()| SecretKey::generate().public());
+        store.put_epoch(4, &[4; 32], &[ada, bob]).unwrap();
+        let fold = store.history_fold(4).unwrap();
+
+        store.put_epoch(4, &[4; 32], &[bob, ada, bob]).unwrap();
+        for (key, members) in [
+            ([5; 32], vec![ada, bob]),
+            ([4; 32], vec![ada]),
+            ([4; 32], vec![ada, bob, SecretKey::generate().public()]),
+        ] {
+            let refused = store.put_epoch(4, &key, &members).unwrap_err();
+            assert!(refused.to_string().contains("already stored"), "{refused:#}");
+        }
+
+        assert_eq!(store.epoch_key(4).unwrap(), Some([4; 32]));
+        let mut members = store.epoch_members(4).unwrap();
+        members.sort_unstable();
+        assert_eq!(members, sorted_unique(&[ada, bob]));
+        assert_eq!(store.history_fold(4).unwrap(), fold);
     }
 
     #[test]

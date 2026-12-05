@@ -58,10 +58,16 @@ pub struct BoundFreeze {
 }
 
 /// What every member hands MLS as the pre-shared key of a commit, so only
-/// devices holding the same map share the next epoch's keys. `records` is
-/// the map before the commit; `frozen` holds the freezes bound so far, the
-/// commit's own included. Both are sorted here.
-pub fn map_digest(workspace_id: &str, records: &[DeviceRecord], frozen: &[BoundFreeze]) -> Result<[u8; 32]> {
+/// devices holding the same map and history share the next epoch's keys.
+/// `records` is the map before the commit; `frozen` holds the freezes bound
+/// so far, the commit's own included (both are sorted here); `history_fold`
+/// is the fold through the epoch the commit leaves.
+pub fn map_digest(
+    workspace_id: &str,
+    records: &[DeviceRecord],
+    frozen: &[BoundFreeze],
+    history_fold: &[u8; 32],
+) -> Result<[u8; 32]> {
     let mut devices = records
         .iter()
         .map(|record| {
@@ -80,7 +86,7 @@ pub fn map_digest(workspace_id: &str, records: &[DeviceRecord], frozen: &[BoundF
         .map(|freeze| (*freeze.member.as_bytes(), freeze.last_seq, freeze.epoch))
         .collect();
     freezes.sort();
-    let bytes = postcard::to_stdvec(&(DEVICE_RULES, workspace_id, devices, freezes))?;
+    let bytes = postcard::to_stdvec(&(DEVICE_RULES, workspace_id, devices, freezes, history_fold))?;
     Ok(blake3::derive_key(MAP_DIGEST_CONTEXT, &bytes))
 }
 
@@ -498,9 +504,10 @@ mod tests {
             last_seq: 4,
             epoch: 9,
         };
-        let digest = map_digest(WORKSPACE, &[record.clone(), other.clone()], &[freeze]).unwrap();
+        let history = [3; 32];
+        let digest = map_digest(WORKSPACE, &[record.clone(), other.clone()], &[freeze], &history).unwrap();
         assert_eq!(
-            map_digest(WORKSPACE, &[other.clone(), record.clone()], &[freeze]).unwrap(),
+            map_digest(WORKSPACE, &[other.clone(), record.clone()], &[freeze], &history).unwrap(),
             digest
         );
         let later_epoch = DeviceRecord {
@@ -512,11 +519,22 @@ mod tests {
             ..freeze
         };
         for changed in [
-            map_digest("workspace-2", &[record.clone(), other.clone()], &[freeze]),
-            map_digest(WORKSPACE, std::slice::from_ref(&record), &[freeze]),
-            map_digest(WORKSPACE, &[later_epoch, other.clone()], &[freeze]),
-            map_digest(WORKSPACE, &[record.clone(), other.clone()], &[]),
-            map_digest(WORKSPACE, &[record, other], &[later_freeze]),
+            map_digest(
+                "workspace-2",
+                &[record.clone(), other.clone()],
+                &[freeze],
+                &history,
+            ),
+            map_digest(WORKSPACE, std::slice::from_ref(&record), &[freeze], &history),
+            map_digest(WORKSPACE, &[later_epoch, other.clone()], &[freeze], &history),
+            map_digest(WORKSPACE, &[record.clone(), other.clone()], &[], &history),
+            map_digest(
+                WORKSPACE,
+                &[record.clone(), other.clone()],
+                &[later_freeze],
+                &history,
+            ),
+            map_digest(WORKSPACE, &[record, other], &[freeze], &[4; 32]),
         ] {
             assert_ne!(changed.unwrap(), digest);
         }

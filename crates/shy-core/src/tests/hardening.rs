@@ -6247,7 +6247,7 @@ async fn a_member_with_a_different_device_map_cannot_follow_and_says_so() {
     assert_eq!(epoch_of(&carol), from_epoch);
     let error = carol.status().error.unwrap();
     assert!(
-        error.contains("list of devices doesn't match the workspace's"),
+        error.contains("members and devices don't match the workspace's"),
         "{error}"
     );
 }
@@ -6293,7 +6293,7 @@ async fn every_commit_binds_the_device_map_before_any_device_is_linked() {
     assert_eq!(epoch_of(&carol), from_epoch);
     let error = carol.status().error.unwrap();
     assert!(
-        error.contains("list of devices doesn't match the workspace's"),
+        error.contains("members and devices don't match the workspace's"),
         "{error}"
     );
 }
@@ -6319,7 +6319,7 @@ async fn a_member_whose_bound_freezes_differ_cannot_follow_the_next_commit() {
     assert_eq!(epoch_of(&carol), from_epoch);
     let error = carol.status().error.unwrap();
     assert!(
-        error.contains("list of devices doesn't match the workspace's"),
+        error.contains("members and devices don't match the workspace's"),
         "{error}"
     );
 }
@@ -6534,10 +6534,7 @@ async fn join_with_tampered_grant(
 
 fn assert_join_refused_and_cleared(dir: &std::path::Path, joined: anyhow::Result<Workspace>) {
     let error = joined.err().unwrap().to_string();
-    assert!(
-        error.contains("doesn't match the one the workspace uses"),
-        "{error}"
-    );
+    assert!(error.contains("doesn't match this workspace"), "{error}");
     for database in ["shy.db", "mls.db"] {
         assert!(!dir.join(database).exists(), "{database} is cleared");
     }
@@ -7744,25 +7741,144 @@ async fn a_newcomer_takes_no_freeze_the_device_map_doesnt_cover() {
     assert_eq!(frozen(&dave, bobs_key), None);
 }
 
+/// Dave joins after Bob and Carol with a grant whose history `tamper`
+/// changed (given Bob's key) before the epoch Dave joins at: the digest
+/// covers those epochs, so the join is refused and leaves nothing.
+async fn refuse_a_grant_with_earlier_epochs_changed(
+    tamper: impl FnOnce(&mut Vec<crate::membership::keyring::KeyringEntry>, iroh::PublicKey) + Send + 'static,
+) {
+    let (root, bucket, admin, bob, _carol) = bob_and_carol().await;
+    let bobs_key = bob.me();
+
+    let (refused, has_left_a_store) =
+        join_with_a_tampered_grant(&admin, &bucket, root.path(), move |grant| {
+            let (_, earlier) = grant.grant.history.epochs.split_last_mut().unwrap();
+            let mut entries: Vec<_> = earlier.iter().map(copy_entry).collect();
+            tamper(&mut entries, bobs_key);
+            let join_epoch = grant.grant.history.epochs.pop().unwrap();
+            entries.push(join_epoch);
+            grant.grant.history.epochs = entries;
+        })
+        .await;
+
+    assert!(refused.contains("doesn't match this workspace"), "{refused}");
+    assert!(!has_left_a_store);
+}
+
+fn copy_entry(entry: &crate::membership::keyring::KeyringEntry) -> crate::membership::keyring::KeyringEntry {
+    crate::membership::keyring::KeyringEntry {
+        epoch: entry.epoch,
+        key: entry.key,
+        members: entry.members.clone(),
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn known_gap_a_newcomer_takes_past_members_on_the_admins_word() {
-    let (root, bucket, admin, _bob, _carol) = bob_and_carol().await;
+async fn a_newcomer_refuses_a_grant_leaving_a_member_out_of_an_earlier_epoch() {
+    refuse_a_grant_with_earlier_epochs_changed(|earlier, bob| {
+        let last_earlier = earlier.last_mut().unwrap();
+        assert!(last_earlier.members.contains(&bob));
+        last_earlier.members.retain(|member| *member != bob);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newcomer_refuses_a_grant_listing_a_stranger_in_an_earlier_epoch() {
     let stranger = SecretKey::generate().public();
-    // A changed app lists a stranger in an old epoch, outside the digest.
+    refuse_a_grant_with_earlier_epochs_changed(move |earlier, _| earlier[0].members.push(stranger)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newcomer_refuses_a_grant_with_a_wrong_key_for_an_earlier_epoch() {
+    refuse_a_grant_with_earlier_epochs_changed(|earlier, _| earlier[0].key = [7; 32]).await;
+}
+
+/// Still one entry per epoch, ending at the join epoch: only the fold
+/// shows what's missing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newcomer_refuses_a_grant_missing_its_first_epochs() {
+    refuse_a_grant_with_earlier_epochs_changed(|earlier, _| {
+        earlier.remove(0);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newcomer_refuses_a_grant_swapping_two_earlier_epochs_members() {
+    refuse_a_grant_with_earlier_epochs_changed(|earlier, _| {
+        let count = earlier.len();
+        assert!(count >= 2, "two earlier epochs to swap");
+        let (first, second) = earlier.split_at_mut(count - 1);
+        assert_ne!(first[count - 2].members.len(), second[0].members.len());
+        std::mem::swap(&mut first[count - 2].members, &mut second[0].members);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_linked_device_refuses_a_grant_whose_earlier_epochs_differ() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let dir = root.path().join("phone");
+    let (enrollment, request) = begin_link(&bob, &dir).await;
+    let stranger = SecretKey::generate().public();
     *admin.inner.tamper_next_grant.lock().unwrap() = Some(Box::new(move |grant| {
         grant.grant.history.epochs[0].members.push(stranger);
     }));
+    let welcome = admin
+        .add_device(&request.key_package, &request.binding, &vouch(&bob, &request))
+        .await
+        .unwrap();
+
+    let error = enrollment
+        .finish_with(welcome, connector(&bucket), Networking::Offline)
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+
+    assert!(error.contains("doesn't match this workspace"), "{error}");
+    assert!(!dir.join("shy.db").exists(), "the folder is cleared");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_whose_history_fold_differs_cannot_follow_the_next_commit() {
+    let (_root, _bucket, admin, bob, carol) = bob_and_carol().await;
+    let from_epoch = epoch_of(&carol);
+    carol.state().store.execute_for_test(&format!(
+        "UPDATE epoch_keys SET history_fold = zeroblob(32) WHERE epoch = {from_epoch}"
+    ));
+
+    admin.commit_keys_only().await.unwrap();
+    bob.sync().await;
+    carol.sync().await;
+
+    assert_eq!(epoch_of(&bob), from_epoch + 1);
+    assert_eq!(epoch_of(&carol), from_epoch);
+    let error = carol.status().error.unwrap();
+    assert!(
+        error.contains("members and devices don't match the workspace's"),
+        "{error}"
+    );
+}
+
+/// However a device came by its history, it folds to the admin's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newcomer_after_links_and_removals_holds_the_admins_history_fold() {
+    let (root, bucket, admin, bob, carol) = bob_and_carol().await;
+    let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
+    admin.remove_member(&carol.my_id()).await.unwrap();
+    admin.commit_keys_only().await.unwrap();
 
     let dave = join(&admin, &root.path().join("dave"), &bucket, "Dave", false).await;
+    sync_all(&[&admin, &bob, &phone, &dave]).await;
 
-    let first_epoch = dave.state().store.epoch_keys().unwrap()[0].0;
-    assert!(
-        dave.state()
-            .store
-            .epoch_members(first_epoch)
-            .unwrap()
-            .contains(&stranger)
-    );
+    let folds = history_folds(&admin);
+    assert_eq!(folds.first().map(|(epoch, _)| *epoch), Some(0));
+    assert_eq!(folds.last().map(|(epoch, _)| *epoch), Some(epoch_of(&admin)));
+    for member in [&bob, &phone, &dave] {
+        assert_eq!(history_folds(member), folds);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -8018,9 +8134,10 @@ async fn a_newcomer_refuses_a_forged_record_even_in_the_map_the_admin_committed_
     assert!(!has_left_a_store);
 }
 
-/// Past epochs are on the admin's word: here the admin lists Bob's phone in
-/// an epoch before its link. Even so, an edit the phone backdates into that
-/// epoch is judged by who the phone was then: not yet Bob's.
+/// A history listing Bob's phone in an epoch before its link (a grant can't
+/// bring one now, so here Dave's store is changed by hand): an edit the
+/// phone backdates into that epoch is still judged by who the phone was
+/// then, not yet Bob's.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_backdated_edit_through_a_padded_history_is_judged_as_of_its_epoch() {
     let (root, bucket, admin, bob, carol) = bob_and_carol().await;
@@ -8030,19 +8147,12 @@ async fn a_backdated_edit_through_a_padded_history_is_judged_as_of_its_epoch() {
     let before_link = epoch_of(&admin);
     let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
     sync_all(&[&admin, &bob, &carol, &phone]).await;
-    let phone_key = phone.me();
-    *admin.inner.tamper_next_grant.lock().unwrap() = Some(Box::new(move |grant| {
-        let earlier = grant
-            .grant
-            .history
-            .epochs
-            .iter_mut()
-            .find(|entry| entry.epoch == before_link)
-            .unwrap();
-        earlier.members.push(phone_key);
-    }));
     let dave = join(&admin, &root.path().join("dave"), &bucket, "Dave", false).await;
     sync_all(&[&admin, &dave]).await;
+    dave.state().store.execute_for_test(&format!(
+        "INSERT INTO epoch_members (epoch, member) VALUES ({before_link}, X'{}')",
+        crate::views::member_id(&phone.me())
+    ));
     let old_key = phone.state().store.epoch_key(before_link).unwrap().unwrap();
     let seq = phone.state().store.next_seq(&phone.me()).unwrap();
     let body = OpBody {

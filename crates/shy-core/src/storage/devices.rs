@@ -490,16 +490,20 @@ mod tests {
     }
 
     fn world() -> World {
+        let world = world_without_epochs();
+        world.epoch(1, &[world.admin.public(), world.ada.public()]);
+        world
+    }
+
+    fn world_without_epochs() -> World {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("db"), TEST_DB_KEY).unwrap();
-        let world = World {
+        World {
             store,
             _dir: dir,
             admin: SecretKey::generate(),
             ada: SecretKey::generate(),
-        };
-        world.epoch(1, &[world.admin.public(), world.ada.public()]);
-        world
+        }
     }
 
     impl World {
@@ -760,9 +764,10 @@ mod tests {
 
     #[test]
     fn a_key_that_was_a_member_before_cannot_become_a_device() {
-        let world = world();
+        let world = world_without_epochs();
         let former = SecretKey::generate();
         world.epoch(0, &[world.admin.public(), former.public()]);
+        world.epoch(1, &[world.admin.public(), world.ada.public()]);
         let certificate = certificate(&world.ada, &world.ada.public(), &former, 1);
 
         assert_eq!(
@@ -857,7 +862,9 @@ mod tests {
     #[test]
     fn a_certificate_older_than_four_epochs_does_not_count() {
         let world = world();
-        world.epoch(6, &world.members(1));
+        for epoch in 2..=6 {
+            world.epoch(epoch, &world.members(1));
+        }
         let phone = SecretKey::generate();
         let after = with(&world.members(6), &[phone.public()]);
         let four_old = certificate(&world.ada, &world.ada.public(), &phone, 2);

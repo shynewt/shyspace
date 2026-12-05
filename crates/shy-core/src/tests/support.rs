@@ -835,3 +835,15 @@ pub fn stage_devices_change_unchecked_unfrozen(
 pub fn epoch_of(member: &Workspace) -> u64 {
     member.state().mls.epoch().unwrap()
 }
+
+/// The history fold through each epoch `member` holds, in order.
+pub fn history_folds(member: &Workspace) -> Vec<(u64, [u8; 32])> {
+    let state = member.state();
+    state
+        .store
+        .epoch_keys()
+        .unwrap()
+        .into_iter()
+        .map(|(epoch, _)| (epoch, state.store.history_fold(epoch).unwrap().unwrap()))
+        .collect()
+}

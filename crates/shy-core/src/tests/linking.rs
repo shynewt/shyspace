@@ -2075,6 +2075,35 @@ async fn begin_pasted_in_app(
     check.unwrap()
 }
 
+/// The hand-over's history and the grant the device then joins with both
+/// fold to the admin's, epoch by epoch.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_linked_device_holds_the_admins_history_fold_before_and_after_it_joins() {
+    within(async {
+        let (root, bucket, admin, bob) = admin_and_bob().await;
+        let _carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+        sync_all(&[&admin, &bob]).await;
+        let device = app_on_new_device(root.path(), &bucket);
+        let code = bob.create_test_link_code().unwrap();
+        let CheckOnNewDevice::Code(shown) = begin_in_app(&device, &bob, &code).await else {
+            panic!("the number to show");
+        };
+        bob.confirm_link(&shown).await.unwrap();
+
+        let reading = device.wait_for_link_handover().await.unwrap();
+        let handed_over = history_folds(&reading);
+        assert_eq!(handed_over, history_folds(&admin));
+        bob.sync().await;
+        admin.sync().await;
+        let joined = device.wait_until_linked(Networking::Offline).await.unwrap();
+
+        let folds = history_folds(&admin);
+        assert_eq!(folds.len(), handed_over.len() + 1);
+        assert_eq!(history_folds(&joined), folds);
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_app_shows_the_reading_workspace_then_the_real_one_in_its_place() {
     within(async {

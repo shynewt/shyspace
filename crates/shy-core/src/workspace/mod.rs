@@ -225,10 +225,14 @@ impl State {
     }
 
     /// The device map's digest for a commit leaving `from_epoch`: the map
-    /// before the commit, and the freezes bound so far with the commit's
-    /// own, as recording them will leave them.
+    /// before the commit, the freezes bound so far with the commit's own, as
+    /// recording them will leave them, and the history through `from_epoch`.
     pub fn map_key(&self, workspace_id: &str, from_epoch: u64, frozen: &[FrozenAuthor]) -> Result<[u8; 32]> {
         let to_epoch = from_epoch.checked_add(1).context("no epoch after the last one")?;
+        let history_fold = self
+            .store
+            .history_fold(from_epoch)?
+            .context("the history through the epoch the commit leaves isn't stored")?;
         let records = self.store.device_records()?;
         let mut freezes = self.store.bound_freezes()?;
         for author in frozen {
@@ -240,15 +244,14 @@ impl State {
                 });
             }
         }
-        map_digest(workspace_id, &records, &freezes)
+        map_digest(workspace_id, &records, &freezes, &history_fold)
     }
 
     fn record_members(&self) -> Result<()> {
         if self.mls.is_active() {
             let members = self.mls.members()?;
             let (epoch, key) = (self.mls.epoch()?, self.mls.epoch_key()?);
-            // Storing never replaces a key, so one already there must be the
-            // group's: anything else is a gap that must fail loudly.
+            // `put_epoch` refuses a different key too; this says plainly what's wrong.
             if let Some(stored) = self.store.epoch_key(epoch)? {
                 ensure!(
                     stored == key,

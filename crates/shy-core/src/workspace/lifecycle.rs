@@ -847,8 +847,8 @@ pub(super) struct JoinFacts<'a> {
 }
 
 /// Joins the group with the admin's answer and stores the grant it seals.
-/// A grant whose device map doesn't match the answer's digest is refused
-/// before anything is stored.
+/// A grant whose device map or earlier history doesn't match the answer's
+/// digest is refused before anything is stored.
 pub(super) fn admit(
     local: &Local,
     mls: &mut Mls,
@@ -864,10 +864,10 @@ pub(super) fn admit(
     )?;
     let opened = mls.open_from_admin(&accepted.sealed_grant, &facts.admin)?;
     let with_devices: GrantWithDevices = postcard::from_bytes(&opened)?;
-    // Before anything is stored, written or announced: a map the members
-    // don't share would split the workspace.
-    check_device_map(facts.workspace_id, &with_devices, &accepted.map_digest)?;
+    // Before anything is stored, written or announced: a map or history
+    // the members don't share would split the workspace.
     check_join_epoch(&with_devices.grant.history, mls)?;
+    check_map_digest(facts.workspace_id, &with_devices, &accepted.map_digest)?;
     let GrantWithDevices {
         grant: Grant {
             history,
@@ -887,7 +887,7 @@ pub(super) fn admit(
 
 /// Checks the grant against the group MLS let this device into: the epoch
 /// it joined at must list the Welcome tree's members, with the group's key.
-/// Only epochs before it are on the admin's word.
+/// The epochs before it are proved by the digest.
 fn check_join_epoch(history: &crate::membership::keyring::KeyHistory, mls: &Mls) -> Result<()> {
     let join_epoch = mls.epoch()?;
     // One entry per epoch, ending at the join epoch: a second entry for an
@@ -916,19 +916,25 @@ fn check_join_epoch(history: &crate::membership::keyring::KeyHistory, mls: &Mls)
     Ok(())
 }
 
-/// Checks that the grant's device map and bound freezes are the ones the
-/// admin committed with, which every member also used, and that every
-/// record carries both of its signatures.
-fn check_device_map(workspace_id: &str, granted: &GrantWithDevices, expected: &[u8; 32]) -> Result<()> {
+/// Checks that the grant's device map, bound freezes and history before
+/// the join epoch are the ones the admin committed with, which every member
+/// also used, and that every record carries both of its signatures.
+fn check_map_digest(workspace_id: &str, granted: &GrantWithDevices, expected: &[u8; 32]) -> Result<()> {
     let is_signed = granted
         .devices
         .iter()
         .all(|record| record.certificate.verify(workspace_id).is_ok());
-    let digest = map_digest(workspace_id, &granted.devices, &granted.bound_frozen)?;
+    let history_fold = granted.grant.history.fold_before_last()?;
+    let digest = map_digest(
+        workspace_id,
+        &granted.devices,
+        &granted.bound_frozen,
+        &history_fold,
+    )?;
     ensure!(
         is_signed && digest == *expected,
-        "the list of devices the admin sent doesn't match the one the workspace uses, so this join can't \
-         finish; ask the admin for a new invite"
+        "What the admin sent doesn't match this workspace, so the join can't finish. Ask the admin for a new \
+         invite."
     );
     Ok(())
 }

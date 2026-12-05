@@ -84,6 +84,33 @@ async fn a_lost_admin_is_restored_from_the_recovery_kit() {
     );
 }
 
+/// The snapshot carries each epoch's history fold: the restored admin holds
+/// the lost one's, and members follow the commits it makes with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_admin_holds_the_lost_ones_history_fold_for_every_epoch() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let kit = admin.recovery_kit().await.unwrap();
+    let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
+    let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+    sync_all(&[&admin, &bob, &phone, &carol]).await;
+    let folds = history_folds(&admin);
+    drop(admin);
+
+    let new_device = data_dir(&root.path().join("ada-new-laptop"));
+    let restored = Workspace::restore_with(&new_device, &kit, connector(&bucket), Networking::Offline)
+        .await
+        .unwrap();
+
+    assert_eq!(history_folds(&restored), folds);
+    let dave = join(&restored, &root.path().join("dave"), &bucket, "Dave", false).await;
+    sync_all(&[&restored, &bob, &phone, &carol, &dave]).await;
+    let followed = history_folds(&restored);
+    assert_eq!(followed.len(), folds.len() + 1);
+    for member in [&bob, &phone, &carol, &dave] {
+        assert_eq!(history_folds(member), followed);
+    }
+}
+
 /// Whether anyone in `members` holds two versions of one of `author`'s ops.
 fn has_fork(members: &[&Workspace], author: &iroh::PublicKey) -> bool {
     members.iter().any(|member| {
