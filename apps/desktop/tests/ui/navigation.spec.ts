@@ -266,7 +266,10 @@ test.describe("in a session", () => {
   test("in the page editor, back and forward keys stay the editor's", async ({ page }) => {
     await page.getByRole("button", { name: "New page" }).click();
     await page.getByLabel("Page title").fill("Notes");
+    // The editor loads after the title; an Enter before it's there leaves the typing in the title.
+    await expect(page.locator(".cm-content")).toBeVisible();
     await page.getByLabel("Page title").press("Enter");
+    await expect(page.locator(".cm-content")).toBeFocused();
     await page.keyboard.type("some words");
 
     await page.keyboard.press("Alt+ArrowLeft");

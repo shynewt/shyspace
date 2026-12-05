@@ -29,6 +29,8 @@ test("your status shows to everyone and can be cleared", async ({ page }) => {
   await dialog.getByRole("button", { name: "Choose an emoji" }).click();
   await page.getByLabel("Search emoji").fill("headphone");
   await page.getByRole("gridcell", { name: "headphone" }).click();
+  // The picker gives focus back to its button on a timer after it closes; landing inside `fill`, it would take the text.
+  await expect(dialog.getByRole("button", { name: "Choose an emoji (now 🎧)" })).toBeFocused();
   await dialog.getByLabel("Status", { exact: true }).fill("Deep work");
   await dialog.getByRole("radio", { name: "None", exact: true }).click();
   await dialog.getByRole("button", { name: "Set status" }).click();

@@ -82,6 +82,8 @@ test("an edit and the conversation's draft both survive switching away", async (
   await message.hover();
   await page.getByRole("button", { name: "More actions" }).click();
   await page.getByRole("menuitem", { name: "Edit" }).click();
+  // The menu runs Edit on a timer after it closes; filled before, the message's text would land on top.
+  await expect(composer(page)).toHaveValue("Lunch at noon");
   await composer(page).fill("Lunch at one");
   await goAwayAndBack(page);
 
