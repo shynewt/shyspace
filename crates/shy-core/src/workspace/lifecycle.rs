@@ -535,10 +535,6 @@ impl Workspace {
         }
         config.mark_complete(&data.path)?;
         let workspace = Self::start(data, local, mls, config, Opening::Member(connect), options).await?;
-        // Without it, unbound commits are taken until the next bound one.
-        if let Err(error) = workspace.note_a_bound_join().await {
-            warn!("can't tell whether the admin's app binds its commits yet: {error:#}");
-        }
         workspace.finish_writes_left_over()?;
         Ok(workspace)
     }

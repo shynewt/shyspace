@@ -110,8 +110,8 @@ CREATE TABLE page_mentions (
 "#;
 
 /// Devices linked to a person, and what the views will need to tell a
-/// person's devices apart. `frozen_epoch` is set only by commits that bind
-/// the device map.
+/// person's devices apart. `frozen_epoch` is set by commits, not by
+/// freezes a grant's history lists on the admin's word.
 const DEVICES: &str = r#"
 CREATE TABLE devices (
     device BLOB PRIMARY KEY, person BLOB NOT NULL, voucher BLOB NOT NULL,

@@ -24,8 +24,6 @@ use crate::{
     membership::{
         commit::{self, FrozenAuthor},
         device::{DEVICE_RULES, DeviceCertificate, DeviceRecord},
-        follow::{BOUND_COMMIT_FOLLOWED_META, JOIN_COMMIT_CHECKED_META},
-        mls::CommitKeys,
     },
     ops::{Envelope, Op, OpBody, now_ms},
     storage::DeviceSource,
@@ -335,7 +333,7 @@ async fn restart_forgets_a_staged_commit_that_was_never_recorded() {
             .mls
             .verify_key_package(&joiner.key_package().unwrap(), &binding.to_bytes())
             .unwrap();
-        state.mls.add_member(key_package, &[], None).unwrap(); // staged, then "crash"
+        state.mls.add_member(key_package, &[], &[0; 32]).unwrap(); // staged, then "crash"
     }
     drop(admin);
     let reopened = Workspace::open_with(&data_dir(&dir), connector(&bucket), Networking::Offline)
@@ -2214,7 +2212,7 @@ async fn a_commit_freezing_a_log_past_any_stored_number_is_still_followed() {
     }];
     let from_epoch = carol.state().mls.epoch().unwrap();
     let binding = lists_binding(&admin, from_epoch, &frozen_past_any_number);
-    let (_, removal) = stage_removal_unchecked(&admin, &bob.me(), &binding);
+    let (_, removal) = stage_removal_unchecked(&admin, &bob.me(), &binding, &frozen_past_any_number);
     let signed = wrap_as_admin(&admin, from_epoch, removal, frozen_past_any_number);
     bucket.put_commit(from_epoch, signed).await.unwrap();
     let general = channel_id(&admin, "general");
@@ -5683,7 +5681,7 @@ async fn two_wrappers_around_one_commit_cannot_split_members() {
     let freeze = frozen_at_last_seq(&admin, &carol.me());
     let from_epoch = epoch_of(&admin);
     let binding = lists_binding(&admin, from_epoch, &[freeze]);
-    let (_, removal) = stage_removal_unchecked(&admin, &carol.me(), &binding);
+    let (_, removal) = stage_removal_unchecked(&admin, &carol.me(), &binding, &[freeze]);
     let hiding_the_freeze = wrap_as_admin(&admin, from_epoch, removal.clone(), Vec::new());
     let genuine = wrap_as_admin(&admin, from_epoch, removal, vec![freeze]);
 
@@ -5713,7 +5711,7 @@ async fn a_wrapper_with_a_changed_frozen_list_is_ignored() {
     let freeze = frozen_at_last_seq(&admin, &carol.me());
     let from_epoch = epoch_of(&admin);
     let binding = lists_binding(&admin, from_epoch, &[freeze]);
-    let (_, removal) = stage_removal_unchecked(&admin, &carol.me(), &binding);
+    let (_, removal) = stage_removal_unchecked(&admin, &carol.me(), &binding, &[freeze]);
     // Also freezing Bob, who stays, would void everything he writes next.
     let freezing_bob_too = vec![
         freeze,
@@ -5738,47 +5736,6 @@ async fn a_wrapper_with_a_changed_frozen_list_is_ignored() {
         assert!(member.status().error.unwrap().contains("invalid commit"));
         assert_eq!(member.state().store.frozen_last_seq(&bob.me()).unwrap(), None);
     }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn an_unbound_commit_is_followed_only_until_a_bound_one() {
-    let root = tempfile::tempdir().unwrap();
-    let bucket = memory_bucket();
-    let admin = create_admin(&root.path().join("ada"), &bucket).await;
-    let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
-    let dave = join(&admin, &root.path().join("dave"), &bucket, "Dave", false).await;
-    // Bob joins last, so he has followed no commit yet; as if an admin on
-    // 0.1.4 had added him, he hasn't seen a bound one either.
-    let bob = join(&admin, &root.path().join("bob"), &bucket, "Bob", false).await;
-    forget_seeing_bound_commits(&bob);
-    sync_all(&[&admin, &bob, &carol, &dave]).await;
-    // Known limit: a commit from an admin's app that binds nothing (0.1.4)
-    // is followed.
-    let carol_freeze = frozen_at_last_seq(&admin, &carol.me());
-    let (first, removal) = stage_removal_unchecked(&admin, &carol.me(), &[]);
-    bucket
-        .put_commit(first, wrap_as_admin(&admin, first, removal, vec![carol_freeze]))
-        .await
-        .unwrap();
-    bob.sync().await;
-    assert_eq!(epoch_of(&bob), first + 1);
-
-    // Once Bob has followed a bound commit, an unbound one is junk.
-    let erin = join(&admin, &root.path().join("erin"), &bucket, "Erin", false).await;
-    bob.sync().await;
-    assert_eq!(epoch_of(&bob), epoch_of(&admin));
-    let dave_freeze = frozen_at_last_seq(&admin, &dave.me());
-    let (unbound, removal) = stage_removal_unchecked(&admin, &dave.me(), &[]);
-    bucket
-        .put_commit(
-            unbound,
-            wrap_as_admin(&admin, unbound, removal, vec![dave_freeze]),
-        )
-        .await
-        .unwrap();
-    bob.sync().await;
-    assert_eq!(epoch_of(&bob), unbound);
-    drop(erin);
 }
 
 /// Admin and Bob, with Carol joined; Bob hasn't followed Carol's removal.
@@ -5814,11 +5771,12 @@ async fn a_crash_after_merging_finishes_the_freeze_at_start() {
     let removal = commit::verify(&signed, from_epoch, &admin.me()).unwrap();
     {
         let mut state = bob.state();
-        state.save_commit(from_epoch, &signed).unwrap();
-        state
-            .mls
-            .process_commit(&removal.commit, &admin.me(), CommitKeys::None)
+        let map_key = state
+            .map_key(&bob.inner.config.workspace_id, from_epoch, &removal.frozen)
             .unwrap();
+        state.mls.store_map_key(&map_key).unwrap();
+        state.save_commit(from_epoch, &signed).unwrap();
+        state.mls.process_commit(&removal.commit, &admin.me()).unwrap();
     }
     // Stopped before settling: nothing is written meanwhile.
     let general = channel_id(&bob, "general");
@@ -5852,8 +5810,22 @@ async fn an_admin_crash_after_merging_finishes_the_freeze_at_start() {
         let from_epoch = state.mls.epoch().unwrap();
         let key = state.mls.epoch_key().unwrap();
         let binding = commit::lists_hash(&key, from_epoch, &[freeze], &[]).unwrap();
-        let removal = state.mls.remove_members(&[carol.me()], &binding, None).unwrap();
-        let signed = commit::sign(&admin.inner.identity, from_epoch, removal, vec![freeze]).unwrap();
+        let map_key = state
+            .map_key(&admin.inner.config.workspace_id, from_epoch, &[freeze])
+            .unwrap();
+        let removal = state
+            .mls
+            .remove_members(&[carol.me()], &binding, &map_key)
+            .unwrap();
+        let signed = commit::sign(
+            &admin.inner.identity,
+            &key,
+            from_epoch,
+            removal,
+            vec![freeze],
+            &[],
+        )
+        .unwrap();
         state.save_commit(from_epoch, &signed).unwrap();
         state.mls.merge_pending_commit().unwrap();
     }
@@ -5930,23 +5902,16 @@ async fn a_failed_view_rebuild_is_retried_and_holds_nothing_else_up() {
     // Only a device that knows a channel writes into it.
     carol.sync().await;
     carol.send_message(&general, "kept", None).unwrap();
+    sync_all(&[&admin, &bob, &carol]).await;
+    // Carol's last op reaches Bob live but not the bucket, so the admin
+    // freezes her log just before it.
     carol
         .send_message(&general, "sent just before the removal", None)
         .unwrap();
-    sync_all(&[&admin, &bob, &carol]).await;
-    // Carol's last op reached Bob, but her log is frozen just before it.
-    let mut freeze = frozen_at_last_seq(&admin, &carol.me());
-    freeze.last_seq -= 1;
+    let live = carol.state().store.unpushed(&carol.me()).unwrap().pop().unwrap();
+    bob.receive(live).unwrap();
     let from_epoch = epoch_of(&admin);
-    let binding = lists_binding(&admin, from_epoch, &[freeze]);
-    let (_, removal) = stage_removal_unchecked(&admin, &carol.me(), &binding);
-    bucket
-        .put_commit(
-            from_epoch,
-            wrap_as_admin(&admin, from_epoch, removal, vec![freeze]),
-        )
-        .await
-        .unwrap();
+    admin.remove_member(&carol.my_id()).await.unwrap();
     bob.state().store.execute_for_test(
         "CREATE TRIGGER failing BEFORE DELETE ON messages BEGIN SELECT RAISE(ABORT, 'the disk is full'); END",
     );
@@ -5984,7 +5949,7 @@ async fn view_work_left_by_a_removal_is_done_when_the_app_opens() {
     freeze.last_seq -= 1;
     let from_epoch = epoch_of(&admin);
     let binding = lists_binding(&admin, from_epoch, &[freeze]);
-    let (_, removal) = stage_removal_unchecked(&admin, &carol.me(), &binding);
+    let (_, removal) = stage_removal_unchecked(&admin, &carol.me(), &binding, &[freeze]);
     bucket
         .put_commit(
             from_epoch,
@@ -6031,7 +5996,7 @@ async fn private_channels_are_not_tended_while_a_removals_rebuild_is_pending() {
     freeze.last_seq -= 1;
     let from_epoch = epoch_of(&admin);
     let binding = lists_binding(&admin, from_epoch, &[freeze]);
-    let (_, removal) = stage_removal_unchecked(&admin, &carol.me(), &binding);
+    let (_, removal) = stage_removal_unchecked(&admin, &carol.me(), &binding, &[freeze]);
     bucket
         .put_commit(
             from_epoch,
@@ -6089,75 +6054,34 @@ async fn a_wrapper_mls_refuses_is_never_republished_and_the_admins_repair_is_fol
     assert_eq!(bucket.commit(from_epoch).await.unwrap().unwrap(), genuine);
 }
 
-/// As a device that joined through, and has only followed, commits from an
-/// admin's app that binds nothing.
-fn forget_seeing_bound_commits(member: &Workspace) {
-    member
-        .state()
-        .store
-        .execute_for_test("DELETE FROM meta WHERE key = 'bound_commit_followed'");
-}
-
 #[tokio::test(flavor = "multi_thread")]
-async fn known_limit_two_unbound_wrappers_split_members_that_never_followed_a_bound_commit() {
+async fn an_unbound_commit_is_never_followed() {
     let (_root, bucket, admin, bob, carol, dave) = four_members().await;
-    forget_seeing_bound_commits(&bob);
-    forget_seeing_bound_commits(&dave);
     let freeze = frozen_at_last_seq(&admin, &carol.me());
-    let (from_epoch, removal) = stage_removal_unchecked(&admin, &carol.me(), &[]);
-
+    let (from_epoch, removal) = stage_removal_unchecked(&admin, &carol.me(), &[], &[freeze]);
     bucket
         .put_commit(
             from_epoch,
-            wrap_as_admin(&admin, from_epoch, removal.clone(), Vec::new()),
+            wrap_as_admin(&admin, from_epoch, removal, vec![freeze]),
         )
         .await
         .unwrap();
+
     bob.sync().await;
-    bucket
-        .put_commit(
-            from_epoch,
-            wrap_as_admin(&admin, from_epoch, removal, vec![freeze]),
-        )
-        .await
-        .unwrap();
     dave.sync().await;
 
-    assert_eq!(epoch_of(&bob), from_epoch + 1);
-    assert_eq!(epoch_of(&dave), from_epoch + 1);
-    assert_eq!(bob.state().store.frozen_last_seq(&carol.me()).unwrap(), None);
-    assert_eq!(
-        dave.state().store.frozen_last_seq(&carol.me()).unwrap(),
-        Some(freeze.last_seq)
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_newcomer_added_by_a_bound_commit_ignores_unbound_ones() {
-    let (root, bucket, admin, _bob) = admin_and_bob().await;
-    let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
-    let dave = join(&admin, &root.path().join("dave"), &bucket, "Dave", false).await;
-    let freeze = frozen_at_last_seq(&admin, &carol.me());
-    let (from_epoch, removal) = stage_removal_unchecked(&admin, &carol.me(), &[]);
-    bucket
-        .put_commit(
-            from_epoch,
-            wrap_as_admin(&admin, from_epoch, removal, vec![freeze]),
-        )
-        .await
-        .unwrap();
-
-    dave.sync().await;
-
-    assert_eq!(epoch_of(&dave), from_epoch);
-    assert!(dave.status().error.unwrap().contains("doesn't bind its lists"));
+    for member in [&bob, &dave] {
+        assert_eq!(epoch_of(member), from_epoch);
+        let error = member.status().error.unwrap();
+        assert!(error.contains("don't match"), "{error}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_commit_with_junk_authenticated_data_is_ignored() {
     let (_root, bucket, admin, bob, carol, _dave) = four_members().await;
     let freeze = frozen_at_last_seq(&admin, &carol.me());
-    let (from_epoch, removal) = stage_removal_unchecked(&admin, &carol.me(), b"junk!");
+    let (from_epoch, removal) = stage_removal_unchecked(&admin, &carol.me(), b"junk!", &[freeze]);
     bucket
         .put_commit(
             from_epoch,
@@ -6178,7 +6102,7 @@ async fn a_mismatched_wrapper_handed_over_by_a_member_is_ignored_too() {
     let freeze = frozen_at_last_seq(&admin, &carol.me());
     let from_epoch = epoch_of(&admin);
     let binding = lists_binding(&admin, from_epoch, &[freeze]);
-    let (_, removal) = stage_removal_unchecked(&admin, &carol.me(), &binding);
+    let (_, removal) = stage_removal_unchecked(&admin, &carol.me(), &binding, &[freeze]);
     let hiding_the_freeze = wrap_as_admin(&admin, from_epoch, removal, Vec::new());
     let settings = Forger::new(&admin).seal(Op::StorageSettings {
         bucket: test_bucket_config(),
@@ -6194,7 +6118,7 @@ async fn a_mismatched_wrapper_handed_over_by_a_member_is_ignored_too() {
     assert_eq!(epoch_of(&bob), from_epoch);
 }
 
-/// Admin, Bob, Carol and Erin; Bob's phone is linked to him by a v3 commit
+/// Admin, Bob, Carol and Erin; Bob's phone is linked to him by a commit
 /// every member followed.
 async fn bob_with_a_phone() -> (
     tempfile::TempDir,
@@ -6220,7 +6144,7 @@ async fn bob_with_a_phone() -> (
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn every_member_counts_a_linked_devices_certificate_from_a_v3_commit() {
+async fn every_member_counts_a_linked_devices_certificate_from_its_commit() {
     let (_root, _bucket, admin, bob, carol, erin, phone) = bob_with_a_phone().await;
     for member in [&admin, &bob, &carol, &erin] {
         assert_eq!(epoch_of(member), epoch_of(&admin));
@@ -6229,7 +6153,7 @@ async fn every_member_counts_a_linked_devices_certificate_from_a_v3_commit() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_forged_certificate_in_a_v3_commit_leaves_the_device_its_own_person() {
+async fn a_forged_certificate_in_a_commit_leaves_the_device_its_own_person() {
     let (root, bucket, admin, bob) = admin_and_bob().await;
     let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
     sync_all(&[&admin, &bob, &carol]).await;
@@ -6305,27 +6229,6 @@ async fn a_message_never_shows_under_another_persons_id_without_a_counted_record
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_v2_commit_is_ignored_once_the_workspace_has_a_device() {
-    let (_root, bucket, admin, _bob, carol, erin, _phone) = bob_with_a_phone().await;
-    let freeze = frozen_at_last_seq(&admin, &erin.me());
-    let from_epoch = epoch_of(&admin);
-    let binding = lists_binding(&admin, from_epoch, &[freeze]);
-    let (_, removal) = stage_removal_unchecked(&admin, &erin.me(), &binding);
-    bucket
-        .put_commit(
-            from_epoch,
-            wrap_as_admin(&admin, from_epoch, removal, vec![freeze]),
-        )
-        .await
-        .unwrap();
-
-    carol.sync().await;
-
-    assert_eq!(epoch_of(&carol), from_epoch);
-    assert!(carol.status().error.unwrap().contains("old format"));
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_member_with_a_different_device_map_cannot_follow_and_says_so() {
     let (root, bucket, admin, _bob, carol, _erin, _phone) = bob_with_a_phone().await;
     let tablet = SecretKey::generate();
@@ -6350,7 +6253,7 @@ async fn a_member_with_a_different_device_map_cannot_follow_and_says_so() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_v3_commit_without_the_device_map_key_is_ignored() {
+async fn a_commit_without_the_device_map_key_is_ignored() {
     let (root, bucket, admin, _bob, carol, _erin, _phone) = bob_with_a_phone().await;
     // Carol's map is wrong, which only the key would show.
     carol.state().store.execute_for_test("DELETE FROM devices");
@@ -6373,7 +6276,30 @@ async fn a_v3_commit_without_the_device_map_key_is_ignored() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_member_whose_bound_freezes_differ_cannot_follow_the_next_v3_commit() {
+async fn every_commit_binds_the_device_map_before_any_device_is_linked() {
+    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+    admin.remove_member(&dave.my_id()).await.unwrap();
+    carol.sync().await;
+    assert_eq!(epoch_of(&carol), epoch_of(&admin));
+    carol
+        .state()
+        .store
+        .execute_for_test("UPDATE frozen_authors SET last_seq = last_seq + 1");
+    let from_epoch = epoch_of(&admin);
+
+    admin.remove_member(&bob.my_id()).await.unwrap();
+    carol.sync().await;
+
+    assert_eq!(epoch_of(&carol), from_epoch);
+    let error = carol.status().error.unwrap();
+    assert!(
+        error.contains("list of devices doesn't match the workspace's"),
+        "{error}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_whose_bound_freezes_differ_cannot_follow_the_next_commit() {
     let (root, bucket, admin, _bob, carol, erin, _phone) = bob_with_a_phone().await;
     admin.remove_member(&erin.my_id()).await.unwrap();
     carol.sync().await;
@@ -6546,7 +6472,7 @@ async fn a_swapped_digest_in_the_answer_is_refused_before_the_welcome_is_touched
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_newcomer_joins_after_a_removal_bound_by_a_v3_commit_and_follows_the_next() {
+async fn a_newcomer_joins_after_a_bound_removal_and_follows_the_next_commit() {
     let (root, bucket, admin, bob, carol, erin, _phone) = bob_with_a_phone().await;
     admin.remove_member(&erin.my_id()).await.unwrap();
     let dave = join(&admin, &root.path().join("dave"), &bucket, "Dave", false).await;
@@ -6603,7 +6529,7 @@ async fn recomputing_the_map_ignores_commits_from_before_the_join() {
     let mls_commit = commit::verify(&signed, from_epoch, &admin.me()).unwrap().commit;
     let carols = device_certificate(&carol.inner.identity, &carol.me(), &phone, from_epoch);
     let epoch_key = admin.state().store.epoch_key(from_epoch).unwrap().unwrap();
-    let other = commit::sign_v3(
+    let other = commit::sign(
         &admin.inner.identity,
         &epoch_key,
         from_epoch,
@@ -6650,17 +6576,6 @@ fn assert_join_refused_and_cleared(dir: &std::path::Path, joined: anyhow::Result
     for database in ["shy.db", "mls.db"] {
         assert!(!dir.join(database).exists(), "{database} is cleared");
     }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_linked_device_takes_its_own_join_commit_as_bound() {
-    let (root, bucket, admin, bob) = admin_and_bob().await;
-
-    let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
-
-    let store = &phone.state().store;
-    assert!(store.meta(JOIN_COMMIT_CHECKED_META).unwrap().is_some());
-    assert!(store.meta(BOUND_COMMIT_FOLLOWED_META).unwrap().is_some());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -7270,7 +7185,7 @@ async fn private_writes_wait_while_a_removals_rebuild_is_pending() {
     freeze.last_seq -= 1;
     let from_epoch = epoch_of(&admin);
     let binding = lists_binding(&admin, from_epoch, &[freeze]);
-    let (_, removal) = stage_removal_unchecked(&admin, &carol.me(), &binding);
+    let (_, removal) = stage_removal_unchecked(&admin, &carol.me(), &binding, &[freeze]);
     bucket
         .put_commit(
             from_epoch,
@@ -7304,41 +7219,6 @@ async fn private_writes_wait_while_a_removals_rebuild_is_pending() {
     bob.state().store.execute_for_test("DROP TRIGGER failing");
     bob.sync().await;
     bob.send_message(&plans, "secret", None).unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_newcomer_who_could_not_read_its_own_commit_checks_it_again_later() {
-    let (root, bucket, admin, _bob) = admin_and_bob().await;
-    let dave = join(&admin, &root.path().join("dave"), &bucket, "Dave", false).await;
-    let join_commit = epoch_of(&dave) - 1;
-    let saved = bucket.commit(join_commit).await.unwrap().unwrap();
-    forget_seeing_bound_commits(&dave);
-    dave.state()
-        .store
-        .execute_for_test("DELETE FROM meta WHERE key = 'join_commit_checked'");
-    bucket
-        .put_commit(join_commit, b"unreadable".to_vec())
-        .await
-        .unwrap();
-
-    assert!(dave.note_a_bound_join_if_unchecked().await.is_err());
-    assert!(
-        dave.state()
-            .store
-            .meta("bound_commit_followed")
-            .unwrap()
-            .is_none()
-    );
-
-    bucket.put_commit(join_commit, saved.to_vec()).await.unwrap();
-    dave.note_a_bound_join_if_unchecked().await.unwrap();
-    assert!(
-        dave.state()
-            .store
-            .meta("bound_commit_followed")
-            .unwrap()
-            .is_some()
-    );
 }
 
 // ---- Certificates that count as strangers, as every member sees them ----
@@ -7860,16 +7740,14 @@ async fn known_gap_members_see_how_many_devices_a_person_has_and_which_wrote() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn known_gap_a_newcomer_takes_past_members_and_older_freezes_on_the_admins_word() {
+async fn known_gap_a_newcomer_takes_past_members_on_the_admins_word_but_not_a_moved_freeze() {
     let (root, bucket, admin, bob, carol) = bob_and_carol().await;
     admin.remove_member(&carol.my_id()).await.unwrap();
     sync_all(&[&admin, &bob]).await;
-    let _phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
-    sync_all(&[&admin, &bob]).await;
     let stranger = SecretKey::generate().public();
     let carols_key = carol.me();
-    // A changed app lists a stranger in an old epoch and moves Carol's
-    // freeze, which came before the first device: both outside the digest.
+    // A changed app lists a stranger in an old epoch, outside the digest,
+    // and moves Carol's freeze, which the digest covers.
     *admin.inner.tamper_next_grant.lock().unwrap() = Some(Box::new(move |grant| {
         grant.grant.history.epochs[0].members.push(stranger);
         for frozen in &mut grant.grant.history.frozen {
@@ -7891,12 +7769,7 @@ async fn known_gap_a_newcomer_takes_past_members_and_older_freezes_on_the_admins
     );
     assert_eq!(
         dave.state().store.frozen_last_seq(&carols_key).unwrap(),
-        admin
-            .state()
-            .store
-            .frozen_last_seq(&carols_key)
-            .unwrap()
-            .map(|seq| seq + 1)
+        admin.state().store.frozen_last_seq(&carols_key).unwrap()
     );
 }
 
@@ -8000,10 +7873,7 @@ async fn a_crash_after_applying_a_devices_commit_keeps_the_device_bound() {
             .unwrap();
         state.mls.store_map_key(&map_key).unwrap();
         state.save_commit(from_epoch, &signed).unwrap();
-        state
-            .mls
-            .process_commit(&verified.commit, &admin.me(), CommitKeys::DeviceMap)
-            .unwrap();
+        state.mls.process_commit(&verified.commit, &admin.me()).unwrap();
     }
     // Stopped before settling: the device isn't anyone's yet.
     assert_eq!(carol.state().store.person_of(&phone.me()).unwrap(), phone.me());

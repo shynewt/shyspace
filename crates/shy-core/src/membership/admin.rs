@@ -243,8 +243,8 @@ pub(crate) type GrantTamper = Box<dyn FnOnce(&mut GrantWithDevices) + Send>;
 struct CommitBinding {
     /// The commit's authenticated data: its lists' hash.
     lists: [u8; 32],
-    /// The device map's digest, for a commit that binds the map.
-    map_key: Option<[u8; 32]>,
+    /// The device map's digest.
+    map_key: [u8; 32],
 }
 
 /// After a crash before a join commit was recorded, its Welcome is useless.
@@ -344,24 +344,23 @@ impl Workspace {
             let from_epoch = state.mls.epoch()?;
             let binding = self.bind_next_commit(&state, from_epoch, &[], &[])?;
             ensure!(
-                binding.map_key.is_none() || request.reads_signed_answers,
+                request.reads_signed_answers,
                 "this request comes from an older version of shyspace, which can't join a workspace with linked \
                  devices; decline it and ask them to update, then join again"
             );
-            let (commit, welcome) =
-                state
-                    .mls
-                    .add_member(key_package, &binding.lists, binding.map_key.as_ref())?;
+            let (commit, welcome) = state
+                .mls
+                .add_member(key_package, &binding.lists, &binding.map_key)?;
             let delivery = Delivery {
                 welcome,
                 sealed_grant: None,
-                map_digest: binding.map_key,
+                map_digest: Some(binding.map_key),
                 is_signed: request.reads_signed_answers,
             };
             state
                 .store
                 .put_delivery(&claimed, token, &postcard::to_stdvec(&delivery)?)?;
-            let signed = self.record_commit(&state, from_epoch, commit, Vec::new(), &[], &binding)?;
+            let signed = self.record_commit(&state, from_epoch, commit, Vec::new(), &[])?;
             state.mls.merge_pending_commit()?;
             state.record_epoch(&self.inner.config)?;
             let grant = Grant {
@@ -369,20 +368,7 @@ impl Workspace {
                 bucket: config::current_bucket(&state.store)?,
                 bucket_lamport: config::bucket_lamport(&state.store)?,
             };
-            let grant = match delivery.map_digest {
-                Some(_) => postcard::to_stdvec(&self.grant_with_devices(&state.store, grant)?)?,
-                None => {
-                    #[cfg(test)]
-                    let grant = self
-                        .tampered(GrantWithDevices {
-                            grant,
-                            devices: Vec::new(),
-                            bound_frozen: Vec::new(),
-                        })
-                        .grant;
-                    postcard::to_stdvec(&grant)?
-                }
-            };
+            let grant = postcard::to_stdvec(&self.grant_with_devices(&state.store, grant)?)?;
             let sealed_grant = state.mls.seal_for_members(&grant)?;
             let delivery = Delivery {
                 sealed_grant: Some(sealed_grant),
@@ -494,9 +480,7 @@ impl Workspace {
             .map_err(anyhow::Error::new)?;
 
             let binding = self.bind_next_commit(&state, from_epoch, &[], certificates)?;
-            let map_digest = binding
-                .map_key
-                .context("a commit that adds a device binds the map")?;
+            let map_digest = binding.map_key;
             // The group rejecting the key package is the device's fault.
             #[cfg(test)]
             let added = match self
@@ -505,14 +489,10 @@ impl Workspace {
                 .swap(false, std::sync::atomic::Ordering::SeqCst)
             {
                 true => Err(anyhow::anyhow!("a simulated rejection of the key package")),
-                false => state
-                    .mls
-                    .add_member(key_package, &binding.lists, Some(&map_digest)),
+                false => state.mls.add_member(key_package, &binding.lists, &map_digest),
             };
             #[cfg(not(test))]
-            let added = state
-                .mls
-                .add_member(key_package, &binding.lists, Some(&map_digest));
+            let added = state.mls.add_member(key_package, &binding.lists, &map_digest);
             let (commit, welcome) =
                 added.map_err(|error| anyhow::Error::new(LinkBreaksARule(format!("{error:#}"))))?;
             // The digest covers the map before the commit.
@@ -523,7 +503,7 @@ impl Workspace {
                 devices_before: state.store.device_records()?,
                 bound_frozen_before: state.store.bound_freezes()?,
             };
-            let signed = self.sign_commit(&state, from_epoch, commit, Vec::new(), certificates, &binding)?;
+            let signed = self.sign_commit(&state, from_epoch, commit, Vec::new(), certificates)?;
             state.save_commit_with(from_epoch, &signed, |store| also(store, &added))?;
             state.mls.merge_pending_commit()?;
             state.record_epoch(&self.inner.config)?;
@@ -810,8 +790,8 @@ impl Workspace {
             let binding = self.bind_next_commit(&state, from_epoch, &frozen, &[])?;
             let commit = state
                 .mls
-                .remove_members(&devices, &binding.lists, binding.map_key.as_ref())?;
-            let signed = self.sign_commit(&state, from_epoch, commit, frozen, &[], &binding)?;
+                .remove_members(&devices, &binding.lists, &binding.map_key)?;
+            let signed = self.sign_commit(&state, from_epoch, commit, frozen, &[])?;
             // The admin follows no commit of its own, so its own devices'
             // notices are noted here.
             state.save_commit_with(from_epoch, &signed, |store| {
@@ -882,8 +862,7 @@ impl Workspace {
         with_devices
     }
 
-    /// How the next commit binds its lists, and, once the workspace has a
-    /// device or the commit adds one, the device map.
+    /// How the next commit binds its lists and the device map.
     fn bind_next_commit(
         &self,
         state: &State,
@@ -892,12 +871,9 @@ impl Workspace {
         certificates: &[DeviceCertificate],
     ) -> Result<CommitBinding> {
         let from_epoch_key = state.mls.epoch_key()?;
-        let binds_map = !certificates.is_empty() || state.store.has_devices()?;
         Ok(CommitBinding {
             lists: commit::lists_hash(&from_epoch_key, from_epoch, frozen, certificates)?,
-            map_key: binds_map
-                .then(|| state.map_key(&self.inner.config.workspace_id, from_epoch, frozen))
-                .transpose()?,
+            map_key: state.map_key(&self.inner.config.workspace_id, from_epoch, frozen)?,
         })
     }
 
@@ -910,9 +886,8 @@ impl Workspace {
         commit: Vec<u8>,
         frozen: Vec<FrozenAuthor>,
         certificates: &[DeviceCertificate],
-        binding: &CommitBinding,
     ) -> Result<Vec<u8>> {
-        let signed = self.sign_commit(state, from_epoch, commit, frozen, certificates, binding)?;
+        let signed = self.sign_commit(state, from_epoch, commit, frozen, certificates)?;
         state.save_commit(from_epoch, &signed)?;
         Ok(signed)
     }
@@ -924,19 +899,15 @@ impl Workspace {
         commit: Vec<u8>,
         frozen: Vec<FrozenAuthor>,
         certificates: &[DeviceCertificate],
-        binding: &CommitBinding,
     ) -> Result<Vec<u8>> {
-        Ok(match binding.map_key {
-            Some(_) => commit::sign_v3(
-                &self.inner.identity,
-                &state.mls.epoch_key()?,
-                from_epoch,
-                commit,
-                frozen,
-                certificates,
-            )?,
-            None => commit::sign(&self.inner.identity, from_epoch, commit, frozen)?,
-        })
+        commit::sign(
+            &self.inner.identity,
+            &state.mls.epoch_key()?,
+            from_epoch,
+            commit,
+            frozen,
+            certificates,
+        )
     }
 
     #[cfg(test)]
@@ -979,8 +950,8 @@ impl Workspace {
             let mut state = self.state();
             let from_epoch = state.mls.epoch()?;
             let binding = self.bind_next_commit(&state, from_epoch, &[], &[])?;
-            let commit = state.mls.update_keys(&binding.lists, binding.map_key.as_ref())?;
-            let signed = self.sign_commit(&state, from_epoch, commit, Vec::new(), &[], &binding)?;
+            let commit = state.mls.update_keys(&binding.lists, &binding.map_key)?;
+            let signed = self.sign_commit(&state, from_epoch, commit, Vec::new(), &[])?;
             state.save_commit_with(from_epoch, &signed, Store::clear_key_only_commit_owed)?;
             state.mls.merge_pending_commit()?;
             state.record_epoch(&self.inner.config)?;

@@ -96,8 +96,8 @@ impl Store {
     }
 
     /// A removed member's log ends at `last_seq`; anything later is forged.
-    /// `frozen_epoch` is the epoch a commit binding the device map froze it
-    /// in, and goes in that map's digest; older freezes have none.
+    /// `frozen_epoch` is the epoch a commit froze it in, and goes in the
+    /// device map's digest; a freeze a grant's history lists has none.
     pub(super) fn record_frozen_author(
         &self,
         member: &PublicKey,

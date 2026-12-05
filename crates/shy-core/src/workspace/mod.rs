@@ -57,9 +57,8 @@ use crate::{
     keys::DeviceKey,
     membership::{
         admin::drop_unsealed_deliveries,
-        commit::{self, FrozenAuthor, Wrapper},
+        commit::{self, FrozenAuthor},
         device::{BoundFreeze, map_digest},
-        follow::BOUND_COMMIT_FOLLOWED_META,
         mls::Mls,
     },
     ops::{MAX_STORED_NUMBER, now_ms},
@@ -200,7 +199,6 @@ impl State {
             .context("the commit being settled was not saved")?;
         let verified = commit::verify(&signed, from_epoch, &config.admin)?;
         let to_epoch = from_epoch.checked_add(1).context("no epoch after the last one")?;
-        let binds_map = matches!(verified.wrapper, Wrapper::V3 { .. });
         let from_epoch_key = self
             .store
             .epoch_key(from_epoch)?
@@ -209,14 +207,10 @@ impl State {
         self.store.atomically(|store| {
             let mut frozen = Vec::new();
             for author in &verified.frozen {
-                let was_dropped =
-                    store.freeze_log(&author.member, author.last_seq, binds_map.then_some(to_epoch))?;
+                let was_dropped = store.freeze_log(&author.member, author.last_seq, Some(to_epoch))?;
                 frozen.push((author.member, was_dropped));
             }
             store.add_view_work(&frozen)?;
-            if !Mls::commit_binding(&verified.commit)?.is_empty() {
-                store.set_meta(BOUND_COMMIT_FOLLOWED_META, &[1])?;
-            }
             if self.mls.is_active() {
                 let members = self.mls.members()?;
                 let counted =
@@ -230,9 +224,9 @@ impl State {
         })
     }
 
-    /// The device map's digest for a commit leaving `from_epoch` that binds
-    /// it: the map before the commit, and the freezes bound so far with the
-    /// commit's own, as recording them will leave them.
+    /// The device map's digest for a commit leaving `from_epoch`: the map
+    /// before the commit, and the freezes bound so far with the commit's
+    /// own, as recording them will leave them.
     pub fn map_key(&self, workspace_id: &str, from_epoch: u64, frozen: &[FrozenAuthor]) -> Result<[u8; 32]> {
         let to_epoch = from_epoch.checked_add(1).context("no epoch after the last one")?;
         let records = self.store.device_records()?;

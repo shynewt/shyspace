@@ -87,16 +87,8 @@ pub struct CommitOutcome {
 /// The id of the device map's pre-shared key; its value changes each commit.
 const MAP_KEY_ID: &[u8] = b"shyspace device map";
 
-/// The pre-shared keys an admin's commit must carry: the device map's when
-/// its wrapper binds the map, none otherwise.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CommitKeys {
-    None,
-    DeviceMap,
-}
-
-/// MLS refused a commit that binds the device map because this device's
-/// key for the map isn't the one the admin committed with.
+/// MLS refused a commit because this device's key for the device map isn't
+/// the one the admin committed with.
 #[derive(Debug)]
 pub struct MapKeyMismatch;
 
@@ -108,7 +100,9 @@ impl std::fmt::Display for MapKeyMismatch {
 
 impl std::error::Error for MapKeyMismatch {}
 
-fn keys_carried(staged: &StagedCommit) -> Result<CommitKeys> {
+/// Whether the commit's only pre-shared key is the device map's, as every
+/// commit of the admin's carries.
+fn carries_only_the_map_key(staged: &StagedCommit) -> Result<bool> {
     let ids = staged
         .psk_proposals()
         .map(|queued| {
@@ -117,10 +111,8 @@ fn keys_carried(staged: &StagedCommit) -> Result<CommitKeys> {
         })
         .collect::<Result<Vec<_>>>()?;
     match ids.as_slice() {
-        [] => Ok(CommitKeys::None),
-        [id] if matches!(id.psk(), Psk::External(external) if external.psk_id() == MAP_KEY_ID) => {
-            Ok(CommitKeys::DeviceMap)
-        }
+        [] => Ok(false),
+        [id] if matches!(id.psk(), Psk::External(external) if external.psk_id() == MAP_KEY_ID) => Ok(true),
         _ => bail!("the commit carries pre-shared keys shyspace doesn't use"),
     }
 }
@@ -307,23 +299,31 @@ impl Mls {
     /// Stages adding a verified joiner. Returns `(commit, welcome)`; the
     /// caller saves the commit durably, then calls `merge_pending_commit`.
     /// `binding` goes in the commit's authenticated data (see
-    /// [`super::commit::lists_hash`]); `map_key`, for a commit that binds the
-    /// device map, is that map's digest as a pre-shared key.
+    /// [`super::commit::lists_hash`]); `map_key` is the device map's digest,
+    /// as a pre-shared key.
     pub fn add_member(
         &mut self,
         key_package: KeyPackage,
         binding: &[u8],
-        map_key: Option<&[u8; 32]>,
+        map_key: &[u8; 32],
     ) -> Result<(Vec<u8>, Vec<u8>)> {
-        if let Some(map_key) = map_key {
-            let (commit, welcome) =
-                self.commit_with_map_key(vec![key_package], Vec::new(), binding, map_key)?;
-            return Ok((commit, welcome.context("an add without a Welcome")?));
-        }
+        let (commit, welcome) = self.commit_with_map_key(vec![key_package], Vec::new(), binding, map_key)?;
+        Ok((commit, welcome.context("an add without a Welcome")?))
+    }
+
+    /// What a dishonest admin's app could stage: an add without the device
+    /// map's key.
+    #[cfg(test)]
+    pub(crate) fn add_member_without_map_key(
+        &mut self,
+        key_package: KeyPackage,
+        binding: &[u8],
+    ) -> Result<(Vec<u8>, Vec<u8>)> {
         let group = self.group.as_mut().context("no group")?;
         group.set_aad(binding.to_vec());
         let added = group.add_members(&self.provider, &self.signer, &[key_package]);
-        let (commit, welcome, _) = added.inspect_err(|_| group.set_aad(Vec::new()))?;
+        group.set_aad(Vec::new());
+        let (commit, welcome, _) = added?;
         Ok((commit.to_bytes()?, welcome.to_bytes()?))
     }
 
@@ -370,8 +370,8 @@ impl Mls {
     }
 
     /// Hands MLS the device map's digest this device computed, before it
-    /// processes a commit that binds the map: a commit made with another
-    /// value is refused, using nothing up.
+    /// processes a commit: a commit made with another value is refused,
+    /// using nothing up.
     pub fn store_map_key(&self, map_key: &[u8; 32]) -> Result<()> {
         // The nonce is chosen per commit and isn't stored; the id is.
         PreSharedKeyId::external(MAP_KEY_ID.to_vec(), Vec::new()).store(&self.provider, map_key)?;
@@ -442,17 +442,10 @@ impl Mls {
     /// refreshing the admin's own leaf: keys handed to a device that was
     /// then refused stop opening what comes next. `binding` and `map_key`
     /// as for [`Self::add_member`].
-    pub fn update_keys(&mut self, binding: &[u8], map_key: Option<&[u8; 32]>) -> Result<Vec<u8>> {
-        if let Some(map_key) = map_key {
-            return Ok(self
-                .commit_with_map_key(Vec::new(), Vec::new(), binding, map_key)?
-                .0);
-        }
-        let group = self.group.as_mut().context("no group")?;
-        group.set_aad(binding.to_vec());
-        let updated = group.self_update(&self.provider, &self.signer, LeafNodeParameters::default());
-        let bundle = updated.inspect_err(|_| group.set_aad(Vec::new()))?;
-        Ok(bundle.into_commit().to_bytes()?)
+    pub fn update_keys(&mut self, binding: &[u8], map_key: &[u8; 32]) -> Result<Vec<u8>> {
+        Ok(self
+            .commit_with_map_key(Vec::new(), Vec::new(), binding, map_key)?
+            .0)
     }
 
     /// `binding` and `map_key` as for [`Self::add_member`].
@@ -461,7 +454,7 @@ impl Mls {
         &mut self,
         members: &[PublicKey],
         binding: &[u8],
-        map_key: Option<&[u8; 32]>,
+        map_key: &[u8; 32],
     ) -> Result<Vec<u8>> {
         let group = self.group.as_ref().context("no group")?;
         let leaves = members
@@ -474,14 +467,7 @@ impl Mls {
                     .index)
             })
             .collect::<Result<Vec<_>>>()?;
-        if let Some(map_key) = map_key {
-            return Ok(self.commit_with_map_key(Vec::new(), leaves, binding, map_key)?.0);
-        }
-        let group = self.group.as_mut().context("no group")?;
-        group.set_aad(binding.to_vec());
-        let removed = group.remove_members(&self.provider, &self.signer, &leaves);
-        let (commit, _, _) = removed.inspect_err(|_| group.set_aad(Vec::new()))?;
-        Ok(commit.to_bytes()?)
+        Ok(self.commit_with_map_key(Vec::new(), leaves, binding, map_key)?.0)
     }
 
     /// A commit's authenticated data, read without decrypting or staging it:
@@ -494,22 +480,18 @@ impl Mls {
         Ok(message.aad().to_vec())
     }
 
-    /// Applies a commit published by the admin. Commits from anyone else are
-    /// rejected, which keeps the epoch chain linear, and so is one that
-    /// doesn't carry exactly the pre-shared keys its wrapper calls for.
-    pub fn process_commit(
-        &mut self,
-        commit_bytes: &[u8],
-        admin: &PublicKey,
-        keys: CommitKeys,
-    ) -> Result<CommitOutcome> {
+    /// Applies a commit published by the admin, with the device map's key
+    /// stored first (see [`Self::store_map_key`]). Commits from anyone else
+    /// are rejected, which keeps the epoch chain linear, and so is one that
+    /// doesn't carry exactly the device map's key.
+    pub fn process_commit(&mut self, commit_bytes: &[u8], admin: &PublicKey) -> Result<CommitOutcome> {
         let message = decode_protocol_message(commit_bytes)?;
         let provider = &self.provider;
         let group = self.group.as_mut().context("no group")?;
         let processed = match group.process_message(provider, message) {
             Err(ProcessMessageError::InvalidCommit(
                 StageCommitError::ConfirmationTagMismatch | StageCommitError::PskError(_),
-            )) if keys == CommitKeys::DeviceMap => bail!(MapKeyMismatch),
+            )) => bail!(MapKeyMismatch),
             processed => processed?,
         };
         ensure!(
@@ -520,7 +502,7 @@ impl Mls {
             bail!("expected a commit");
         };
         ensure!(
-            keys_carried(&staged)? == keys,
+            carries_only_the_map_key(&staged)?,
             "the commit's pre-shared keys don't match its wrapper"
         );
         let removed_self = staged.self_removed();
@@ -582,17 +564,24 @@ mod tests {
             let binding = self.identity.sign(&binding_message(self.mls.signer_public()));
             (self.mls.key_package().unwrap(), binding.to_bytes().to_vec())
         }
+
+        fn follow(&mut self, commit: &[u8], admin: &PublicKey) -> Result<CommitOutcome> {
+            self.mls.store_map_key(&MAP_KEY)?;
+            self.mls.process_commit(commit, admin)
+        }
     }
 
     const GROUP: &[u8] = b"workspace-1";
+    const MAP_KEY: [u8; 32] = [4; 32];
 
     fn add(admin: &mut TestMember, joiner: &mut TestMember) -> Vec<u8> {
         let (key_package, binding) = joiner.join_request();
         let (claimed, key_package) = admin.mls.verify_key_package(&key_package, &binding).unwrap();
         assert_eq!(claimed, joiner.id());
-        let (commit, welcome) = admin.mls.add_member(key_package, &[], None).unwrap();
+        let (commit, welcome) = admin.mls.add_member(key_package, &[], &MAP_KEY).unwrap();
         admin.mls.merge_pending_commit().unwrap();
         let admin_key = admin.mls.signer_public().to_vec();
+        joiner.mls.store_map_key(&MAP_KEY).unwrap();
         joiner.mls.join(&welcome, GROUP, &admin.id(), &admin_key).unwrap();
         commit
     }
@@ -610,12 +599,9 @@ mod tests {
         let sealed = admin.mls.seal_for_members(b"history").unwrap();
         assert_eq!(bob.mls.open_from_admin(&sealed, &admin.id()).unwrap(), b"history");
 
-        let removal = admin.mls.remove_members(&[bob.id()], &[], None).unwrap();
+        let removal = admin.mls.remove_members(&[bob.id()], &[], &MAP_KEY).unwrap();
         admin.mls.merge_pending_commit().unwrap();
-        let outcome = bob
-            .mls
-            .process_commit(&removal, &admin.id(), CommitKeys::None)
-            .unwrap();
+        let outcome = bob.follow(&removal, &admin.id()).unwrap();
         assert!(outcome.removed_self);
         assert!(!bob.mls.is_active());
         assert_eq!(admin.mls.members().unwrap(), vec![admin.id()]);
@@ -631,13 +617,11 @@ mod tests {
         add(&mut admin, &mut bob);
         let (key_package, binding) = carol.join_request();
         let (_, key_package) = admin.mls.verify_key_package(&key_package, &binding).unwrap();
-        let (commit, _) = admin.mls.add_member(key_package, b"the lists", None).unwrap();
+        let (commit, _) = admin.mls.add_member(key_package, b"the lists", &MAP_KEY).unwrap();
         admin.mls.merge_pending_commit().unwrap();
 
         assert_eq!(Mls::commit_binding(&commit).unwrap(), b"the lists");
-        bob.mls
-            .process_commit(&commit, &admin.id(), CommitKeys::None)
-            .unwrap();
+        bob.follow(&commit, &admin.id()).unwrap();
         assert_eq!(bob.mls.epoch().unwrap(), 2);
         assert!(Mls::commit_binding(b"junk").is_err());
     }
@@ -667,18 +651,12 @@ mod tests {
         admin.mls.create_group(GROUP).unwrap();
         add(&mut admin, &mut bob);
         let dave_commit = add(&mut admin, &mut dave);
-        bob.mls
-            .process_commit(&dave_commit, &admin.id(), CommitKeys::None)
-            .unwrap();
+        bob.follow(&dave_commit, &admin.id()).unwrap();
 
         let (key_package, binding) = carol.join_request();
         let (_, key_package) = bob.mls.verify_key_package(&key_package, &binding).unwrap();
-        let (rogue_commit, _) = bob.mls.add_member(key_package, &[], None).unwrap();
-        let error = dave
-            .mls
-            .process_commit(&rogue_commit, &admin.id(), CommitKeys::None)
-            .err()
-            .unwrap();
+        let (rogue_commit, _) = bob.mls.add_member(key_package, &[], &MAP_KEY).unwrap();
+        let error = dave.follow(&rogue_commit, &admin.id()).err().unwrap();
         assert!(error.to_string().contains("admin"), "{error}");
     }
 
@@ -717,7 +695,7 @@ mod tests {
         impostor.mls.create_group(GROUP).unwrap();
         let (key_package, binding) = joiner.join_request();
         let (_, key_package) = impostor.mls.verify_key_package(&key_package, &binding).unwrap();
-        let (_, welcome) = impostor.mls.add_member(key_package, &[], None).unwrap();
+        let (_, welcome) = impostor.mls.add_member(key_package, &[], &MAP_KEY).unwrap();
         impostor.mls.merge_pending_commit().unwrap();
         let pinned_key = real_admin.mls.signer_public().to_vec();
         assert!(

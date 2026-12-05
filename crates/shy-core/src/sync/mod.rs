@@ -443,9 +443,6 @@ impl Workspace {
                     errors.push(error);
                 }
             }
-            if is_slow_due && let Err(error) = self.note_a_bound_join_if_unchecked().await {
-                warn!("can't tell yet whether the admin's app binds its commits: {error:#}");
-            }
             // Commit repair only once the admin's recovery snapshot is up (a
             // commit must never be in the bucket before the snapshot that
             // covers it), and fork proofs before reading, so ops proved

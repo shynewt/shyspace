@@ -47,8 +47,8 @@ thread_local! {
     pub(crate) static VERIFIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Where a removed device's log ends, as a commit that binds the device map
-/// froze it: in that map's digest.
+/// Where a removed device's log ends, as a commit froze it: in the device
+/// map's digest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoundFreeze {
     pub member: PublicKey,
@@ -57,10 +57,10 @@ pub struct BoundFreeze {
     pub epoch: u64,
 }
 
-/// What every member hands MLS as the pre-shared key of a commit that binds
-/// the device map, so only devices holding the same map share the next
-/// epoch's keys. `records` is the map before the commit; `frozen` holds the
-/// freezes bound so far, the commit's own included. Both are sorted here.
+/// What every member hands MLS as the pre-shared key of a commit, so only
+/// devices holding the same map share the next epoch's keys. `records` is
+/// the map before the commit; `frozen` holds the freezes bound so far, the
+/// commit's own included. Both are sorted here.
 pub fn map_digest(workspace_id: &str, records: &[DeviceRecord], frozen: &[BoundFreeze]) -> Result<[u8; 32]> {
     let mut devices = records
         .iter()

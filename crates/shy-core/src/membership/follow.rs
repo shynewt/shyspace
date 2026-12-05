@@ -4,17 +4,10 @@ use anyhow::{Context, Result, ensure};
 use tracing::warn;
 
 use super::{
-    commit::{self, Wrapper},
-    mls::{CommitKeys, MapKeyMismatch, Mls},
+    commit,
+    mls::{MapKeyMismatch, Mls},
 };
 use crate::{views::Change, workspace::Workspace};
-
-/// Set once this device has looked at the commit that added it, bound or not.
-pub(crate) const JOIN_COMMIT_CHECKED_META: &str = "join_commit_checked";
-
-/// Set once this device has followed a commit that binds its lists, or
-/// joined through one.
-pub(crate) const BOUND_COMMIT_FOLLOWED_META: &str = "bound_commit_followed";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CommitOutcome {
@@ -62,22 +55,15 @@ impl Workspace {
         let map_key = self
             .check_binding(epoch, &verified)
             .with_context(|| format!("ignoring invalid commit for epoch {epoch}"))?;
-        let keys = match map_key {
-            Some(_) => CommitKeys::DeviceMap,
-            None => CommitKeys::None,
-        };
         let outcome = {
             let mut state = self.state();
             ensure!(state.mls.epoch()? == epoch, "the commit is for another epoch");
-            if let Some(map_key) = &map_key {
-                state.mls.store_map_key(map_key)?;
-            }
+            state.mls.store_map_key(&map_key)?;
             state.save_commit(epoch, bytes)?;
-            let mut processed = state.mls.process_commit(&verified.commit, &admin, keys);
-            if let Some(map_key) = map_key
-                && processed
-                    .as_ref()
-                    .is_err_and(|error| error.downcast_ref::<MapKeyMismatch>().is_some())
+            let mut processed = state.mls.process_commit(&verified.commit, &admin);
+            if processed
+                .as_ref()
+                .is_err_and(|error| error.downcast_ref::<MapKeyMismatch>().is_some())
             {
                 // Our map may be damaged. It is a function of the grant and
                 // the commits followed, so recompute it and try once more.
@@ -86,7 +72,7 @@ impl Workspace {
                 let recomputed = state.map_key(workspace_id, epoch, &verified.frozen)?;
                 if recomputed != map_key {
                     state.mls.store_map_key(&recomputed)?;
-                    processed = state.mls.process_commit(&verified.commit, &admin, keys);
+                    processed = state.mls.process_commit(&verified.commit, &admin);
                 }
             }
             let outcome = match processed {
@@ -146,83 +132,17 @@ impl Workspace {
 
     /// Checks the commit's authenticated data against the wrapper's lists,
     /// before MLS sees the commit: staging it would use it up, and the right
-    /// wrapper may come later. A commit that binds nothing is only taken from
-    /// an admin's app that never binds (0.1.4), until this device has
-    /// followed, or joined through, a bound one.
-    ///
-    /// For a commit that binds the device map, it also returns this device's
-    /// digest of the map, the key MLS needs to follow it.
-    fn check_binding(&self, epoch: u64, verified: &commit::VerifiedCommit) -> Result<Option<[u8; 32]>> {
+    /// wrapper may come later. Returns this device's digest of the device
+    /// map, the key MLS needs to follow the commit.
+    fn check_binding(&self, epoch: u64, verified: &commit::VerifiedCommit) -> Result<[u8; 32]> {
         let binding = Mls::commit_binding(&verified.commit)?;
         let state = self.state();
         ensure!(state.mls.epoch()? == epoch, "the commit is for another epoch");
-        let binds_map = matches!(verified.wrapper, Wrapper::V3 { .. });
-        ensure!(
-            binds_map || !state.store.has_devices()?,
-            "the commit is in the old format, which the admin's commits no longer use once a device is linked"
-        );
-        if binding.is_empty() {
-            ensure!(
-                !binds_map && state.store.meta(BOUND_COMMIT_FOLLOWED_META)?.is_none(),
-                "the commit doesn't bind its lists, as the admin's commits now do"
-            );
-            return Ok(None);
-        }
         let from_epoch_key = state.mls.epoch_key()?;
         let certificates = verified.certificates(epoch, &from_epoch_key)?;
         let expected = commit::lists_hash(&from_epoch_key, epoch, &verified.frozen, &certificates)?;
         ensure!(binding == expected, "the commit's lists don't match the commit");
-        if !binds_map {
-            return Ok(None);
-        }
-        let map_key = state.map_key(&self.inner.config.workspace_id, epoch, &verified.frozen)?;
-        Ok(Some(map_key))
-    }
-
-    /// Tries [`Self::note_a_bound_join`] again if it never got to look at
-    /// the commit that added this device (its slot couldn't be read).
-    pub(crate) async fn note_a_bound_join_if_unchecked(&self) -> Result<()> {
-        let is_checked = {
-            let state = self.state();
-            state.store.meta(JOIN_COMMIT_CHECKED_META)?.is_some()
-                || state.store.meta(BOUND_COMMIT_FOLLOWED_META)?.is_some()
-        };
-        if is_checked {
-            return Ok(());
-        }
-        self.note_a_bound_join().await
-    }
-
-    /// After joining: if the commit that added this device binds its lists,
-    /// commits that bind nothing are junk from now on. This takes the
-    /// admin's app as it was when we joined.
-    pub(crate) async fn note_a_bound_join(&self) -> Result<()> {
-        let admin = self.inner.config.admin;
-        let join_epoch = self.state().mls.epoch()?;
-        let from_epoch = join_epoch.checked_sub(1).context("joined at the first epoch")?;
-        let bytes = self
-            .bucket()
-            .commit(from_epoch)
-            .await?
-            .context("the commit that added this device isn't in the bucket")?;
-        let verified = commit::verify(&bytes, from_epoch, &admin)?;
-        let binding = Mls::commit_binding(&verified.commit)?;
-        if binding.is_empty() {
-            return self.state().store.set_meta(JOIN_COMMIT_CHECKED_META, &[1]);
-        }
-        let state = self.state();
-        let key = state
-            .store
-            .epoch_key(from_epoch)?
-            .context("the grant has no key for the epoch before joining")?;
-        let certificates = verified.certificates(from_epoch, &key)?;
-        let expected = commit::lists_hash(&key, from_epoch, &verified.frozen, &certificates)?;
-        ensure!(
-            binding == expected,
-            "the commit that added this device doesn't match its lists"
-        );
-        state.store.set_meta(JOIN_COMMIT_CHECKED_META, &[1])?;
-        state.store.set_meta(BOUND_COMMIT_FOLLOWED_META, &[1])
+        state.map_key(&self.inner.config.workspace_id, epoch, &verified.frozen)
     }
 
     /// Re-uploads any admin commit we know of that is missing or altered in

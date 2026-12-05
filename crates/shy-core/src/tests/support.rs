@@ -533,15 +533,21 @@ pub fn page_update(author: &Workspace, page: &str, state: Option<&[u8]>, edit: E
 
 /// What a dishonest admin's app could do, skipping its own checks: stage a
 /// removal with any authenticated data, then sign any wrapper around it.
-/// The admin merges the staged commit, as it would after saving it.
+/// The commit carries the admin's device map key for freezing `frozen`.
+/// The admin merges the staged commit, as it would after saving it, but
+/// saves no wrapper, so it records no freeze of its own.
 pub fn stage_removal_unchecked(
     admin: &Workspace,
     member: &iroh::PublicKey,
     binding: &[u8],
+    frozen: &[FrozenAuthor],
 ) -> (u64, Vec<u8>) {
     let mut state = admin.state();
     let from_epoch = state.mls.epoch().unwrap();
-    let commit = state.mls.remove_members(&[*member], binding, None).unwrap();
+    let map_key = state
+        .map_key(&admin.inner.config.workspace_id, from_epoch, frozen)
+        .unwrap();
+    let commit = state.mls.remove_members(&[*member], binding, &map_key).unwrap();
     state.mls.merge_pending_commit().unwrap();
     state.record_epoch(&admin.inner.config).unwrap();
     (from_epoch, commit)
@@ -555,14 +561,16 @@ pub fn lists_binding(admin: &Workspace, from_epoch: u64, frozen: &[FrozenAuthor]
         .to_vec()
 }
 
-/// The admin's signature around any MLS commit and frozen list.
+/// The admin's signature around any MLS commit and frozen list, with no
+/// device certificates.
 pub fn wrap_as_admin(
     admin: &Workspace,
     from_epoch: u64,
     commit: Vec<u8>,
     frozen: Vec<FrozenAuthor>,
 ) -> Vec<u8> {
-    commit::sign(&admin.inner.identity, from_epoch, commit, frozen).unwrap()
+    let key = admin.state().store.epoch_key(from_epoch).unwrap().unwrap();
+    commit::sign(&admin.inner.identity, &key, from_epoch, commit, frozen, &[]).unwrap()
 }
 
 pub fn frozen_at_last_seq(admin: &Workspace, member: &iroh::PublicKey) -> FrozenAuthor {
@@ -582,7 +590,7 @@ pub enum MapKeyChoice {
 }
 
 /// A device a dishonest admin's app adds with any certificates and any
-/// device-map key, skipping its own checks. The admin signs a v3 wrapper,
+/// device-map key, skipping its own checks. The admin signs the wrapper,
 /// saves it and settles, as its app would. Returns the epoch the commit
 /// leaves and the wrapper, for the caller to put in the bucket.
 pub fn stage_device_add_unchecked(
@@ -604,20 +612,18 @@ pub fn stage_device_add_unchecked(
     let from_epoch = state.mls.epoch().unwrap();
     let from_epoch_key = state.mls.epoch_key().unwrap();
     let lists = commit::lists_hash(&from_epoch_key, from_epoch, &[], certificates).unwrap();
-    let map_key = match map_key {
-        MapKeyChoice::Admins => Some(
-            state
+    let added = match map_key {
+        MapKeyChoice::Admins => {
+            let map_key = state
                 .map_key(&admin.inner.config.workspace_id, from_epoch, &[])
-                .unwrap(),
-        ),
-        MapKeyChoice::Other(key) => Some(key),
-        MapKeyChoice::Missing => None,
+                .unwrap();
+            state.mls.add_member(key_package, &lists, &map_key)
+        }
+        MapKeyChoice::Other(map_key) => state.mls.add_member(key_package, &lists, &map_key),
+        MapKeyChoice::Missing => state.mls.add_member_without_map_key(key_package, &lists),
     };
-    let (mls_commit, _) = state
-        .mls
-        .add_member(key_package, &lists, map_key.as_ref())
-        .unwrap();
-    let signed = commit::sign_v3(
+    let (mls_commit, _) = added.unwrap();
+    let signed = commit::sign(
         &admin.inner.identity,
         &from_epoch_key,
         from_epoch,
@@ -743,7 +749,7 @@ pub fn vouch(voucher: &Workspace, request: &DeviceRequest) -> DeviceCertificate 
 
 /// A commit a dishonest admin's app could make, skipping its own checks:
 /// adding each of `new_devices` and removing `removals` at once, carrying
-/// `certificates`. The admin signs a v3 wrapper, saves it and settles.
+/// `certificates`. The admin signs the wrapper, saves it and settles.
 /// Returns the epoch it leaves and the wrapper, for the bucket.
 pub fn stage_devices_change_unchecked(
     admin: &Workspace,
@@ -779,7 +785,7 @@ pub fn stage_devices_change_unchecked(
         .mls
         .commit_adds_and_removals(adds, removals, &lists, &map_key)
         .unwrap();
-    let signed = commit::sign_v3(
+    let signed = commit::sign(
         &admin.inner.identity,
         &from_epoch_key,
         from_epoch,
@@ -795,7 +801,7 @@ pub fn stage_devices_change_unchecked(
 }
 
 /// A commit a dishonest admin's app could make, removing `device` without
-/// freezing its log. The admin signs a v3 wrapper, saves it and settles.
+/// freezing its log. The admin signs the wrapper, saves it and settles.
 pub fn stage_devices_change_unchecked_unfrozen(
     admin: &Workspace,
     device: &iroh::PublicKey,
@@ -811,7 +817,7 @@ pub fn stage_devices_change_unchecked_unfrozen(
         .mls
         .commit_adds_and_removals(Vec::new(), &[*device], &lists, &map_key)
         .unwrap();
-    let signed = commit::sign_v3(
+    let signed = commit::sign(
         &admin.inner.identity,
         &from_epoch_key,
         from_epoch,

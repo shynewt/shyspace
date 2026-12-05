@@ -58,7 +58,7 @@ impl KeyHistory {
     /// Stores the history with the device map a grant brought, as given:
     /// the digest the newcomer checked proves the device records and bound
     /// freezes are the ones every member counts. The epochs, their members
-    /// and older freezes are on the admin's word, as before devices.
+    /// and any other freeze are on the admin's word.
     pub fn store_with_devices(
         self,
         devices: &[DeviceRecord],
