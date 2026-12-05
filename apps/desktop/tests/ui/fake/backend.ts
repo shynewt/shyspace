@@ -78,7 +78,7 @@ export class FakeBackend {
   /** What the window title, taskbar and tray last showed as needing you. */
   attentionCount = 0;
   /** How the app shows itself outside its window; tests set `platform` to see another system's settings. */
-  /** Makes opening the workspaces fail with this reason, as when a folder is locked. */
+  /** Makes opening the workspaces fail with this reason before any workspace is tried, as when settings can't be read. */
   sessionFailure: string | null = null;
   /** The system's record of opening at login; `refusal` makes turning it on or off fail with that reason. */
   openAtLogin: { isOn: boolean; refusal: string | null } = { isOn: false, refusal: null };
@@ -751,9 +751,12 @@ export class FakeBackend {
           before: (argument(args, "before") as MessageCursor | null) ?? null,
           limit: argument(args, "limit") as number,
         });
-      case "session":
+      case "session": {
         if (this.sessionFailure && this.session) throw new Error(this.sessionFailure);
+        const nothingOpens = this.workspaces.reasonNothingOpens();
+        if (nothingOpens) throw new Error(`couldn't open your workspace: ${nothingOpens}`);
         return this.session;
+      }
       case "create_workspace":
         return this.createWorkspace(
           requireString(args, "workspaceName"),

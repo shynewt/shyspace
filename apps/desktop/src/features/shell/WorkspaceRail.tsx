@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, Bell, BellOff, CheckCheck, LogOut, Plus } from "lucide-react";
+import { ArrowDown, ArrowUp, Bell, BellOff, CheckCheck, LogOut, Plus, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { api, type WorkspaceBadge, type WorkspaceItem } from "../../lib/api";
 import { useWorkspaceIcon } from "../../lib/files";
@@ -20,7 +20,8 @@ import { useWorkspaces } from "./Workspaces";
 /**
  * Every workspace on this device, as a column of icons beside the sidebar,
  * shown once there are two or more. The shown one has an accent bar; others
- * show a dot for unread and a count for mentions, nothing while muted.
+ * show a dot for unread and a count for mentions, nothing while muted, and
+ * a warning sign if one won't open.
  * Ctrl/⌘+1…9 picks one by place; a right-click mutes, reads, moves or leaves.
  */
 export function WorkspaceRail() {
@@ -57,8 +58,9 @@ function RailItem({
   count: number;
   onLeave: () => void;
 }) {
-  const { shownId, select } = useWorkspaces();
+  const { shownId, select, failures } = useWorkspaces();
   const id = workspace.workspace_id;
+  const wontOpen = failures.has(id);
   const iconUrl = useWorkspaceIcon(id, workspace.icon);
   const isShown = id === shownId;
   const mentions = workspace.is_muted || isShown ? 0 : (badge?.mentions ?? 0);
@@ -76,11 +78,15 @@ function RailItem({
           icon: <BellOff size={14} />,
           onSelect: () => api.setWorkspaceMuted(id, true).catch(reportError),
         },
-    {
-      label: "Mark all as read",
-      icon: <CheckCheck size={14} />,
-      onSelect: () => api.markWorkspaceRead(id).catch(reportError),
-    },
+    ...(wontOpen
+      ? []
+      : [
+          {
+            label: "Mark all as read",
+            icon: <CheckCheck size={14} />,
+            onSelect: () => api.markWorkspaceRead(id).catch(reportError),
+          },
+        ]),
     ...(position > 0 && !workspace.is_reading
       ? [
           {
@@ -104,6 +110,7 @@ function RailItem({
       : [{ label: "Leave workspace…", icon: <LogOut size={14} />, isDestructive: true, onSelect: onLeave }]),
   ];
   const state = [
+    wontOpen && "won't open",
     workspace.is_muted && "muted",
     mentions > 0 && `${mentions} ${mentions === 1 ? "mention" : "mentions"}`,
     hasUnread && mentions === 0 && "unread",
@@ -119,6 +126,7 @@ function RailItem({
           label={
             <span className="flex items-center gap-2">
               {workspace.name}
+              {wontOpen && <span className="text-muted">Won't open</span>}
               {keys && <Kbd>{keys.join(" ")}</Kbd>}
             </span>
           }
@@ -138,6 +146,11 @@ function RailItem({
             )}
           >
             <Avatar id={id} name={workspace.name} size={32} pictureUrl={iconUrl} />
+            {wontOpen && (
+              <span className="absolute -right-1 -bottom-1 grid size-4 place-items-center rounded-full bg-bg">
+                <TriangleAlert size={11} className="text-danger" />
+              </span>
+            )}
             {mentions > 0 && (
               <CountBadge tone="danger" className="absolute -top-1.5 -right-2 ring-2 ring-bg">
                 {mentions > 99 ? "99+" : mentions}

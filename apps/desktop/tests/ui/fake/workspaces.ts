@@ -1,12 +1,20 @@
 /**
  * Several workspaces on one device, in the fake: the rail's list, badges,
- * mute, the global pause, and leaving. Every workspace shares the fake's one
- * set of channels and messages; selecting one swaps the session, which is
- * what the screens see.
+ * mute, the global pause, leaving, and workspaces that won't open. Every
+ * workspace shares the fake's one set of channels and messages; selecting
+ * one swaps the session, which is what the screens see.
  */
 
 import type { InvokeArgs } from "@tauri-apps/api/core";
-import type { Change, Session, WorkspaceBadge, WorkspaceItem, WorkspaceLook } from "../../../src/lib/api";
+import type {
+  Change,
+  OpenFailure,
+  Session,
+  StoreVersion,
+  WorkspaceBadge,
+  WorkspaceItem,
+  WorkspaceLook,
+} from "../../../src/lib/api";
 import { argument, requireString, workspaceIdFor } from "./helpers";
 
 /** Returned by `answer` for commands that aren't about workspaces. */
@@ -34,6 +42,8 @@ export class FakeWorkspaces {
   pausedUntil: number | null = null;
   private looks = new Map<string, WorkspaceLook>();
   private icons = new Map<string, number[]>();
+  /** Why each workspace that didn't open the last time it was tried won't. */
+  private failures = new Map<string, OpenFailure>();
 
   constructor(context: WorkspacesContext) {
     this.context = context;
@@ -47,6 +57,35 @@ export class FakeWorkspaces {
     this.items().push({ workspace_id: id, name, icon: null, is_live: true, is_muted: false, is_reading: false });
     this.context.emitFrom(null, { kind: "workspaces" });
     return id;
+  }
+
+  /** Another workspace on this device that won't open, for `reason`; returns its id. */
+  addUnopened(name: string, reason: string, storeVersion: StoreVersion | null): string {
+    const id = workspaceIdFor(name);
+    this.items().push({ workspace_id: id, name, icon: null, is_live: false, is_muted: false, is_reading: false });
+    this.failToOpen(id, reason, storeVersion);
+    return id;
+  }
+
+  /** `workspaceId` won't open any more, for `reason`. */
+  failToOpen(workspaceId: string, reason: string, storeVersion: StoreVersion | null): void {
+    this.item(workspaceId);
+    this.failures.set(workspaceId, { workspace_id: workspaceId, reason, store_version: storeVersion });
+    this.context.emitFrom(null, { kind: "workspaces" });
+  }
+
+  /** What kept `workspaceId` from opening has passed (a lock let go): it opens the next time it's tried. */
+  openAgain(workspaceId: string): void {
+    this.failures.delete(workspaceId);
+  }
+
+  /** Why opening fails as a whole, as the core says it: when there are workspaces and none opens. */
+  reasonNothingOpens(): string | null {
+    // Reading the list fixes it, so not before a failure set it up.
+    if (this.failures.size === 0) return null;
+    const items = this.items();
+    if (items.length === 0 || items.some((item) => !this.failures.has(item.workspace_id))) return null;
+    return this.failures.get(items[0].workspace_id)?.reason ?? null;
   }
 
   /** The admin's app added this linking device: its workspace is a member's from now on. */
@@ -84,6 +123,8 @@ export class FakeWorkspaces {
     switch (command) {
       case "workspaces":
         return this.items();
+      case "open_failures":
+        return [...this.failures.values()];
       case "workspace_badges":
         return this.items().map((item) => ({
           workspace_id: item.workspace_id,
@@ -182,6 +223,12 @@ export class FakeWorkspaces {
 
   private select(id: string): Session {
     const chosen = this.item(id);
+    const failure = this.failures.get(id);
+    if (failure) {
+      // As in the core: opening it was tried again, and still failed.
+      this.context.emitFrom(null, { kind: "workspaces" });
+      throw new Error(failure.reason);
+    }
     const current = this.context.session();
     if (!current) throw new Error("fake backend: no workspace");
     const session = { ...current, workspace_id: chosen.workspace_id, workspace_name: chosen.name };
@@ -210,8 +257,10 @@ export class FakeWorkspaces {
     const items = this.items();
     items.splice(items.indexOf(this.item(id)), 1);
     this.badges.delete(id);
+    this.failures.delete(id);
     const current = this.context.session();
-    const next = current?.workspace_id === id ? (items[0] ? this.select(items[0].workspace_id) : null) : current;
+    const opened = items.find((item) => !this.failures.has(item.workspace_id));
+    const next = current?.workspace_id === id ? (opened ? this.select(opened.workspace_id) : null) : current;
     if (next === null) this.context.setSession(null);
     this.context.emitFrom(null, { kind: "workspaces" });
     return next;

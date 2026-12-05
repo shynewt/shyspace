@@ -93,6 +93,15 @@ export type WorkspaceLook = {
   accent: string | null;
 };
 /** What a workspace's rail icon shows: the same counts as its sidebar. */
+/** The version of shyspace that made a workspace's store, when that is why it won't open. */
+export type StoreVersion = "older" | "newer" | "different";
+/** A workspace on this device that didn't open the last time it was tried. */
+export type OpenFailure = {
+  workspace_id: string;
+  reason: string;
+  /** Null for a reason that can pass, such as a lock or storage out of reach: only then can trying again help. */
+  store_version: StoreVersion | null;
+};
 export type WorkspaceBadge = {
   workspace_id: string;
   unread: boolean;
@@ -524,6 +533,7 @@ export const api = {
   setAttentionCount: (count: number) => invoke<void>("set_attention_count", { count }),
   restoreWorkspace: (kit: string) => invoke<Session>("restore_workspace", { kit }).then(rememberSelected),
   workspaces: () => invoke<WorkspaceItem[]>("workspaces"),
+  openFailures: () => invoke<OpenFailure[]>("open_failures"),
   /** Shows another workspace; every other command then acts on it. */
   selectWorkspace: (workspaceId: string) => invoke<Session>("select_workspace", { workspaceId }).then(rememberSelected),
   moveWorkspace: (workspaceId: string, position: number) => invoke<void>("move_workspace", { workspaceId, position }),

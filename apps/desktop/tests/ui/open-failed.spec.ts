@@ -1,4 +1,49 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
+import type { StoreVersion } from "../../src/lib/api";
+
+const OLDER =
+  "This workspace was made by an older version of shyspace, which this version can't open. Remove it from this device and set it up again.";
+const NEWER = "This workspace was opened by a newer version of shyspace. Update shyspace to open it.";
+const DIFFERENT =
+  "This workspace was made by a different version of shyspace. Update shyspace; if it still won't open, remove it from this device and set it up again.";
+const LOCKED = "it's already open in another shyspace window";
+
+const rail = (page: Page) => page.getByRole("navigation", { name: "Workspaces" });
+
+/** Acme open, beside "Old Team", which won't open for `reason`; returns Old Team's id. */
+async function openBesideOneThatWontOpen(
+  page: Page,
+  reason: string,
+  storeVersion: StoreVersion | null,
+  readyUpdate: string | null = null,
+): Promise<string> {
+  await page.addInitScript((update) => {
+    window.prepareFake = (fake) => {
+      fake.readyUpdate = update;
+    };
+  }, readyUpdate);
+  await page.goto("");
+  await expect(page.getByLabel("Message #general")).toBeVisible();
+  return page.evaluate(([why, version]) => window.fake.workspaces.addUnopened("Old Team", why, version), [
+    reason,
+    storeVersion,
+  ] as const);
+}
+
+/** Nothing opens: Acme, the only workspace, won't, for `reason`. */
+async function openWhereNothingOpens(page: Page, reason: string, storeVersion: StoreVersion | null) {
+  await page.addInitScript(
+    ([why, version]) => {
+      window.prepareFake = (fake) => {
+        const session = fake.session;
+        if (!session) throw new Error("the fake starts with a workspace");
+        fake.workspaces.failToOpen(session.workspace_id, why, version);
+      };
+    },
+    [reason, storeVersion] as const,
+  );
+  await page.goto("");
+}
 
 test("a workspace that won't open says why, instead of offering to start over", async ({ page }) => {
   await page.addInitScript(() => {
@@ -50,25 +95,109 @@ test("a workspace that keeps failing still leaves a way to set up another", asyn
 });
 
 test("a workspace that won't open can be removed from this device, after a yes that names it", async ({ page }) => {
-  await page.addInitScript(() => {
-    window.prepareFake = (fake) => {
-      fake.sessionFailure =
-        "couldn't open your workspace: This workspace was made by a different version of shyspace. Update shyspace; if it still won't open, remove it from this device and set it up again.";
-    };
-  });
-  await page.goto("");
+  await openWhereNothingOpens(page, DIFFERENT, "different");
 
-  await page.getByRole("button", { name: "Remove from this device" }).click();
+  await expect(page.getByRole("heading", { name: "shyspace couldn't open Acme" })).toBeVisible();
+  await expect(page.getByText(DIFFERENT)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Remove Acme from this device" }).click();
   const confirm = page.getByRole("dialog", { name: "Remove Acme from this device?" });
   await expect(confirm.getByText("Everyone else keeps it")).toBeVisible();
   await confirm.getByRole("button", { name: "Cancel" }).click();
-  await expect(page.getByRole("heading", { name: "shyspace couldn't open your workspace" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "shyspace couldn't open Acme" })).toBeVisible();
 
-  await page.getByRole("button", { name: "Remove from this device" }).click();
+  await page.getByRole("button", { name: "Remove Acme from this device" }).click();
   await page
     .getByRole("dialog", { name: "Remove Acme from this device?" })
     .getByRole("button", { name: "Remove" })
     .click();
 
   await expect(page.getByRole("heading", { name: "Welcome to shyspace" })).toBeVisible();
+});
+
+test("when nothing opens, a workspace an older version made offers only removing it", async ({ page }) => {
+  await openWhereNothingOpens(page, OLDER, "older");
+
+  await expect(page.getByRole("heading", { name: "shyspace couldn't open Acme" })).toBeVisible();
+  await expect(page.getByText(OLDER)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Remove Acme from this device" }).click();
+  await page
+    .getByRole("dialog", { name: "Remove Acme from this device?" })
+    .getByRole("button", { name: "Remove" })
+    .click();
+
+  await expect(page.getByRole("heading", { name: "Welcome to shyspace" })).toBeVisible();
+});
+
+test("a workspace that won't open is marked in the rail and shows why, with a way back", async ({ page }) => {
+  await openBesideOneThatWontOpen(page, LOCKED, null);
+  const oldTeam = rail(page).getByRole("button", { name: "Old Team, won't open" });
+
+  await oldTeam.click();
+  await expect(page.getByRole("heading", { name: "shyspace couldn't open Old Team" })).toBeVisible();
+  await expect(page.getByText(LOCKED)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Remove Old Team from this device" })).toBeVisible();
+  await expect(oldTeam).toHaveAttribute("aria-current", "page");
+  await page.getByRole("button", { name: "Back to Acme" }).click();
+  await expect(page.getByLabel("Message #general")).toBeVisible();
+
+  await oldTeam.click();
+  await expect(page.getByRole("heading", { name: "shyspace couldn't open Old Team" })).toBeVisible();
+  await rail(page).getByRole("button", { name: "Acme", exact: true }).click();
+  await expect(page.getByLabel("Message #general")).toBeVisible();
+});
+
+test("trying again says why it still won't open, and opens it once that has passed", async ({ page }) => {
+  const oldTeam = await openBesideOneThatWontOpen(page, LOCKED, null);
+  await rail(page).getByRole("button", { name: "Old Team, won't open" }).click();
+
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByRole("heading", { name: "shyspace couldn't open Old Team" })).toBeVisible();
+  await expect(page.getByText(LOCKED)).toHaveCount(1);
+
+  await page.evaluate((id) => window.fake.workspaces.openAgain(id), oldTeam);
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByLabel("Message #general")).toBeVisible();
+  await expect(rail(page).getByRole("button", { name: "Old Team", exact: true })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+});
+
+test("a workspace an older version made offers only removing it, then goes back", async ({ page }) => {
+  await openBesideOneThatWontOpen(page, OLDER, "older");
+  await rail(page).getByRole("button", { name: "Old Team, won't open" }).click();
+
+  await expect(page.getByText(OLDER)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Remove Old Team from this device" }).click();
+  await page
+    .getByRole("dialog", { name: "Remove Old Team from this device?" })
+    .getByRole("button", { name: "Remove" })
+    .click();
+
+  await expect(page.getByLabel("Message #general")).toBeVisible();
+  await expect(rail(page)).toHaveCount(0);
+});
+
+test("a workspace a newer version opened asks for an update, with nothing else to try", async ({ page }) => {
+  await openBesideOneThatWontOpen(page, NEWER, "newer");
+  await rail(page).getByRole("button", { name: "Old Team, won't open" }).click();
+
+  await expect(page.getByText(NEWER)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Remove/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Restart/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Back to Acme" })).toBeVisible();
+});
+
+test("a workspace a newer version opened, with an update ready, restarts into it", async ({ page }) => {
+  await openBesideOneThatWontOpen(page, NEWER, "newer", "0.1.7");
+  await rail(page).getByRole("button", { name: "Old Team, won't open" }).click();
+
+  await page.getByRole("button", { name: "Restart to update to shyspace 0.1.7" }).click();
+
+  await expect.poll(() => page.evaluate(() => window.fake.restartedInto)).toBe("0.1.7");
 });

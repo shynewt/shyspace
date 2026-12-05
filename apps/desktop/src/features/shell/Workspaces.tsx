@@ -4,6 +4,7 @@ import {
   api,
   type Change,
   type LaterItem,
+  type OpenFailure,
   onAnyWorkspaceChange,
   onLinkEnded,
   type Session,
@@ -26,11 +27,15 @@ type WorkspacesValue = {
   /** Every workspace on this device, in rail order. */
   workspaces: WorkspaceItem[];
   badges: ReadonlyMap<string, WorkspaceBadge>;
+  /** Why each workspace that didn't open the last time it was tried won't. */
+  failures: ReadonlyMap<string, OpenFailure>;
   shownId: string;
   /** The shown workspace's default theme and accent; null until loaded. */
   look: WorkspaceLook | null;
   /** Shows another workspace, then runs `open` there if given (a notification's message). */
   select: (workspaceId: string, open?: Opener) => void;
+  /** Tries opening a workspace that wouldn't open again, and shows it; fails with why if it still won't. */
+  retryOpening: (workspaceId: string) => Promise<void>;
   /** Opens something in `workspaceId`: right away if it's shown, else after showing it. */
   openIn: (workspaceId: string, open: Opener) => void;
   /** Deletes a workspace from this device (the caller asks first). */
@@ -74,25 +79,36 @@ function changesBadges(change: Change): boolean {
  */
 export function WorkspacesProvider({
   session,
+  unopenedId,
   onSession,
   onAdd,
+  onShowUnopened,
   onLook,
   children,
 }: {
   session: Session;
+  /** The workspace that won't open whose reason is shown instead of `session`, if one is. */
+  unopenedId: string | null;
   /** The session to show next; null when the last workspace was left. */
   onSession: (session: Session | null) => void;
   onAdd: () => void;
+  onShowUnopened: (workspaceId: string) => void;
   /** The shown workspace's look, to apply to the page; null once no workspace is shown. */
   onLook: (look: WorkspaceLook | null) => void;
   children: ReactNode;
 }) {
   const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
   const [badges, setBadges] = useState<ReadonlyMap<string, WorkspaceBadge>>(new Map());
+  const [failures, setFailures] = useState<ReadonlyMap<string, OpenFailure>>(new Map());
 
   useEffect(() => {
     let isCurrent = true;
-    const loadWorkspaces = () => api.workspaces().then((loaded) => isCurrent && setWorkspaces(loaded), reportError);
+    const loadWorkspaces = () =>
+      Promise.all([api.workspaces(), api.openFailures()]).then(([loaded, failed]) => {
+        if (!isCurrent) return;
+        setWorkspaces(loaded);
+        setFailures(new Map(failed.map((failure) => [failure.workspace_id, failure])));
+      }, reportError);
     const loadBadges = () =>
       api
         .workspaceBadges()
@@ -153,6 +169,7 @@ export function WorkspacesProvider({
 
   const select = useCallback(
     (workspaceId: string, open?: Opener) => {
+      if (failures.has(workspaceId)) return onShowUnopened(workspaceId);
       if (workspaceId === session.workspace_id) {
         // Already selected, as while adding another: show it again, opening there.
         pendingOpen = open ?? null;
@@ -167,7 +184,16 @@ export function WorkspacesProvider({
           onSession(next);
         }, reportError);
     },
-    [session, onSession],
+    [session, failures, onSession, onShowUnopened],
+  );
+  const retryOpening = useCallback(
+    async (workspaceId: string) => {
+      await saveEverythingBeforeSwitch();
+      const next = await api.selectWorkspace(workspaceId);
+      pendingOpen = null;
+      onSession(next);
+    },
+    [onSession],
   );
   const openIn = useCallback(
     (workspaceId: string, open: Opener) => {
@@ -225,9 +251,22 @@ export function WorkspacesProvider({
   useEffect(() => onLook(look), [look, onLook]);
   useEffect(() => () => onLook(null), [onLook]);
 
+  const shownId = unopenedId ?? session.workspace_id;
   const value = useMemo(
-    () => ({ workspaces, badges, shownId: session.workspace_id, look, select, openIn, leave, add: onAdd, stopLink }),
-    [workspaces, badges, session.workspace_id, look, select, openIn, leave, onAdd, stopLink],
+    () => ({
+      workspaces,
+      badges,
+      failures,
+      shownId,
+      look,
+      select,
+      retryOpening,
+      openIn,
+      leave,
+      add: onAdd,
+      stopLink,
+    }),
+    [workspaces, badges, failures, shownId, look, select, retryOpening, openIn, leave, onAdd, stopLink],
   );
   return (
     <WorkspacesContext.Provider value={value}>

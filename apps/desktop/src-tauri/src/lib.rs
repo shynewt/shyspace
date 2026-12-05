@@ -15,6 +15,7 @@ mod notification_permission;
 #[cfg(target_os = "macos")]
 mod notify_macos;
 mod open_at_login;
+mod open_failures;
 mod pages_live;
 mod single_instance;
 mod tray;
@@ -58,6 +59,7 @@ pub(crate) struct AppState {
     link: std::sync::Mutex<devices::LinkState>,
     /// Huddle audio, shared by every workspace: one huddle at a time.
     media: ShyMedia,
+    open_failures: open_failures::OpenFailures,
 }
 
 /// A change in one workspace, or (with no id) in the set of workspaces.
@@ -185,6 +187,8 @@ pub(crate) async fn open_workspaces(app: &AppHandle, state: &AppState) -> Comman
     for (workspace_id, error) in &opened.failed {
         tracing::error!("couldn't open workspace {workspace_id}: {error:#}");
     }
+    state.open_failures.record(&opened.failed)?;
+    emit_workspaces_changed(app);
     for workspace in &opened.workspaces {
         forward_changes(app, workspace);
     }
@@ -215,7 +219,8 @@ fn workspaces(state: State<'_, AppState>) -> CommandResult<Vec<WorkspaceItem>> {
 }
 
 /// Shows another workspace; it becomes the one every command acts on. One
-/// that is closed (a leave that couldn't finish) is opened first.
+/// that is closed (a leave that couldn't finish, or one that wouldn't open)
+/// is opened first; if it still won't open, the error says why.
 #[tauri::command]
 async fn select_workspace(
     app: AppHandle,
@@ -224,6 +229,9 @@ async fn select_workspace(
 ) -> CommandResult<Session> {
     if state.workspaces.find(&workspace_id).is_none() {
         open_workspaces(&app, &state).await?;
+        if let Some(reason) = state.open_failures.reason(&workspace_id)? {
+            return Err(reason);
+        }
     }
     let workspace = state.workspaces.select(&workspace_id).map_err(failed)?;
     Ok(show_selected(&app, &workspace))
@@ -282,6 +290,7 @@ async fn leave_workspace(
         emit_workspaces_changed(&app);
         return Err(failed(error));
     }
+    state.open_failures.forget(&workspace_id)?;
     let Some(shown) = state.workspaces.selected() else {
         emit_workspaces_changed(&app);
         return Ok(None);
@@ -1168,6 +1177,7 @@ pub fn run() {
                 joining: std::sync::Mutex::new(None),
                 link: std::sync::Mutex::default(),
                 media: ShyMedia::new(),
+                open_failures: open_failures::OpenFailures::default(),
             });
             window::create_main_window(app.handle())?;
             alerts::follow_clicks(app.handle())?;
@@ -1223,6 +1233,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             updates::check_for_update,
+            open_failures::open_failures,
             updates::restart_to_update,
             huddles::huddle,
             huddles::my_huddle,
