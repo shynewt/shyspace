@@ -456,7 +456,6 @@ impl Workspace {
                 .to_vec(),
             name: name.clone(),
             is_bot: profile.is_bot,
-            reads_signed_answers: true,
         };
         let asked = async {
             mailbox.post_request(seal_request(&invite, &request)?).await?;
@@ -786,22 +785,7 @@ async fn wait_for_answer(
             && let Ok(answer) = postcard::from_bytes::<Answer>(&bytes)
         {
             match answer {
-                // The invite's admin signs every acceptance: an unsigned
-                // one is someone with the bucket keys trying to spend our key.
-                Answer::Accepted { .. } if invite.signs_acceptance => {
-                    warn!("ignoring an answer the admin didn't sign");
-                }
                 Answer::Accepted {
-                    welcome,
-                    sealed_grant,
-                } => {
-                    return Ok(Accepted {
-                        welcome,
-                        sealed_grant,
-                        map_digest: None,
-                    });
-                }
-                Answer::AcceptedSigned {
                     welcome,
                     sealed_grant,
                     map_digest,
@@ -840,9 +824,8 @@ async fn wait_for_answer(
 pub(super) struct Accepted {
     pub welcome: Vec<u8>,
     pub sealed_grant: Vec<u8>,
-    /// The device map's digest, once the workspace has a linked device:
-    /// the Welcome needs it as a pre-shared key.
-    pub map_digest: Option<[u8; 32]>,
+    /// The device map's digest: the Welcome needs it as a pre-shared key.
+    pub map_digest: [u8; 32],
 }
 
 /// Where the workspace's bucket is, from the grant.
@@ -873,9 +856,7 @@ pub(super) fn admit(
     facts: &JoinFacts,
     accepted: Accepted,
 ) -> Result<GrantedBucket> {
-    if let Some(map_digest) = &accepted.map_digest {
-        mls.store_map_key(map_digest)?;
-    }
+    mls.store_map_key(&accepted.map_digest)?;
     mls.join(
         &accepted.welcome,
         facts.workspace_id.as_bytes(),
@@ -888,45 +869,26 @@ pub(super) fn admit(
         admin: facts.admin,
         me: local.identity.public(),
     };
-    let granted = match accepted.map_digest {
-        None => {
-            let Grant {
-                history,
-                bucket,
-                bucket_lamport,
-            } = postcard::from_bytes(&opened)?;
-            check_join_epoch(&history, mls)?;
-            history.store_into(&local.store, context)?;
-            GrantedBucket {
-                bucket,
-                bucket_lamport,
-            }
-        }
-        Some(expected) => {
-            let with_devices: GrantWithDevices = postcard::from_bytes(&opened)?;
-            // Before anything is stored, written or announced: a map the
-            // members don't share would split the workspace.
-            check_device_map(facts.workspace_id, &with_devices, &expected)?;
-            check_join_epoch(&with_devices.grant.history, mls)?;
-            let GrantWithDevices {
-                grant:
-                    Grant {
-                        history,
-                        bucket,
-                        bucket_lamport,
-                    },
-                devices,
-                bound_frozen,
-            } = with_devices;
-            history.store_with_devices(&devices, &bound_frozen, &local.store, context)?;
-            GrantedBucket {
-                bucket,
-                bucket_lamport,
-            }
-        }
-    };
+    let with_devices: GrantWithDevices = postcard::from_bytes(&opened)?;
+    // Before anything is stored, written or announced: a map the members
+    // don't share would split the workspace.
+    check_device_map(facts.workspace_id, &with_devices, &accepted.map_digest)?;
+    check_join_epoch(&with_devices.grant.history, mls)?;
+    let GrantWithDevices {
+        grant: Grant {
+            history,
+            bucket,
+            bucket_lamport,
+        },
+        devices,
+        bound_frozen,
+    } = with_devices;
+    history.store_with_devices(&devices, &bound_frozen, &local.store, context)?;
     local.store.record_joined_epoch(mls.epoch()?)?;
-    Ok(granted)
+    Ok(GrantedBucket {
+        bucket,
+        bucket_lamport,
+    })
 }
 
 /// Checks the grant against the group MLS let this device into: the epoch
@@ -1017,7 +979,7 @@ fn is_signed_acceptance(invite: &Invite, me: &PublicKey, acceptance: &Accepted, 
         &invite.workspace_id,
         &invite.token,
         me,
-        acceptance.map_digest.as_ref(),
+        &acceptance.map_digest,
         &acceptance.welcome,
         &acceptance.sealed_grant,
     );

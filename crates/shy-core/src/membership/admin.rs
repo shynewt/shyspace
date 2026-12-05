@@ -12,7 +12,7 @@ use super::{
     device::DeviceCertificate,
     invite::{Answer, Grant, GrantWithDevices, Invite, JoinRequest, accepted_bytes, declined_bytes},
     keyring::KeyHistory,
-    request_seal::{NotForThisInvite, RequestSlot, is_unsealed_request, open_request, request_key_pair},
+    request_seal::{NotForThisInvite, RequestSlot, open_request, request_key_pair},
 };
 use crate::{
     config,
@@ -44,32 +44,13 @@ pub(crate) struct Delivery {
     pub welcome: Vec<u8>,
     /// Sealed right after the commit is applied; empty until then.
     pub sealed_grant: Option<Vec<u8>>,
-    /// The device map's digest the add was committed with, once the
-    /// workspace has a linked device.
-    pub map_digest: Option<[u8; 32]>,
-    /// The joiner reads a signed acceptance, so it gets one.
-    pub is_signed: bool,
-}
-
-/// A delivery saved by a version from before linked devices.
-#[derive(Deserialize)]
-struct DeliveryBeforeDevices {
-    welcome: Vec<u8>,
-    sealed_grant: Option<Vec<u8>>,
+    /// The device map's digest the add was committed with.
+    pub map_digest: [u8; 32],
 }
 
 impl Delivery {
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self> {
-        if let Ok(delivery) = postcard::from_bytes::<Self>(bytes) {
-            return Ok(delivery);
-        }
-        let older: DeliveryBeforeDevices = postcard::from_bytes(bytes)?;
-        Ok(Self {
-            welcome: older.welcome,
-            sealed_grant: older.sealed_grant,
-            map_digest: None,
-            is_signed: false,
-        })
+        Ok(postcard::from_bytes(bytes)?)
     }
 }
 
@@ -292,7 +273,6 @@ impl Workspace {
             request_url: links.request_url,
             answer_url: links.answer_url,
             request_key: request_key_pair(&self.inner.identity, &token)?.public,
-            signs_acceptance: true,
         };
         self.state()
             .store
@@ -343,19 +323,13 @@ impl Workspace {
 
             let from_epoch = state.mls.epoch()?;
             let binding = self.bind_next_commit(&state, from_epoch, &[], &[])?;
-            ensure!(
-                request.reads_signed_answers,
-                "this request comes from an older version of shyspace, which can't join a workspace with linked \
-                 devices; decline it and ask them to update, then join again"
-            );
             let (commit, welcome) = state
                 .mls
                 .add_member(key_package, &binding.lists, &binding.map_key)?;
             let delivery = Delivery {
                 welcome,
                 sealed_grant: None,
-                map_digest: Some(binding.map_key),
-                is_signed: request.reads_signed_answers,
+                map_digest: binding.map_key,
             };
             state
                 .store
@@ -554,9 +528,6 @@ impl Workspace {
                     self.emit(Change::Invites);
                 }
                 Err(_) if !self.is_new_refused_request(&token, &bytes) => {}
-                Err(_) if is_unsealed_request(&bytes) => warn!(
-                    "a join request came unsealed, from a version of shyspace older than 0.1.4; send that person a new invite"
-                ),
                 Err(error) if error.downcast_ref::<NotForThisInvite>().is_some() => {
                     debug!("ignoring a join request: {error:#}");
                 }
@@ -646,27 +617,19 @@ impl Workspace {
         if is_recent {
             return Ok(());
         }
-        let answer = match delivery.is_signed {
-            true => {
-                let bytes = accepted_bytes(
-                    &self.inner.config.workspace_id,
-                    token,
-                    &joiner,
-                    delivery.map_digest.as_ref(),
-                    &delivery.welcome,
-                    &sealed_grant,
-                )?;
-                Answer::AcceptedSigned {
-                    signature: self.inner.identity.sign(&bytes).to_bytes().to_vec(),
-                    welcome: delivery.welcome,
-                    sealed_grant,
-                    map_digest: delivery.map_digest,
-                }
-            }
-            false => Answer::Accepted {
-                welcome: delivery.welcome,
-                sealed_grant,
-            },
+        let bytes = accepted_bytes(
+            &self.inner.config.workspace_id,
+            token,
+            &joiner,
+            &delivery.map_digest,
+            &delivery.welcome,
+            &sealed_grant,
+        )?;
+        let answer = Answer::Accepted {
+            signature: self.inner.identity.sign(&bytes).to_bytes().to_vec(),
+            welcome: delivery.welcome,
+            sealed_grant,
+            map_digest: delivery.map_digest,
         };
         self.upload_answer(token, &answer).await?;
         self.answers_sent().insert(joiner, tokio::time::Instant::now());
@@ -963,31 +926,5 @@ impl Workspace {
         self.emit(Change::Members);
         self.refresh_recovery_snapshot().await?;
         self.upload_commit(from_epoch, signed).await
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_delivery_saved_before_linked_devices_still_reads() {
-        #[derive(Serialize)]
-        struct Saved {
-            welcome: Vec<u8>,
-            sealed_grant: Option<Vec<u8>>,
-        }
-        let saved = postcard::to_stdvec(&Saved {
-            welcome: b"welcome".to_vec(),
-            sealed_grant: Some(b"grant".to_vec()),
-        })
-        .unwrap();
-
-        let delivery = Delivery::decode(&saved).unwrap();
-
-        assert_eq!(delivery.welcome, b"welcome");
-        assert_eq!(delivery.sealed_grant.unwrap(), b"grant");
-        assert_eq!(delivery.map_digest, None);
-        assert!(!delivery.is_signed);
     }
 }

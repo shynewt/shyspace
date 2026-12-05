@@ -101,7 +101,6 @@ fn join_request_from(identity: &SecretKey, dir: &Path) -> JoinRequest {
             .to_vec(),
         name: "Mallory".into(),
         is_bot: false,
-        reads_signed_answers: true,
     }
 }
 

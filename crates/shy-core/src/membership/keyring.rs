@@ -77,7 +77,7 @@ impl KeyHistory {
         })
     }
 
-    pub fn store_into(self, store: &Store, context: ApplyContext<'_>) -> Result<()> {
+    fn store_into(self, store: &Store, context: ApplyContext<'_>) -> Result<()> {
         for entry in self.epochs {
             store.put_epoch(entry.epoch, &entry.key, &entry.members)?;
         }

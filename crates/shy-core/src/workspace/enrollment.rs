@@ -190,7 +190,7 @@ impl DeviceEnrollment {
         let accepted = Accepted {
             welcome: welcome.welcome,
             sealed_grant: welcome.sealed_grant,
-            map_digest: Some(welcome.map_digest),
+            map_digest: welcome.map_digest,
         };
         // Nothing borrowed from the store is held across the wait, so the
         // future can move between threads.

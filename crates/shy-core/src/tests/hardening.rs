@@ -6423,41 +6423,40 @@ async fn a_swapped_digest_in_the_answer_is_refused_before_the_welcome_is_touched
     );
 
     // Someone with the bucket keys copies the real answer, changing one
-    // part, or strips it down to an unsigned acceptance.
+    // part or dropping the signature, or puts it in the unsigned form
+    // 0.1.5 still sent to older apps.
     let (dave, _, payload) = admin.state().store.deliveries().unwrap().remove(0);
     let delivery = crate::membership::admin::Delivery::decode(&payload).unwrap();
     let sealed_grant = delivery.sealed_grant.unwrap();
-    let real_digest = delivery.map_digest.unwrap();
+    let real_digest = delivery.map_digest;
     let bytes = crate::membership::invite::accepted_bytes(
         &admin.inner.config.workspace_id,
         &token,
         &dave,
-        Some(&real_digest),
+        &real_digest,
         &delivery.welcome,
         &sealed_grant,
     )
     .unwrap();
     let signature = admin.inner.identity.sign(&bytes).to_bytes().to_vec();
-    let signed =
-        |map_digest: [u8; 32], sealed_grant: Vec<u8>| crate::membership::invite::Answer::AcceptedSigned {
+    let accepted = |map_digest: [u8; 32], sealed_grant: Vec<u8>, signature: Vec<u8>| {
+        postcard::to_stdvec(&crate::membership::invite::Answer::Accepted {
             welcome: delivery.welcome.clone(),
             sealed_grant,
-            map_digest: Some(map_digest),
-            signature: signature.clone(),
-        };
+            map_digest,
+            signature,
+        })
+        .unwrap()
+    };
+    let unsigned_as_in_0_1_5 = postcard::to_stdvec(&(0u8, &delivery.welcome, &sealed_grant)).unwrap();
     let forgeries = [
-        signed([9; 32], sealed_grant.clone()),
-        signed(real_digest, b"junk".to_vec()),
-        crate::membership::invite::Answer::Accepted {
-            welcome: delivery.welcome.clone(),
-            sealed_grant: sealed_grant.clone(),
-        },
+        accepted([9; 32], sealed_grant.clone(), signature.clone()),
+        accepted(real_digest, b"junk".to_vec(), signature.clone()),
+        accepted(real_digest, sealed_grant.clone(), Vec::new()),
+        unsigned_as_in_0_1_5,
     ];
     for forged in forgeries {
-        bucket
-            .put_invite_answer(&token, postcard::to_stdvec(&forged).unwrap())
-            .await
-            .unwrap();
+        bucket.put_invite_answer(&token, forged).await.unwrap();
         tokio::time::sleep(Duration::from_secs(3)).await;
         assert!(!joining.is_finished(), "the forged answer is ignored");
     }
@@ -6482,40 +6481,6 @@ async fn a_newcomer_joins_after_a_bound_removal_and_follows_the_next_commit() {
 
     assert_eq!(epoch_of(&dave), epoch_of(&admin));
     assert_eq!(epoch_of(&dave), 7);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_request_from_an_app_that_cant_read_signed_answers_is_refused_once_there_are_devices() {
-    let (root, bucket, admin, ..) = bob_with_a_phone().await;
-    let invite = admin.create_test_invite("Old", Duration::from_secs(600)).unwrap();
-    let identity = SecretKey::generate();
-    let joiner = crate::membership::mls::Mls::open(
-        &root.path().join("old.db"),
-        crate::storage::TEST_DB_KEY,
-        &identity,
-        None,
-        None,
-    )
-    .unwrap();
-    let request = crate::membership::invite::JoinRequest {
-        key_package: joiner.key_package().unwrap(),
-        binding: identity
-            .sign(&crate::membership::mls::binding_message(joiner.signer_public()))
-            .to_bytes()
-            .to_vec(),
-        name: "Old".into(),
-        is_bot: false,
-        reads_signed_answers: false,
-    };
-    let sealed = crate::membership::request_seal::seal_request(&invite, &request).unwrap();
-    bucket.put_invite_request(&invite.token, sealed).await.unwrap();
-    wait_for_request(&admin, &invite.token).await;
-    let epoch = epoch_of(&admin);
-
-    let refused = admin.approve_invite(&invite.token).await.unwrap_err();
-
-    assert!(refused.to_string().contains("older version"), "{refused:#}");
-    assert_eq!(epoch_of(&admin), epoch, "nothing was committed");
 }
 
 #[tokio::test(flavor = "multi_thread")]
