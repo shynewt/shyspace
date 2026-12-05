@@ -17,7 +17,7 @@ use super::{
 use crate::{
     config,
     ops::{new_random_id, now_ms},
-    storage::Store,
+    storage::{OwedWelcome, Store},
     transport::bucket::InviteLinks,
     views::{self, Change, InviteState, parse_member_id, safety_code, shown_safety_code},
     workspace::{State, Workspace},
@@ -42,10 +42,12 @@ pub(super) const ANSWER_REFRESH: Duration = Duration::from_secs(10 * 60);
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Delivery {
     pub welcome: Vec<u8>,
-    /// Sealed right after the commit is applied; empty until then.
+    /// Sealed once the add's epoch is settled; empty until then.
     pub sealed_grant: Option<Vec<u8>>,
     /// The device map's digest the add was committed with.
     pub map_digest: [u8; 32],
+    /// The epoch the add moved to, the only one its grant can be sealed in.
+    pub epoch: u64,
 }
 
 impl Delivery {
@@ -76,6 +78,18 @@ pub(crate) struct AddedDevice {
     pub epoch: u64,
     pub devices_before: Vec<super::device::DeviceRecord>,
     pub bound_frozen_before: Vec<super::device::BoundFreeze>,
+}
+
+impl From<&OwedWelcome> for AddedDevice {
+    fn from(welcome: &OwedWelcome) -> Self {
+        Self {
+            welcome: welcome.welcome.clone(),
+            map_digest: welcome.map_digest,
+            epoch: welcome.epoch,
+            devices_before: welcome.devices_before.clone(),
+            bound_frozen_before: welcome.bound_frozen_before.clone(),
+        }
+    }
 }
 
 /// The device was added, but its commit isn't in the bucket yet; the next
@@ -185,6 +199,13 @@ fn ensure_never_in_the_workspace(state: &State, key: &iroh::PublicKey) -> Result
          joining again gets a new device key"
     );
     Ok(())
+}
+
+/// Whether an answer's grant can still be sealed: its add merged, and no
+/// commit has moved the epoch past the one it moved to. An add saved but
+/// never merged leaves an answer for an epoch another commit may reach.
+fn can_seal_answer(state: &State, joiner: &iroh::PublicKey, epoch: u64) -> Result<bool> {
+    Ok(state.mls.epoch()? == epoch && state.mls.is_member(joiner)?)
 }
 
 fn devices_in_group(state: &State, person: &iroh::PublicKey) -> Result<Vec<iroh::PublicKey>> {
@@ -312,9 +333,8 @@ impl Workspace {
     /// Welcome, the key history and the bucket credentials.
     pub async fn approve_invite(&self, token: &str) -> Result<()> {
         self.ensure_admin()?;
-        self.finish_unsettled_epoch()?;
         // No pass may upload the commit before the snapshot below covers it.
-        let _no_pass = self.inner.sync_lock.lock().await;
+        let _no_pass = self.lock_for_commit().await?;
         let (from_epoch, signed) = {
             let mut state = self.state();
             let pending = state
@@ -342,31 +362,16 @@ impl Workspace {
                 welcome,
                 sealed_grant: None,
                 map_digest: binding.map_key,
+                epoch: from_epoch + 1,
             };
-            state
-                .store
-                .put_delivery(&claimed, token, &postcard::to_stdvec(&delivery)?)?;
-            let signed = self.record_commit(&state, from_epoch, commit, Vec::new(), &[])?;
+            let signed = self.sign_commit(&state, from_epoch, commit, Vec::new(), &[])?;
+            state.save_commit_with(from_epoch, &signed, |store| {
+                store.put_delivery(&claimed, token, &postcard::to_stdvec(&delivery)?)?;
+                Workspace::mark_recovery_snapshot_stale(store)
+            })?;
             state.mls.merge_pending_commit()?;
             state.record_epoch(&self.inner.config)?;
-            let grant = Grant {
-                history: KeyHistory::collect(&state.store)?,
-                bucket: config::current_bucket(&state.store)?,
-                bucket_lamport: config::bucket_lamport(&state.store)?,
-            };
-            let grant = postcard::to_stdvec(&self.grant_with_devices(&state.store, grant)?)?;
-            let sealed_grant = state.mls.seal_for_members(&grant)?;
-            let delivery = Delivery {
-                sealed_grant: Some(sealed_grant),
-                ..delivery
-            };
-            state
-                .store
-                .put_delivery(&claimed, token, &postcard::to_stdvec(&delivery)?)?;
-            state
-                .store
-                .change_invite_state(token, &[InviteState::Requested], InviteState::Accepted)?;
-            Workspace::mark_recovery_snapshot_stale(&state.store)?;
+            self.seal_invite_grant(&mut state, &claimed, token, delivery)?;
             (from_epoch, signed)
         };
         self.emit(Change::Members);
@@ -382,6 +387,9 @@ impl Workspace {
     pub async fn reject_invite(&self, token: &str) -> Result<()> {
         self.ensure_admin()?;
         let requester = {
+            // An approval whose settle failed is finished first: its joiner
+            // is in the group, so the invite is accepted.
+            let _no_commit = self.lock_for_commit().await?;
             let state = self.state();
             let requester = state.store.requester(token)?;
             let changed =
@@ -404,11 +412,15 @@ impl Workspace {
     /// expire, but anything posted through them is ignored.
     pub async fn revoke_invite(&self, token: &str) -> Result<()> {
         self.ensure_admin()?;
-        let changed = self.state().store.change_invite_state(
-            token,
-            &[InviteState::Open, InviteState::Requested],
-            InviteState::Revoked,
-        )?;
+        let changed = {
+            // As in `reject_invite`.
+            let _no_commit = self.lock_for_commit().await?;
+            self.state().store.change_invite_state(
+                token,
+                &[InviteState::Open, InviteState::Requested],
+                InviteState::Revoked,
+            )?
+        };
         ensure!(changed, "this invite is already used, revoked or unknown");
         self.emit(Change::Invites);
         self.bucket().delete_invite_request(token).await
@@ -438,7 +450,6 @@ impl Workspace {
         also: impl FnOnce(&Store, &AddedDevice) -> Result<()> + Send,
     ) -> Result<DeviceWelcome> {
         self.ensure_admin()?;
-        self.finish_unsettled_epoch()?;
         #[cfg(test)]
         if self
             .inner
@@ -448,7 +459,7 @@ impl Workspace {
             bail!("a simulated disk error before adding a device");
         }
         // No pass may upload the commit before the snapshot below covers it.
-        let _no_pass = self.inner.sync_lock.lock().await;
+        let _no_pass = self.lock_for_commit().await?;
         let workspace_id = &self.inner.config.workspace_id;
         let certificates = std::slice::from_ref(certificate);
         let (from_epoch, signed, welcome) = {
@@ -491,11 +502,13 @@ impl Workspace {
                 bound_frozen_before: state.store.bound_freezes()?,
             };
             let signed = self.sign_commit(&state, from_epoch, commit, Vec::new(), certificates)?;
-            state.save_commit_with(from_epoch, &signed, |store| also(store, &added))?;
+            state.save_commit_with(from_epoch, &signed, |store| {
+                also(store, &added)?;
+                Workspace::mark_recovery_snapshot_stale(store)
+            })?;
             state.mls.merge_pending_commit()?;
             state.record_epoch(&self.inner.config)?;
             let sealed_grant = self.seal_device_grant(&mut state, &added)?;
-            Workspace::mark_recovery_snapshot_stale(&state.store)?;
             let welcome = DeviceWelcome {
                 welcome,
                 sealed_grant,
@@ -613,6 +626,10 @@ impl Workspace {
         }
         let delivery = Delivery::decode(payload)?;
         let Some(sealed_grant) = delivery.sealed_grant else {
+            if can_seal_answer(&self.state(), &joiner, delivery.epoch)? {
+                // Sealed once the add's epoch is settled.
+                return Ok(());
+            }
             warn!("no grant sealed for {joiner}; they need a new invite");
             self.state().store.delete_delivery(&joiner)?;
             self.answers_sent().remove(&joiner);
@@ -731,17 +748,17 @@ impl Workspace {
     }
 
     /// Removes the devices `choose` picks in one commit, with `also` written
-    /// in its own transaction. `choose` runs once no other commit can land,
-    /// so it sees every device added before.
+    /// in its transaction. `choose` reads the state once no other commit can
+    /// land and the last one is settled, so it sees every device added
+    /// before; a list made earlier may name a device removed since, and then
+    /// the commit fails.
     pub(crate) async fn remove_leaves_with(
         &self,
         choose: impl FnOnce(&State) -> Result<Vec<iroh::PublicKey>> + Send,
         also: impl FnOnce(&Store) -> Result<()> + Send,
     ) -> Result<()> {
-        // No pass may upload the commit before the snapshot below covers it,
-        // and no other commit can land while it is held.
-        let _no_pass = self.inner.sync_lock.lock().await;
-        self.finish_unsettled_epoch()?;
+        // No pass may upload the commit before the snapshot below covers it.
+        let _no_pass = self.lock_for_commit().await?;
         let devices = choose(&self.state())?;
         for device in &devices {
             self.collect_removed_log(device)
@@ -773,13 +790,13 @@ impl Workspace {
             // notices are noted here.
             state.save_commit_with(from_epoch, &signed, |store| {
                 also(store)?;
-                self.note_removed_devices(store, &devices)
+                self.note_removed_devices(store, &devices)?;
+                // This marks the recovery snapshot stale too.
+                Workspace::start_storage_rotation(store)
             })?;
             state.mls.merge_pending_commit()?;
             // Freezing comes after the merge, as on every member's device.
             state.record_epoch(&self.inner.config)?;
-            Workspace::mark_recovery_snapshot_stale(&state.store)?;
-            Workspace::start_storage_rotation(&state.store)?;
             (from_epoch, signed)
         };
         self.emit(Change::Members);
@@ -789,6 +806,76 @@ impl Workspace {
         }
         self.refresh_recovery_snapshot().await?;
         self.upload_commit(from_epoch, signed).await
+    }
+
+    /// Takes the lock every commit holds, then finishes a half-settled epoch,
+    /// so the commit decides from a settled device map whatever landed while
+    /// it waited.
+    async fn lock_for_commit(&self) -> Result<tokio::sync::MutexGuard<'_, ()>> {
+        let no_other_commit = self.inner.sync_lock.lock().await;
+        self.finish_unsettled_epoch()?;
+        Ok(no_other_commit)
+    }
+
+    /// Seals the grants owed for the current epoch, left unsealed by an add
+    /// whose settle failed after it merged: once another commit moves the
+    /// epoch, they can't be. Returns whether an invite was accepted.
+    pub(crate) fn seal_owed_grants(&self, state: &mut State) -> Result<bool> {
+        let mut welcomes = state.store.owed_welcomes()?;
+        welcomes.retain(|welcome| welcome.sealed_grant.is_none());
+        let mut deliveries = Vec::new();
+        for (joiner, token, payload) in state.store.deliveries()? {
+            let delivery = Delivery::decode(&payload)?;
+            if delivery.sealed_grant.is_none() {
+                deliveries.push((joiner, token, delivery));
+            }
+        }
+        if welcomes.is_empty() && deliveries.is_empty() {
+            return Ok(false);
+        }
+        let epoch = state.mls.epoch()?;
+        for welcome in welcomes.iter().filter(|welcome| welcome.epoch == epoch) {
+            let sealed_grant = self.seal_device_grant(state, &AddedDevice::from(welcome))?;
+            state.store.set_owed_grant(&welcome.device, &sealed_grant)?;
+        }
+        let mut has_accepted = false;
+        for (joiner, token, delivery) in deliveries {
+            if can_seal_answer(state, &joiner, delivery.epoch)? {
+                self.seal_invite_grant(state, &joiner, &token, delivery)?;
+                has_accepted = true;
+            }
+        }
+        Ok(has_accepted)
+    }
+
+    /// Seals an approved joiner's grant, in the epoch their add moved to, and
+    /// accepts their invite.
+    fn seal_invite_grant(
+        &self,
+        state: &mut State,
+        joiner: &iroh::PublicKey,
+        token: &str,
+        delivery: Delivery,
+    ) -> Result<()> {
+        ensure!(
+            state.mls.epoch()? == delivery.epoch,
+            "the workspace moved past the epoch this person was added in"
+        );
+        let grant = Grant {
+            history: KeyHistory::collect(&state.store)?,
+            bucket: config::current_bucket(&state.store)?,
+            bucket_lamport: config::bucket_lamport(&state.store)?,
+        };
+        let grant = postcard::to_stdvec(&self.grant_with_devices(&state.store, grant)?)?;
+        let delivery = Delivery {
+            sealed_grant: Some(state.mls.seal_for_members(&grant)?),
+            ..delivery
+        };
+        state.store.atomically(|store| {
+            store.put_delivery(joiner, token, &postcard::to_stdvec(&delivery)?)?;
+            store.change_invite_state(token, &[InviteState::Requested], InviteState::Accepted)?;
+            Ok(())
+        })
     }
 
     /// The grant for an added device, sealed in the epoch its add moved to:
@@ -854,21 +941,6 @@ impl Workspace {
         })
     }
 
-    /// Signs a staged commit and saves it before it is applied, so a crash
-    /// can't leave us in an epoch the bucket never hears about.
-    fn record_commit(
-        &self,
-        state: &State,
-        from_epoch: u64,
-        commit: Vec<u8>,
-        frozen: Vec<FrozenAuthor>,
-        certificates: &[DeviceCertificate],
-    ) -> Result<Vec<u8>> {
-        let signed = self.sign_commit(state, from_epoch, commit, frozen, certificates)?;
-        state.save_commit(from_epoch, &signed)?;
-        Ok(signed)
-    }
-
     fn sign_commit(
         &self,
         state: &State,
@@ -922,19 +994,21 @@ impl Workspace {
     pub(crate) async fn commit_keys_only(&self) -> Result<()> {
         self.ensure_admin()?;
         // No pass may upload the commit before the snapshot below covers it.
-        let _no_pass = self.inner.sync_lock.lock().await;
+        let _no_pass = self.lock_for_commit().await?;
         let (from_epoch, signed) = {
             let mut state = self.state();
             let from_epoch = state.mls.epoch()?;
             let binding = self.bind_next_commit(&state, from_epoch, &[], &[])?;
             let commit = state.mls.update_keys(&binding.lists, &binding.map_key)?;
             let signed = self.sign_commit(&state, from_epoch, commit, Vec::new(), &[])?;
-            state.save_commit_with(from_epoch, &signed, Store::clear_key_only_commit_owed)?;
+            state.save_commit_with(from_epoch, &signed, |store| {
+                store.clear_key_only_commit_owed()?;
+                // The refused device may have kept the bucket keys too. This
+                // marks the recovery snapshot stale as well.
+                Workspace::start_storage_rotation(store)
+            })?;
             state.mls.merge_pending_commit()?;
             state.record_epoch(&self.inner.config)?;
-            Workspace::mark_recovery_snapshot_stale(&state.store)?;
-            // The refused device may have kept the bucket keys too.
-            Workspace::start_storage_rotation(&state.store)?;
             (from_epoch, signed)
         };
         self.emit(Change::Members);

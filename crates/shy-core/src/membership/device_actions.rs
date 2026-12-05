@@ -246,8 +246,7 @@ impl Workspace {
                 bound_frozen_before: added.bound_frozen_before.clone(),
                 sealed_grant: None,
                 until_ms: now + WELCOME_LIFETIME_MS,
-            })?;
-            Workspace::mark_recovery_snapshot_stale(store)
+            })
         };
         let added = self
             .add_device_with(&linked.key_package, &linked.binding, certificate, owe_welcome)
@@ -373,15 +372,8 @@ impl Workspace {
         if let Some(sealed_grant) = &welcome.sealed_grant {
             return Ok(Some(sealed_grant.clone()));
         }
-        let added = AddedDevice {
-            welcome: welcome.welcome.clone(),
-            map_digest: welcome.map_digest,
-            epoch: welcome.epoch,
-            devices_before: welcome.devices_before.clone(),
-            bound_frozen_before: welcome.bound_frozen_before.clone(),
-        };
         let mut state = self.state();
-        match self.seal_device_grant(&mut state, &added) {
+        match self.seal_device_grant(&mut state, &AddedDevice::from(welcome)) {
             Ok(sealed_grant) => {
                 state.store.set_owed_grant(&welcome.device, &sealed_grant)?;
                 Ok(Some(sealed_grant))

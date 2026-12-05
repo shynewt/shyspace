@@ -38,8 +38,21 @@ impl Workspace {
         }
     }
 
+    /// Settles an epoch whose settling failed after its commit merged, then
+    /// seals the grants its commit owes while they still can be.
     pub(crate) fn finish_unsettled_epoch(&self) -> Result<()> {
-        self.state().finish_unsettled_epoch(&self.inner.config)
+        let has_accepted = {
+            let mut state = self.state();
+            state
+                .finish_unsettled_epoch(&self.inner.config)
+                .context("can't finish the last membership change")?;
+            self.seal_owed_grants(&mut state)
+                .context("can't seal the grants the last membership change owes")?
+        };
+        if has_accepted {
+            self.emit(Change::Invites);
+        }
+        Ok(())
     }
 
     /// Applies the admin's commit that moves us on from `epoch`, wherever

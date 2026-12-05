@@ -6752,28 +6752,312 @@ async fn removing_a_person_while_their_device_is_linked_removes_that_device_too(
     assert!(state.store.frozen_last_seq(&phone.device).unwrap().is_some());
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn removing_a_person_while_their_device_link_half_settles_removes_that_device_too() {
-    let (root, _bucket, admin, bob) = admin_and_bob().await;
-    let (_phone, phone) = begin_link(&bob, &root.path().join("phone")).await;
-    let certificate = vouch(&bob, &phone);
-    let bob_id = bob.my_id();
-
+/// Runs `change` queued behind the link of a new device of Bob's whose settle
+/// fails, so the link is half settled when `change` takes the lock. Returns
+/// the new device.
+async fn behind_a_half_settled_link<T>(
+    admin: &Workspace,
+    bob: &Workspace,
+    dir: &std::path::Path,
+    change: impl std::future::Future<Output = anyhow::Result<T>>,
+) -> (iroh::PublicKey, anyhow::Result<T>) {
+    let (_enrollment, phone) = begin_link(bob, dir).await;
+    let certificate = vouch(bob, &phone);
     let held = admin.inner.sync_lock.lock().await;
     let mut linking = Box::pin(admin.add_device(&phone.key_package, &phone.binding, &certificate));
     assert!(futures_lite::future::poll_once(&mut linking).await.is_none());
-    let mut removing = Box::pin(admin.remove_member(&bob_id));
-    assert!(futures_lite::future::poll_once(&mut removing).await.is_none());
-    fail_epoch_key_writes(&admin);
+    let mut change = Box::pin(change);
+    assert!(futures_lite::future::poll_once(&mut change).await.is_none());
+    fail_epoch_key_writes(admin);
     drop(held);
     assert!(linking.await.is_err(), "the link's settle failed");
-    allow_epoch_key_writes(&admin);
-    removing.await.unwrap();
+    allow_epoch_key_writes(admin);
+    (phone.device, change.await)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_person_while_their_device_link_half_settles_removes_that_device_too() {
+    let (root, _bucket, admin, bob) = admin_and_bob().await;
+    let bob_id = bob.my_id();
+
+    let (phone, removed) = behind_a_half_settled_link(
+        &admin,
+        &bob,
+        &root.path().join("phone"),
+        admin.remove_member(&bob_id),
+    )
+    .await;
+    removed.unwrap();
 
     let state = admin.state();
     assert!(!state.mls.is_member(&bob.me()).unwrap());
-    assert!(!state.mls.is_member(&phone.device).unwrap(), "the phone went too");
-    assert!(state.store.frozen_last_seq(&phone.device).unwrap().is_some());
+    assert!(!state.mls.is_member(&phone).unwrap(), "the phone went too");
+    assert!(state.store.frozen_last_seq(&phone).unwrap().is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invite_approved_while_a_link_half_settles_goes_through() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let invite = admin
+        .create_test_invite("Dave", Duration::from_secs(600))
+        .unwrap();
+    let token = invite.token.clone();
+    let joining = start_join(invite, &root.path().join("dave"), &bucket, "Dave", false);
+    wait_for_request(&admin, &token).await;
+
+    let (phone, approved) = behind_a_half_settled_link(
+        &admin,
+        &bob,
+        &root.path().join("phone"),
+        admin.approve_invite(&token),
+    )
+    .await;
+    approved.unwrap();
+
+    let dave = joining.await.unwrap().unwrap();
+    assert_eq!(epoch_of(&dave), epoch_of(&admin));
+    assert_eq!(admin.state().store.person_of(&phone).unwrap(), bob.me());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_linked_while_another_link_half_settles_goes_through() {
+    let (root, _bucket, admin, bob) = admin_and_bob().await;
+    let (_tablet, tablet) = begin_link(&bob, &root.path().join("tablet")).await;
+    let certificate = vouch(&bob, &tablet);
+
+    let linking_tablet = admin.add_device(&tablet.key_package, &tablet.binding, &certificate);
+    let (phone, linked) =
+        behind_a_half_settled_link(&admin, &bob, &root.path().join("phone"), linking_tablet).await;
+    linked.unwrap();
+
+    let store = &admin.state().store;
+    assert_eq!(store.person_of(&phone).unwrap(), bob.me());
+    assert_eq!(store.person_of(&tablet.device).unwrap(), bob.me());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_keys_only_commit_while_a_link_half_settles_goes_through() {
+    let (root, _bucket, admin, bob) = admin_and_bob().await;
+    let from_epoch = epoch_of(&admin);
+
+    let (phone, committed) =
+        behind_a_half_settled_link(&admin, &bob, &root.path().join("phone"), admin.commit_keys_only()).await;
+    committed.unwrap();
+
+    assert_eq!(epoch_of(&admin), from_epoch + 2);
+    assert_eq!(admin.state().store.person_of(&phone).unwrap(), bob.me());
+}
+
+/// Lets a sync pass run, then loses `admin` and restores it from `kit`:
+/// the restored device must reach the epoch the lost one was at.
+async fn restore_after_a_pass(
+    admin: Workspace,
+    kit: &str,
+    bucket: &Bucket,
+    dir: &std::path::Path,
+) -> Workspace {
+    admin.sync().await;
+    let epoch = epoch_of(&admin);
+    drop(admin);
+    let restored = Workspace::restore_with(&data_dir(dir), kit, connector(bucket), Networking::Offline)
+        .await
+        .unwrap();
+    assert_eq!(epoch_of(&restored), epoch, "the snapshot covers the last commit");
+    restored
+}
+
+/// Approves Dave's request with a settle that fails after the commit
+/// merged; returns the invite's token and Dave's join, still waiting.
+async fn approve_with_a_failed_settle(
+    admin: &Workspace,
+    root: &std::path::Path,
+    bucket: &Bucket,
+) -> (String, tokio::task::JoinHandle<anyhow::Result<Workspace>>) {
+    let invite = admin
+        .create_test_invite("Dave", Duration::from_secs(600))
+        .unwrap();
+    let token = invite.token.clone();
+    let joining = start_join(invite, &root.join("dave"), bucket, "Dave", false);
+    wait_for_request(admin, &token).await;
+    fail_epoch_key_writes(admin);
+    assert!(admin.approve_invite(&token).await.is_err());
+    allow_epoch_key_writes(admin);
+    (token, joining)
+}
+
+/// The joiner's workspace, once the admin's answer let them in.
+async fn joined(joining: tokio::task::JoinHandle<anyhow::Result<Workspace>>) -> Workspace {
+    tokio::time::timeout(Duration::from_secs(30), joining)
+        .await
+        .expect("the joiner got an answer")
+        .unwrap()
+        .unwrap()
+}
+
+/// The joiner is in the group once an approval's commit merged, so a
+/// rejection after its settle failed is refused rather than leaving them
+/// there under a rejected invite.
+#[tokio::test(flavor = "multi_thread")]
+async fn rejecting_an_invite_whose_approval_half_settled_is_refused() {
+    let (root, bucket, admin, _bob) = admin_and_bob().await;
+    let (token, joining) = approve_with_a_failed_settle(&admin, root.path(), &bucket).await;
+
+    assert!(admin.reject_invite(&token).await.is_err());
+
+    admin.sync().await;
+    let dave = joined(joining).await;
+    assert_eq!(epoch_of(&dave), epoch_of(&admin));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn revoking_an_invite_whose_approval_half_settled_is_refused() {
+    let (root, bucket, admin, _bob) = admin_and_bob().await;
+    let (token, joining) = approve_with_a_failed_settle(&admin, root.path(), &bucket).await;
+
+    assert!(admin.revoke_invite(&token).await.is_err());
+
+    admin.sync().await;
+    let dave = joined(joining).await;
+    assert_eq!(epoch_of(&dave), epoch_of(&admin));
+}
+
+/// A removal's commit flags the removed person's bucket key and marks the
+/// recovery snapshot stale in its own transaction, so a settle that fails
+/// after it merged skips neither: the next pass refreshes the snapshot
+/// before it puts the commit up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removal_whose_settle_failed_still_rotates_the_bucket_key_and_reaches_the_snapshot() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+    sync_all(&[&admin, &bob, &carol]).await;
+    let kit = admin.recovery_kit().await.unwrap();
+    fail_epoch_key_writes(&admin);
+    assert!(admin.remove_member(&carol.my_id()).await.is_err());
+    allow_epoch_key_writes(&admin);
+
+    assert!(
+        admin.storage_rotation().await.unwrap().is_some(),
+        "Carol's bucket key is due for rotation"
+    );
+    let restored = restore_after_a_pass(admin, &kit, &bucket, &root.path().join("ada-new-laptop")).await;
+    assert!(!restored.state().mls.is_member(&carol.me()).unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_keys_only_commit_whose_settle_failed_still_rotates_the_bucket_key_and_reaches_the_snapshot() {
+    let (root, bucket, admin, _bob) = admin_and_bob().await;
+    let kit = admin.recovery_kit().await.unwrap();
+    fail_epoch_key_writes(&admin);
+    assert!(admin.commit_keys_only().await.is_err());
+    allow_epoch_key_writes(&admin);
+
+    assert!(admin.storage_rotation().await.unwrap().is_some());
+    restore_after_a_pass(admin, &kit, &bucket, &root.path().join("ada-new-laptop")).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_whose_settle_failed_still_reaches_the_snapshot() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let kit = admin.recovery_kit().await.unwrap();
+    let (_phone, phone) = begin_link(&bob, &root.path().join("phone")).await;
+    fail_epoch_key_writes(&admin);
+    assert!(
+        admin
+            .add_device(&phone.key_package, &phone.binding, &vouch(&bob, &phone))
+            .await
+            .is_err()
+    );
+    allow_epoch_key_writes(&admin);
+
+    restore_after_a_pass(admin, &kit, &bucket, &root.path().join("ada-new-laptop")).await;
+}
+
+/// An approval's settle that fails after its commit merged leaves the
+/// joiner in the group; the next pass seals their grant and answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_whose_settle_failed_still_lets_the_joiner_in() {
+    let (root, bucket, admin, _bob) = admin_and_bob().await;
+    let kit = admin.recovery_kit().await.unwrap();
+    let (token, joining) = approve_with_a_failed_settle(&admin, root.path(), &bucket).await;
+
+    admin.sync().await;
+
+    let dave = joined(joining).await;
+    assert_eq!(epoch_of(&dave), epoch_of(&admin));
+    let invite = admin
+        .invites()
+        .unwrap()
+        .into_iter()
+        .find(|invite| invite.token == token)
+        .unwrap();
+    assert_eq!(invite.state, crate::views::InviteState::Accepted);
+    restore_after_a_pass(admin, &kit, &bucket, &root.path().join("ada-new-laptop")).await;
+}
+
+/// An add saved but never merged (MLS refused it, or the app stopped in
+/// between) leaves its answer unsealed, owed in an epoch the group can
+/// still reach by another commit; it is never sealed for someone outside
+/// the group.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_from_an_add_that_never_merged_is_never_sealed() {
+    let (root, bucket, admin, _bob) = admin_and_bob().await;
+    let invite = admin
+        .create_test_invite("Dave", Duration::from_secs(600))
+        .unwrap();
+    let token = invite.token.clone();
+    let _joining = start_join(invite, &root.path().join("dave"), &bucket, "Dave", false);
+    wait_for_request(&admin, &token).await;
+    let joiner = admin
+        .state()
+        .store
+        .pending_request(&token, now_ms().unwrap())
+        .unwrap()
+        .unwrap()
+        .joiner;
+    let never_merged = crate::membership::admin::Delivery {
+        welcome: Vec::new(),
+        sealed_grant: None,
+        map_digest: [0; 32],
+        epoch: epoch_of(&admin) + 1,
+    };
+    admin
+        .state()
+        .store
+        .put_delivery(&joiner, &token, &postcard::to_stdvec(&never_merged).unwrap())
+        .unwrap();
+
+    admin.commit_keys_only().await.unwrap();
+    admin.sync().await;
+
+    let invite = admin
+        .invites()
+        .unwrap()
+        .into_iter()
+        .find(|invite| invite.token == token)
+        .unwrap();
+    assert_eq!(invite.state, crate::views::InviteState::Requested);
+    assert!(admin.state().store.deliveries().unwrap().is_empty());
+}
+
+/// A pass whose sealing fails keeps an answer whose grant can still be
+/// sealed, for the next pass to seal and send.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_waits_while_its_grant_can_still_be_sealed() {
+    let (root, bucket, admin, _bob) = admin_and_bob().await;
+    let (_token, joining) = approve_with_a_failed_settle(&admin, root.path(), &bucket).await;
+    admin.state().store.execute_for_test(
+        "CREATE TRIGGER failing_deliveries BEFORE INSERT ON deliveries BEGIN SELECT RAISE(ABORT, 'the disk is full'); END",
+    );
+    admin.sync().await;
+    admin
+        .state()
+        .store
+        .execute_for_test("DROP TRIGGER failing_deliveries");
+
+    admin.sync().await;
+
+    let dave = joined(joining).await;
+    assert_eq!(epoch_of(&dave), epoch_of(&admin));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -360,6 +360,51 @@ async fn a_half_settled_link_gets_its_welcome_once_the_admin_settles() {
     }
 }
 
+/// The admin's next change settles a half-settled link and seals its
+/// welcome before committing, since a grant can only be sealed in the
+/// epoch its add moved to.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_half_settled_link_keeps_its_welcome_through_the_admins_next_change() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+    sync_all(&[&admin, &bob, &carol]).await;
+    let mut bobs = Forger::new(&bob);
+    let asked = ask_to_link(&bob, &mut bobs, &root.path().join("phone"), &admin).await;
+    fail_epoch_key_writes(&admin);
+    admin.sync().await;
+    admin.sync().await;
+    assert!(
+        admin.state().mls.is_member(&asked.device).unwrap(),
+        "the link committed"
+    );
+    allow_epoch_key_writes(&admin);
+
+    admin.remove_member(&carol.my_id()).await.unwrap();
+    admin.sync().await;
+
+    let welcome = crate::membership::link_answers::SignedWelcome::decode(
+        &reply(&bucket, &asked, "welcome")
+            .await
+            .expect("the welcome went out"),
+    )
+    .unwrap()
+    .read(
+        &admin.me(),
+        &admin.inner.config.workspace_id,
+        &asked.token,
+        &asked.device,
+    )
+    .unwrap();
+    let phone = asked
+        .enrollment
+        .finish_with(welcome, connector(&bucket), crate::Networking::Offline)
+        .await
+        .unwrap();
+    sync_all(&[&admin, &bob, &phone]).await;
+    assert_eq!(epoch_of(&phone), epoch_of(&admin));
+    assert_eq!(phone.state().store.person_of(&phone.me()).unwrap(), bob.me());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_link_cancelled_before_it_was_added_is_refused_with_one_key_only_commit() {
     let (root, bucket, admin, bob) = admin_and_bob().await;
