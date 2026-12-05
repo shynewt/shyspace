@@ -158,6 +158,36 @@ async fn someone_added_later_reads_the_history() {
     assert_eq!(texts(&carol, &channel), ["before Ada joined", "hello from Ada"]);
 }
 
+/// A grant seals its keys once and wraps the key that opens them once per
+/// person, however many of the channel's keys it hands over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grant_wraps_once_per_person_however_many_keys_it_carries() {
+    let (_root, _bucket, admin, bob, carol) = three_members().await;
+    let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    for text in ["first key", "second key", "third key"] {
+        bob.send_message(&channel, text, None).unwrap();
+        bob.rotate_private_channel_key(&channel).unwrap();
+    }
+    let before = bob.state().store.last_seq(&bob.me()).unwrap();
+    bob.add_to_private_channel(&channel, &admin.my_id()).unwrap();
+    sync_all(&[&admin, &bob, &carol]).await;
+
+    let wraps: Vec<usize> = {
+        let state = bob.state();
+        let last = state.store.last_seq(&bob.me()).unwrap();
+        (before + 1..=last)
+            .filter_map(
+                |seq| match state.store.stored_op(&bob.me(), seq).unwrap().body.op {
+                    Op::KeyGrant { grant } => Some(grant.wraps.len()),
+                    _ => None,
+                },
+            )
+            .collect()
+    };
+    assert_eq!(wraps, [1], "one grant, wrapped once for Ada");
+    assert_eq!(texts(&admin, &channel), ["first key", "second key", "third key"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_removed_member_cannot_read_or_write_what_comes_next() {
     let (_root, _bucket, admin, bob, carol) = three_members().await;
@@ -240,10 +270,14 @@ async fn a_new_dm_key_skips_members_removed_from_the_workspace() {
     let before = carol.state().store.last_seq(&carol.me()).unwrap();
     carol.send_message(&dm, "after bob left", None).unwrap();
     let grant = carol.state().store.stored_op(&carol.me(), before + 1).unwrap();
-    let Op::KeyGrant { wraps } = grant.body.op else {
+    let Op::KeyGrant { grant } = grant.body.op else {
         panic!("Carol's first DM send grants her key first");
     };
-    assert_eq!(wraps.len(), 2, "a wrap for Carol and the admin, none for Bob");
+    assert_eq!(
+        grant.wraps.len(),
+        2,
+        "a wrap for Carol and the admin, none for Bob"
+    );
     sync_all(&[&admin, &carol]).await;
     assert_eq!(texts(&admin, &dm), ["after bob left"]);
 }

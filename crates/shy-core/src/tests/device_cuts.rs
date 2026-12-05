@@ -588,7 +588,7 @@ async fn removing_a_persons_first_device_keeps_them_in_private_channels_dms_and_
             .rev()
             .find_map(
                 |seq| match state.store.stored_op(&dave.me(), seq).unwrap().body.op {
-                    crate::ops::Op::KeyGrant { wraps } => Some(wraps.len()),
+                    crate::ops::Op::KeyGrant { grant } => Some(grant.wraps.len()),
                     _ => None,
                 },
             )

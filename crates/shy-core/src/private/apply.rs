@@ -8,9 +8,9 @@ use anyhow::{Context, Result, bail};
 use tracing::warn;
 
 use super::{
-    crypto::{Granting, SealedPayload, Slot, Wrap, key_hint, open, unwrap_key},
+    crypto::{Granting, SealedGrant, SealedPayload, Slot, key_hint, open, open_grant},
     ids::{MAX_DM_MEMBERS, PrivateKind, dm_id, private_kind},
-    ops::{DeviceCut, GrantBody, MAX_WRAPS_PER_GRANT, PrivateBody, PrivateOp},
+    ops::{DeviceCut, GrantBody, MAX_KEYS_PER_GRANT, MAX_WRAPS_PER_GRANT, PrivateBody, PrivateOp},
     owner_log::Verdict,
 };
 use crate::{
@@ -37,35 +37,33 @@ impl Store {
     pub(crate) fn apply_key_grant(
         &self,
         verified: &VerifiedOp,
-        wraps: &[Wrap],
+        grant: &SealedGrant,
         context: ApplyContext<'_>,
     ) -> Result<Applied> {
-        if wraps.len() > MAX_WRAPS_PER_GRANT {
+        if grant.wraps.len() > MAX_WRAPS_PER_GRANT {
             return Err(rule_violation("a key grant with too many wraps"));
         }
         let granting = Granting {
             workspace_id: context.workspace_id,
             granter: &verified.author,
         };
-        let secrets = self.sealing_secrets()?;
-        let mut applied = Applied::default();
-        let mut new_keys = Vec::new();
-        for wrap in wraps {
-            let Some(plaintext) = secrets
-                .iter()
-                .find_map(|secret| unwrap_key(granting, secret, wrap).ok())
-            else {
-                continue;
-            };
-            match postcard::from_bytes::<GrantBody>(&plaintext) {
-                Ok(grant) => {
-                    if let Some(key) = self.accept_grant(grant, verified, context, &mut applied)? {
-                        new_keys.push(key);
-                    }
-                }
-                Err(error) => warn!("ignoring an unreadable key grant: {error}"),
+        let plaintext = match open_grant(granting, &self.sealing_secrets()?, grant) {
+            Ok(Some(plaintext)) => plaintext,
+            Ok(None) => return Ok(Applied::default()),
+            Err(error) => {
+                warn!("ignoring a key grant that doesn't open: {error:#}");
+                return Ok(Applied::default());
             }
-        }
+        };
+        let body = match postcard::from_bytes::<GrantBody>(&plaintext) {
+            Ok(body) => body,
+            Err(error) => {
+                warn!("ignoring an unreadable key grant: {error}");
+                return Ok(Applied::default());
+            }
+        };
+        let mut applied = Applied::default();
+        let new_keys = self.accept_grant(body, verified, context, &mut applied)?;
         if !new_keys.is_empty() {
             let channels = self.match_new_keys(&new_keys, context)?;
             applied.extend(self.retry_sealed(&channels, context)?);
@@ -73,20 +71,27 @@ impl Store {
         Ok(applied)
     }
 
-    /// Keeps a granted key; returns it if it's new. A DM's key also makes the
-    /// DM, once its member list checks out.
+    /// Keeps the granted keys; returns those that are new. A DM's key also
+    /// makes the DM, once its member list checks out.
     fn accept_grant(
         &self,
         grant: GrantBody,
         verified: &VerifiedOp,
         context: ApplyContext<'_>,
         applied: &mut Applied,
-    ) -> Result<Option<StoredKey>> {
+    ) -> Result<Vec<StoredKey>> {
         let origin = Origin {
             author: &verified.author,
             seq: verified.seq,
         };
-        if grant.generation > MAX_STORED_NUMBER {
+        if grant.keys.len() > MAX_KEYS_PER_GRANT {
+            return Err(rule_violation("a key grant with too many keys"));
+        }
+        if grant
+            .keys
+            .iter()
+            .any(|(generation, _)| *generation > MAX_STORED_NUMBER)
+        {
             return Err(rule_violation(
                 "a key grant with a generation too large to be real",
             ));
@@ -95,7 +100,9 @@ impl Store {
             // Kept even if no owner announced it (yet): a newcomer gets
             // older keys before the ops that announced them. Keys are told
             // apart by commitment, and an unannounced one is never trusted.
-            Some(PrivateKind::Channel) if grant.dm_members.is_empty() && grant.generation >= 1 => {}
+            Some(PrivateKind::Channel)
+                if grant.dm_members.is_empty()
+                    && grant.keys.iter().all(|(generation, _)| *generation >= 1) => {}
             Some(PrivateKind::Dm)
                 if is_valid_dm_grant(
                     &grant,
@@ -112,15 +119,21 @@ impl Store {
             }
             _ => {
                 warn!("ignoring a malformed key grant");
-                return Ok(None);
+                return Ok(Vec::new());
             }
         }
-        let key = StoredKey {
-            channel: grant.channel,
-            generation: grant.generation,
-            key: grant.key,
-        };
-        Ok(self.put_channel_key(&key, origin)?.then_some(key))
+        let mut new_keys = Vec::new();
+        for (generation, key) in grant.keys {
+            let key = StoredKey {
+                channel: grant.channel.clone(),
+                generation,
+                key,
+            };
+            if self.put_channel_key(&key, origin)? {
+                new_keys.push(key);
+            }
+        }
+        Ok(new_keys)
     }
 
     /// Notes which channel each unmatched sealed op belongs to, for the keys
@@ -459,7 +472,7 @@ fn is_valid_dm_grant(
     let mut unique = grant.dm_members.clone();
     unique.sort_unstable_by_key(|member| *member.as_bytes());
     unique.dedup();
-    grant.generation == 0
+    matches!(grant.keys.as_slice(), [(0, _)])
         && unique.len() == grant.dm_members.len()
         && (1..=MAX_DM_MEMBERS).contains(&unique.len())
         && unique.contains(granter)

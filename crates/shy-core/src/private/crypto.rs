@@ -1,7 +1,8 @@
 //! Encryption for private channels and DMs. Content is sealed under a
 //! channel key and opens only in the op slot it was written for. Channel keys
-//! reach members wrapped with HPKE to each member's sealing key, bound to the
-//! workspace, the granter and the recipient.
+//! reach members in grants: sealed once under a fresh key, which is wrapped
+//! with HPKE to each recipient's sealing key, bound to the workspace, the
+//! granter and the recipient.
 
 use anyhow::{Context, Result, anyhow, ensure};
 use chacha20poly1305::{
@@ -28,7 +29,8 @@ const SEALING_PUBLIC_KEY_LEN: usize = 32;
 const CONTENT_KEY_CONTEXT: &str = "shyspace private content v1";
 const HINT_KEY_CONTEXT: &str = "shyspace private hint v1";
 const COMMITMENT_CONTEXT: &str = "shyspace channel key commitment v1";
-const GRANT_INFO_DOMAIN: &str = "shyspace key grant v1";
+const GRANT_INFO_DOMAIN: &str = "shyspace key grant v2";
+const GRANT_KEYS_DOMAIN: &str = "shyspace key grant keys v1";
 const PERSON_SECRETS_INFO_DOMAIN: &str = "shyspace person secrets v1";
 pub(crate) const HPKE: HpkeConfig = HpkeConfig(
     HpkeKemType::DhKem25519,
@@ -156,7 +158,7 @@ pub fn is_valid_sealing_public_key(public: &[u8]) -> bool {
     public.len() == SEALING_PUBLIC_KEY_LEN
 }
 
-/// One channel key wrapped for one recipient.
+/// A grant's key wrapped for one recipient.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Wrap {
     pub kem_output: Vec<u8>,
@@ -179,17 +181,92 @@ impl Granting<'_> {
             recipient_public,
         ))?)
     }
+
+    fn keys_aad(&self) -> Result<Vec<u8>> {
+        Ok(postcard::to_stdvec(&(
+            GRANT_KEYS_DOMAIN,
+            self.workspace_id,
+            self.granter.as_bytes(),
+        ))?)
+    }
 }
 
-pub fn wrap_key(granting: Granting<'_>, recipient_public: &[u8], plaintext: &[u8]) -> Result<Wrap> {
-    hpke_seal(&granting.info(recipient_public)?, recipient_public, plaintext)
-        .context("wrapping a channel key")
+/// Channel keys sealed once, with the key that opens them wrapped for each
+/// recipient, so a grant grows by one wrap per person, not per key.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SealedGrant {
+    pub nonce: [u8; 24],
+    pub ciphertext: Vec<u8>,
+    pub wraps: Vec<Wrap>,
+}
+
+/// Seals `plaintext` under a fresh key and wraps that key for each of the
+/// `recipients`' sealing keys.
+pub fn seal_grant(granting: Granting<'_>, recipients: &[Vec<u8>], plaintext: &[u8]) -> Result<SealedGrant> {
+    let grant_key = Zeroizing::new(rand::random::<[u8; 32]>());
+    let nonce = XNonce::generate();
+    let ciphertext = XChaCha20Poly1305::new(&(*grant_key).into())
+        .encrypt(
+            &nonce,
+            Payload {
+                msg: plaintext,
+                aad: &granting.keys_aad()?,
+            },
+        )
+        .map_err(|_| anyhow!("sealing a key grant failed"))?;
+    let wraps = recipients
+        .iter()
+        .map(|public| wrap_key(granting, public, grant_key.as_slice()))
+        .collect::<Result<_>>()?;
+    Ok(SealedGrant {
+        nonce: nonce.into(),
+        ciphertext,
+        wraps,
+    })
+}
+
+/// The grant's sealed plaintext, or `None` when no wrap in it opens with
+/// one of `own` keys: devices try every grant, so that is normal. A wrap
+/// that opens to a key the plaintext doesn't open with is an error.
+pub fn open_grant(
+    granting: Granting<'_>,
+    own: &[SealingKeyPair],
+    grant: &SealedGrant,
+) -> Result<Option<Zeroizing<Vec<u8>>>> {
+    let Some(grant_key) = grant
+        .wraps
+        .iter()
+        .find_map(|wrap| own.iter().find_map(|pair| unwrap_key(granting, pair, wrap).ok()))
+    else {
+        return Ok(None);
+    };
+    let grant_key: Zeroizing<[u8; 32]> = Zeroizing::new(
+        grant_key
+            .as_slice()
+            .try_into()
+            .context("the key wrapped in a grant has the wrong length")?,
+    );
+    let plaintext = XChaCha20Poly1305::new(&(*grant_key).into())
+        .decrypt(
+            &grant.nonce.into(),
+            Payload {
+                msg: &grant.ciphertext,
+                aad: &granting.keys_aad()?,
+            },
+        )
+        .map_err(|_| anyhow!("a grant's keys don't open with the key wrapped in it"))?;
+    Ok(Some(Zeroizing::new(plaintext)))
+}
+
+fn wrap_key(granting: Granting<'_>, recipient_public: &[u8], grant_key: &[u8]) -> Result<Wrap> {
+    hpke_seal(&granting.info(recipient_public)?, recipient_public, grant_key)
+        .context("wrapping a grant's key")
 }
 
 /// Fails when the wrap is for someone else, or was made by another granter
-/// or in another workspace. Devices try every wrap, so failing is normal.
-pub fn unwrap_key(granting: Granting<'_>, own: &SealingKeyPair, wrap: &Wrap) -> Result<Zeroizing<Vec<u8>>> {
-    hpke_open(&granting.info(&own.public)?, own, wrap).context("unwrapping a channel key")
+/// or in another workspace.
+fn unwrap_key(granting: Granting<'_>, own: &SealingKeyPair, wrap: &Wrap) -> Result<Zeroizing<Vec<u8>>> {
+    hpke_open(&granting.info(&own.public)?, own, wrap).context("unwrapping a grant's key")
 }
 
 /// One of a person's devices handing that person's secrets to a sibling,
@@ -407,32 +484,59 @@ mod tests {
     }
 
     #[test]
-    fn a_wrap_opens_only_for_its_recipient_from_its_granter() {
+    fn a_grant_opens_only_for_its_recipients_from_its_granter() {
+        let granter = SecretKey::generate().public();
+        let granting = Granting {
+            workspace_id: "w",
+            granter: &granter,
+        };
+        let [bob, carol, dave] = [0, 1, 2].map(|_| new_sealing_key_pair().unwrap());
+        let grant = seal_grant(granting, &[bob.public.clone(), carol.public.clone()], b"keys").unwrap();
+        assert_eq!(grant.wraps.len(), 2);
+        for recipient in [bob, carol] {
+            let opened = open_grant(granting, &[recipient], &grant).unwrap().unwrap();
+            assert_eq!(opened.as_slice(), b"keys");
+        }
+        assert!(open_grant(granting, &[dave], &grant).unwrap().is_none());
+
+        let bob = new_sealing_key_pair().unwrap();
+        let grant = seal_grant(granting, std::slice::from_ref(&bob.public), b"keys").unwrap();
+        let mallory = SecretKey::generate().public();
+        let copied_by_mallory = Granting {
+            granter: &mallory,
+            ..granting
+        };
+        let other_workspace = Granting {
+            workspace_id: "other",
+            ..granting
+        };
+        for elsewhere in [copied_by_mallory, other_workspace] {
+            assert!(
+                open_grant(elsewhere, std::slice::from_ref(&bob), &grant)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
+    /// Keys sealed in one grant don't open with the key wrapped in another,
+    /// even from the same granter to the same recipient.
+    #[test]
+    fn a_grants_keys_open_only_with_its_own_wrapped_key() {
         let granter = SecretKey::generate().public();
         let granting = Granting {
             workspace_id: "w",
             granter: &granter,
         };
         let bob = new_sealing_key_pair().unwrap();
-        let carol = new_sealing_key_pair().unwrap();
-        let wrapped = wrap_key(granting, &bob.public, b"channel key").unwrap();
-        assert_eq!(
-            unwrap_key(granting, &bob, &wrapped).unwrap().as_slice(),
-            b"channel key"
-        );
-        assert!(unwrap_key(granting, &carol, &wrapped).is_err());
+        let first = seal_grant(granting, std::slice::from_ref(&bob.public), b"first").unwrap();
+        let second = seal_grant(granting, std::slice::from_ref(&bob.public), b"second").unwrap();
+        let mixed = SealedGrant {
+            wraps: second.wraps,
+            ..first
+        };
 
-        let mallory = SecretKey::generate().public();
-        let copied_by_mallory = Granting {
-            granter: &mallory,
-            ..granting
-        };
-        assert!(unwrap_key(copied_by_mallory, &bob, &wrapped).is_err());
-        let other_workspace = Granting {
-            workspace_id: "other",
-            ..granting
-        };
-        assert!(unwrap_key(other_workspace, &bob, &wrapped).is_err());
+        assert!(open_grant(granting, &[bob], &mixed).is_err());
     }
 
     #[test]
@@ -442,6 +546,6 @@ mod tests {
             workspace_id: "w",
             granter: &granter,
         };
-        assert!(wrap_key(granting, &[1, 2, 3], b"key").is_err());
+        assert!(seal_grant(granting, &[vec![1, 2, 3]], b"keys").is_err());
     }
 }

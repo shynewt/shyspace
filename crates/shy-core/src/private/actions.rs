@@ -4,12 +4,14 @@
 use anyhow::{Context, Result, bail, ensure};
 use iroh::PublicKey;
 use tracing::warn;
+use zeroize::Zeroizing;
 
 use super::{
-    crypto::{ChannelKey, Granting, Slot, commitment, new_channel_key, seal, wrap_key},
+    crypto::{ChannelKey, Granting, Slot, commitment, new_channel_key, seal, seal_grant},
     ids::{MAX_DM_MEMBERS, PrivateKind, dm_id, private_channel_id, private_kind},
     ops::{
-        DeviceCut, FirstMember, GrantBody, Invitee, MAX_WRAPS_PER_GRANT, OwnerChange, PrivateBody, PrivateOp,
+        DeviceCut, FirstMember, GrantBody, Invitee, MAX_KEYS_PER_GRANT, MAX_WRAPS_PER_GRANT, OwnerChange,
+        PrivateBody, PrivateOp,
     },
     owner_log::Verdict,
     person_secrets::{PrivateAccess, REMOVED, SECRETS_AWAITED},
@@ -691,11 +693,11 @@ impl Workspace {
         self.write_together(self.grant_makers(channel, keys, recipients, dm_members)?)
     }
 
-    /// The grants that wrap each key for each recipient, in as many ops as
-    /// it takes, to be written together with what they belong to. Each
-    /// recipient's key is sealed to the key counted as their person's; the
-    /// first grant also notes, on this device only, that `channel`'s newest
-    /// key reached each of those keys, as every caller grants it.
+    /// The grants that seal `keys` for every recipient, in as many ops as
+    /// the limits take, to be written together with what they belong to.
+    /// Each recipient's wrap is sealed to the key counted as their person's;
+    /// the first grant also notes, on this device only, that `channel`'s
+    /// newest key reached each of those keys, as every caller grants it.
     fn grant_makers(
         &self,
         channel: &str,
@@ -708,7 +710,6 @@ impl Workspace {
             workspace_id: &self.inner.config.workspace_id,
             granter: &me,
         };
-        let mut wraps = Vec::new();
         let mut sealed_to = Vec::new();
         for recipient in recipients {
             // Keys go to people. A device an add named before its link
@@ -723,30 +724,29 @@ impl Workspace {
                 .counted_person_key(recipient)?
                 .context("someone hasn't updated shyspace yet, so they can't join private channels")?
                 .public;
-            for (generation, key) in keys {
-                let grant = GrantBody {
-                    channel: channel.to_owned(),
-                    generation: *generation,
-                    key: *key,
-                    dm_members: dm_members.to_vec(),
-                };
-                wraps.push(wrap_key(granting, &public, &postcard::to_stdvec(&grant)?)?);
-            }
             sealed_to.push(public);
         }
+        let mut grants = Vec::new();
+        for keys in keys.chunks(MAX_KEYS_PER_GRANT) {
+            let body = Zeroizing::new(postcard::to_stdvec(&GrantBody {
+                channel: channel.to_owned(),
+                keys: keys.to_vec(),
+                dm_members: dm_members.to_vec(),
+            })?);
+            for recipients in sealed_to.chunks(MAX_WRAPS_PER_GRANT) {
+                grants.push(seal_grant(granting, recipients, &body)?);
+            }
+        }
+        let mut noted = sealed_to;
         let mut makers: Vec<OpMaker<'static>> = Vec::new();
-        for (index, chunk) in wraps.chunks(MAX_WRAPS_PER_GRANT).enumerate() {
-            let wraps = chunk.to_vec();
-            let noted = match index {
-                0 => std::mem::take(&mut sealed_to),
-                _ => Vec::new(),
-            };
+        for grant in grants {
+            let noted = std::mem::take(&mut noted);
             let channel = channel.to_owned();
             makers.push(Box::new(move |store: &Store, _: u64| {
                 for public in &noted {
                     store.record_rekeyed_for(&channel, public)?;
                 }
-                Ok(Op::KeyGrant { wraps })
+                Ok(Op::KeyGrant { grant })
             }));
         }
         Ok(makers)

@@ -7,9 +7,9 @@ use crate::{
     ops::{Envelope, MAX_ID_CHARS, MAX_MESSAGE_CHARS, MAX_OP_BYTES, MAX_PAGE_UPDATE_BYTES, Op, new_owned_id},
     pages::Edit,
     private::{
-        crypto::{CHANNEL_KEY_LEN, Granting, SealedPayload, new_sealing_key_pair, wrap_key},
+        crypto::{CHANNEL_KEY_LEN, Granting, SealedPayload, new_sealing_key_pair, seal_grant},
         ids::MAX_DM_MEMBERS,
-        ops::{GrantBody, MAX_WRAPS_PER_GRANT},
+        ops::{GrantBody, MAX_KEYS_PER_GRANT, MAX_WRAPS_PER_GRANT},
     },
 };
 
@@ -195,27 +195,25 @@ async fn a_key_grant_to_the_most_people_fits_the_limit() {
         workspace_id: "workspace",
         granter: &admin.me(),
     };
-    let grant_of = |dm_members: Vec<_>| {
+    let body_of = |keys: usize, dm_members: Vec<_>| {
         postcard::to_stdvec(&GrantBody {
             channel: "p".repeat(MAX_ID_CHARS),
-            generation: u64::MAX,
-            key: [0xff; CHANNEL_KEY_LEN],
+            keys: vec![(u64::MAX, [0xff; CHANNEL_KEY_LEN]); keys],
             dm_members,
         })
         .unwrap()
     };
-    // A channel's grant names no members but can reach the most people; a
-    // DM's names its members but reaches only them.
+    // A channel's grant names no members but can carry the most keys to the
+    // most people; a DM's names its members, has one key and reaches only
+    // them.
     let largest = [
-        (grant_of(Vec::new()), MAX_WRAPS_PER_GRANT),
-        (grant_of(vec![admin.me(); MAX_DM_MEMBERS]), MAX_DM_MEMBERS),
+        (body_of(MAX_KEYS_PER_GRANT, Vec::new()), MAX_WRAPS_PER_GRANT),
+        (body_of(1, vec![admin.me(); MAX_DM_MEMBERS]), MAX_DM_MEMBERS),
     ];
     let mut forger = Forger::new(&admin);
-    for (grant, recipients) in largest {
-        let wraps = (0..recipients)
-            .map(|_| wrap_key(granting, &recipient.public, &grant).unwrap())
-            .collect();
-        let op = Op::KeyGrant { wraps };
+    for (body, recipients) in largest {
+        let grant = seal_grant(granting, &vec![recipient.public.clone(); recipients], &body).unwrap();
+        let op = Op::KeyGrant { grant };
         assert!(forger.seal(op.clone()).fits_size_limit(&op));
     }
 }

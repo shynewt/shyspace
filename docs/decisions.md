@@ -2,6 +2,9 @@
 
 Why things are the way they are. Add an entry when you make a choice that someone might later question. Newest first.
 
+## A grant seals its keys once and wraps one key per person (2026-12)
+A grant used to wrap each channel key for each recipient. Under X-Wing a wrap is about 1.17 KB, so a newcomer handed a channel's 100 keys would cost 117 KB for that person alone. Now a grant seals its list of keys once under a fresh key and wraps only that key for each person, so it grows by one wrap per person. With at most 200 wraps and 512 keys, the largest grant still fits in one op's 256 KB; bigger handovers take more ops.
+
 ## MLS uses the hybrid X-Wing suite (2026-12)
 Every MLS key exchange runs X-Wing (suite 0x004E), which combines ML-KEM-768 with X25519, so the epoch keys that seal everything stay secret unless both are broken. Without it, traffic copied from the bucket today could be opened by a quantum computer later, the one risk that grows with time. The cost is size: a key package grows from 308 B to 2.7 KB, and a commit that refreshes the admin's keys carries about 1.2 KB per member instead of 82 B (125 KB at 100 members, 603 KB at 500). The suite and X-Wing are drafts, so the crates are pinned exactly and X-Wing is tested against the draft's vectors. We kept `openmls_rust_crypto`, the provider we already used, over libcrux; libcrux uses the same seeds and encodings, so switching later needs no reset. Signatures stay Ed25519 for now: forging one takes a quantum computer at the time of the attack, so hybrid signatures come in the next release.
 

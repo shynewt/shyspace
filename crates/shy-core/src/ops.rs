@@ -127,9 +127,9 @@ pub enum Op {
     SealingKey {
         public: Vec<u8>,
     },
-    /// Private channel keys, each wrapped for one recipient.
+    /// Private channel keys, sealed once for all of their recipients.
     KeyGrant {
-        wraps: Vec<crate::private::crypto::Wrap>,
+        grant: crate::private::crypto::SealedGrant,
     },
     /// An op in a private channel or DM, readable only by its members.
     Sealed {

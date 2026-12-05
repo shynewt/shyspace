@@ -86,7 +86,7 @@ impl Store {
     /// channel's rules.
     pub fn apply_any(&self, verified: &VerifiedOp, context: ApplyContext<'_>) -> Result<Applied> {
         match &verified.body.op {
-            Op::KeyGrant { wraps } => self.apply_key_grant(verified, wraps, context),
+            Op::KeyGrant { grant } => self.apply_key_grant(verified, grant, context),
             Op::Sealed { payload } => self.apply_sealed(verified, payload, context),
             Op::DeviceChange { change } => self.apply_device_change(verified, change, context),
             Op::PersonSecrets { wraps } => self.apply_person_secrets(verified, wraps, context),

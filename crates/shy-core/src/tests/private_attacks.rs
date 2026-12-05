@@ -8,11 +8,11 @@ use super::{
 };
 use crate::{
     Workspace,
-    ops::{Envelope, Op},
+    ops::{Envelope, MAX_STORED_NUMBER, Op},
     private::{
-        crypto::{Granting, commitment, new_channel_key, wrap_key},
+        crypto::{ChannelKey, Granting, commitment, new_channel_key, new_sealing_key_pair, seal_grant},
         ids::{dm_id, private_channel_id},
-        ops::{GrantBody, Invitee, PrivateOp},
+        ops::{GrantBody, Invitee, MAX_KEYS_PER_GRANT, MAX_WRAPS_PER_GRANT, PrivateOp},
         person_secrets::PrivateAccess,
     },
     storage::StoredKey,
@@ -55,6 +55,18 @@ pub(super) fn forged_grant(
     generation: u64,
     key: [u8; 32],
 ) -> Op {
+    forged_grant_of(granter, recipient, channel, vec![(generation, key)], 0)
+}
+
+/// A grant from `granter` to `recipient` of `keys` for `channel`, with
+/// `extra_wraps` more wraps for keys nobody holds.
+fn forged_grant_of(
+    granter: &Workspace,
+    recipient: &Workspace,
+    channel: &str,
+    keys: Vec<(u64, ChannelKey)>,
+    extra_wraps: usize,
+) -> Op {
     let granting = Granting {
         workspace_id: &granter.inner.config.workspace_id,
         granter: &granter.me(),
@@ -65,15 +77,117 @@ pub(super) fn forged_grant(
         .sealing_key_of(&recipient.me())
         .unwrap()
         .unwrap();
-    let grant = GrantBody {
+    let mut recipients = vec![public];
+    recipients.extend((0..extra_wraps).map(|_| new_sealing_key_pair().unwrap().public));
+    let body = GrantBody {
         channel: channel.to_owned(),
-        generation,
-        key,
+        keys,
         dm_members: Vec::new(),
     };
     Op::KeyGrant {
-        wraps: vec![wrap_key(granting, &public, &postcard::to_stdvec(&grant).unwrap()).unwrap()],
+        grant: seal_grant(granting, &recipients, &postcard::to_stdvec(&body).unwrap()).unwrap(),
     }
+}
+
+fn keys_held(member: &Workspace, channel: &str) -> usize {
+    member.state().store.channel_keys(Some(channel)).unwrap().len()
+}
+
+/// A grant holding more keys than any honest one is skipped whole, so one op
+/// can't make its recipients store thousands of keys.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grant_with_more_keys_than_the_limit_is_skipped() {
+    let (_root, _bucket, _admin, bob, carol, dave) = four_members().await;
+    let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    let keys = |generations: std::ops::RangeInclusive<u64>| -> Vec<(u64, ChannelKey)> {
+        generations
+            .map(|generation| (generation, new_channel_key()))
+            .collect()
+    };
+    let most = u64::try_from(MAX_KEYS_PER_GRANT).unwrap();
+    let mut forger = Forger::new(&carol);
+
+    dave.receive(forger.seal(forged_grant_of(&carol, &dave, &channel, keys(2..=most + 2), 0)))
+        .unwrap();
+    assert_eq!(keys_held(&dave, &channel), 0);
+
+    dave.receive(forger.seal(forged_grant_of(&carol, &dave, &channel, keys(2..=most + 1), 0)))
+        .unwrap();
+    assert_eq!(
+        keys_held(&dave, &channel),
+        MAX_KEYS_PER_GRANT,
+        "the limit itself is allowed"
+    );
+}
+
+/// A grant with a key no honest grant carries (a channel key at generation
+/// 0, or a second key in a DM's grant) is skipped whole.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grant_with_a_malformed_key_is_skipped_whole() {
+    let (_root, _bucket, _admin, bob, carol, dave) = four_members().await;
+    let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    let mut forger = Forger::new(&carol);
+    let with_generation_zero = vec![(0, new_channel_key()), (2, new_channel_key())];
+    dave.receive(forger.seal(forged_grant_of(&carol, &dave, &channel, with_generation_zero, 0)))
+        .unwrap();
+    assert_eq!(keys_held(&dave, &channel), 0);
+    let too_large = MAX_STORED_NUMBER + 1;
+    dave.receive(forger.seal(forged_grant(
+        &carol,
+        &dave,
+        &channel,
+        too_large,
+        new_channel_key(),
+    )))
+    .unwrap();
+    assert_eq!(keys_held(&dave, &channel), 0);
+    dave.receive(forger.seal(forged_grant(&carol, &dave, &channel, 2, new_channel_key())))
+        .unwrap();
+    assert_eq!(keys_held(&dave, &channel), 1);
+
+    let members = [&carol, &dave];
+    let dm = dm_id(
+        &carol.inner.config.workspace_id,
+        &members.map(|member| member.me()),
+    );
+    let two_keys = vec![(0, new_channel_key()), (0, new_channel_key())];
+    dave.receive(forger.seal(forged_dm_grant_of(&carol, &dave, &members, two_keys)))
+        .unwrap();
+    assert_eq!(keys_held(&dave, &dm), 0);
+    dave.receive(forger.seal(forged_dm_grant(&carol, &dave, &members, new_channel_key())))
+        .unwrap();
+    assert_eq!(keys_held(&dave, &dm), 1);
+}
+
+/// A grant with more wraps than any honest one is skipped, so one op can't
+/// make every device try thousands of decryptions.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grant_with_more_wraps_than_the_limit_is_skipped() {
+    let (_root, _bucket, _admin, bob, carol, dave) = four_members().await;
+    let channel = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
+    let mut forger = Forger::new(&carol);
+
+    let too_many = MAX_WRAPS_PER_GRANT;
+    dave.receive(forger.seal(forged_grant_of(
+        &carol,
+        &dave,
+        &channel,
+        vec![(2, new_channel_key())],
+        too_many,
+    )))
+    .unwrap();
+    assert_eq!(keys_held(&dave, &channel), 0);
+
+    let most = MAX_WRAPS_PER_GRANT - 1;
+    dave.receive(forger.seal(forged_grant_of(
+        &carol,
+        &dave,
+        &channel,
+        vec![(3, new_channel_key())],
+        most,
+    )))
+    .unwrap();
+    assert_eq!(keys_held(&dave, &channel), 1, "the limit itself is allowed");
 }
 
 /// The creation of `key`'s channel, sealed by its creator as their next op.
@@ -329,17 +443,14 @@ async fn outsiders_cannot_join_a_dm_by_granting_themselves_into_it() {
         granter: &admin.me(),
     };
     let public = admin.state().store.sealing_key_of(&carol.me()).unwrap().unwrap();
-    let grant = GrantBody {
+    let body = GrantBody {
         channel: dm.clone(),
-        generation: 0,
-        key,
+        keys: vec![(0, key)],
         dm_members: vec![admin.me(), bob.me(), carol.me()],
     };
-    let wrap = wrap_key(granting, &public, &postcard::to_stdvec(&grant).unwrap()).unwrap();
+    let grant = seal_grant(granting, &[public], &postcard::to_stdvec(&body).unwrap()).unwrap();
     let mut forger = Forger::new(&admin);
-    carol
-        .receive(forger.seal(Op::KeyGrant { wraps: vec![wrap] }))
-        .unwrap();
+    carol.receive(forger.seal(Op::KeyGrant { grant })).unwrap();
     let forged_key = StoredKey {
         channel: dm.clone(),
         generation: 0,
@@ -676,16 +787,22 @@ async fn nobody_can_plant_a_key_in_someone_s_notes_before_they_open_them() {
         granter: &admin.me(),
     };
     let bobs_sealing_key = admin.state().store.sealing_key_of(&bob.me()).unwrap().unwrap();
-    let grant = GrantBody {
+    let body = GrantBody {
         channel: notes.clone(),
-        generation: 0,
-        key: planted,
+        keys: vec![(0, planted)],
         dm_members: vec![bob.me()],
     };
     let mut forger = Forger::new(&admin);
-    bob.receive(forger.seal(Op::KeyGrant {
-        wraps: vec![wrap_key(granting, &bobs_sealing_key, &postcard::to_stdvec(&grant).unwrap()).unwrap()],
-    }))
+    bob.receive(
+        forger.seal(Op::KeyGrant {
+            grant: seal_grant(
+                granting,
+                &[bobs_sealing_key],
+                &postcard::to_stdvec(&body).unwrap(),
+            )
+            .unwrap(),
+        }),
+    )
     .unwrap();
     bob.receive(forger.seal_private(
         &StoredKey {
@@ -710,6 +827,15 @@ async fn nobody_can_plant_a_key_in_someone_s_notes_before_they_open_them() {
 
 /// A grant from `granter` to `recipient` alone of `key` for the DM of `members`.
 fn forged_dm_grant(granter: &Workspace, recipient: &Workspace, members: &[&Workspace], key: [u8; 32]) -> Op {
+    forged_dm_grant_of(granter, recipient, members, vec![(0, key)])
+}
+
+fn forged_dm_grant_of(
+    granter: &Workspace,
+    recipient: &Workspace,
+    members: &[&Workspace],
+    keys: Vec<(u64, ChannelKey)>,
+) -> Op {
     let granting = Granting {
         workspace_id: &granter.inner.config.workspace_id,
         granter: &granter.me(),
@@ -721,14 +847,13 @@ fn forged_dm_grant(granter: &Workspace, recipient: &Workspace, members: &[&Works
         .unwrap()
         .unwrap();
     let dm_members: Vec<_> = members.iter().map(|member| member.me()).collect();
-    let grant = GrantBody {
+    let body = GrantBody {
         channel: dm_id(&granter.inner.config.workspace_id, &dm_members),
-        generation: 0,
-        key,
+        keys,
         dm_members,
     };
     Op::KeyGrant {
-        wraps: vec![wrap_key(granting, &public, &postcard::to_stdvec(&grant).unwrap()).unwrap()],
+        grant: seal_grant(granting, &[public], &postcard::to_stdvec(&body).unwrap()).unwrap(),
     }
 }
 
@@ -2139,14 +2264,13 @@ async fn a_backdated_dm_grant_naming_a_not_yet_linked_device_is_ignored() {
             granter: &bob.me(),
         };
         let public = bob.state().store.sealing_key_of(&carol.me()).unwrap().unwrap();
-        let grant = GrantBody {
+        let body = GrantBody {
             channel: channel.clone(),
-            generation: 0,
-            key: new_channel_key(),
+            keys: vec![(0, new_channel_key())],
             dm_members: members,
         };
-        let wrap = wrap_key(granting, &public, &postcard::to_stdvec(&grant).unwrap()).unwrap();
-        (channel, Op::KeyGrant { wraps: vec![wrap] })
+        let grant = seal_grant(granting, &[public], &postcard::to_stdvec(&body).unwrap()).unwrap();
+        (channel, Op::KeyGrant { grant })
     };
 
     let now = carol.state().store.newest_epoch().unwrap();

@@ -7,8 +7,11 @@ use super::crypto::{ChannelKey, Commitment};
 use crate::ops::{EntityId, MAX_STORED_NUMBER, Op};
 
 /// Most wraps one grant may carry, so nobody can make every device try
-/// thousands of decryptions.
-pub const MAX_WRAPS_PER_GRANT: usize = 512;
+/// thousands of decryptions. With [`MAX_KEYS_PER_GRANT`], the largest grant
+/// fits in an op even with X-Wing's wraps of about 1.17 KB.
+pub const MAX_WRAPS_PER_GRANT: usize = 200;
+/// Most channel keys one grant may carry.
+pub const MAX_KEYS_PER_GRANT: usize = 512;
 /// Most members a private channel starts with.
 pub const MAX_INITIAL_MEMBERS: usize = 500;
 
@@ -263,12 +266,12 @@ impl PrivateOp {
     }
 }
 
-/// One channel key for one recipient. A DM's grant names its members, which
-/// its id is a hash of.
+/// Keys of one channel, each with its generation, sealed once for all of a
+/// grant's recipients. A DM's grant names its members, which its id is a
+/// hash of.
 #[derive(Serialize, Deserialize)]
 pub struct GrantBody {
     pub channel: EntityId,
-    pub generation: u64,
-    pub key: ChannelKey,
+    pub keys: Vec<(u64, ChannelKey)>,
     pub dm_members: Vec<PublicKey>,
 }
