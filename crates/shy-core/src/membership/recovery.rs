@@ -46,6 +46,7 @@ const OVERSIZED_GENERATION_META: &str = "recovery_oversized_generation";
 const SNAPSHOT_BYTES_META: &str = "recovery_snapshot_bytes";
 
 const SNAPSHOT_KEY_CONTEXT: &str = "shyspace recovery snapshot v2";
+const OUTGROWN_KEY_CONTEXT: &str = "shyspace recovery outgrown v1";
 
 /// Everything needed to restore the admin on a new device. A secret: it
 /// unlocks the admin role and contains the bucket credentials.
@@ -95,31 +96,43 @@ struct Snapshot {
     mls_db: Vec<u8>,
 }
 
-fn snapshot_cipher(recovery_key: &[u8; 32]) -> XChaCha20Poly1305 {
-    let key = Zeroizing::new(blake3::derive_key(SNAPSHOT_KEY_CONTEXT, recovery_key));
+/// What the admin's app leaves beside the last snapshot that fit, once a
+/// later one outgrew what restore reads.
+#[derive(Serialize, Deserialize)]
+struct Outgrown {
+    /// The epoch the snapshot that didn't fit was taken at.
+    epoch: u64,
+    snapshot_bytes: u64,
+}
+
+fn kit_cipher(context: &str, recovery_key: &[u8; 32]) -> XChaCha20Poly1305 {
+    let key = Zeroizing::new(blake3::derive_key(context, recovery_key));
     XChaCha20Poly1305::new((&*key).into())
 }
 
-fn seal_snapshot(recovery_key: &[u8; 32], workspace_id: &str, snapshot: &Snapshot) -> Result<Vec<u8>> {
-    let plaintext = Zeroizing::new(postcard::to_stdvec(snapshot)?);
+fn seal_for_kit(cipher: &XChaCha20Poly1305, workspace_id: &str, plaintext: &[u8]) -> Result<Vec<u8>> {
     let nonce = XNonce::generate();
-    let ciphertext = snapshot_cipher(recovery_key)
+    let ciphertext = cipher
         .encrypt(
             &nonce,
             Payload {
-                msg: &plaintext,
+                msg: plaintext,
                 aad: workspace_id.as_bytes(),
             },
         )
-        .map_err(|_| anyhow!("encrypting the recovery snapshot failed"))?;
+        .map_err(|_| anyhow!("encrypting for the recovery kit failed"))?;
     Ok([nonce.as_slice(), &ciphertext].concat())
 }
 
-fn open_snapshot(recovery_key: &[u8; 32], workspace_id: &str, sealed: &[u8]) -> Result<Snapshot> {
-    ensure!(sealed.len() > 24, "the recovery snapshot is damaged");
-    let (nonce, ciphertext) = sealed.split_at(24);
-    let nonce: [u8; 24] = nonce.try_into()?;
-    let plaintext = snapshot_cipher(recovery_key)
+/// `None` unless `sealed` was sealed with `cipher` for `workspace_id`.
+fn open_from_kit(
+    cipher: &XChaCha20Poly1305,
+    workspace_id: &str,
+    sealed: &[u8],
+) -> Option<Zeroizing<Vec<u8>>> {
+    let (nonce, ciphertext) = sealed.split_at_checked(24)?;
+    let nonce: [u8; 24] = nonce.try_into().ok()?;
+    cipher
         .decrypt(
             &nonce.into(),
             Payload {
@@ -127,9 +140,48 @@ fn open_snapshot(recovery_key: &[u8; 32], workspace_id: &str, sealed: &[u8]) -> 
                 aad: workspace_id.as_bytes(),
             },
         )
+        .ok()
         .map(Zeroizing::new)
-        .map_err(|_| anyhow!("the recovery snapshot doesn't match this kit"))?;
+}
+
+fn seal_snapshot(recovery_key: &[u8; 32], workspace_id: &str, snapshot: &Snapshot) -> Result<Vec<u8>> {
+    let plaintext = Zeroizing::new(postcard::to_stdvec(snapshot)?);
+    seal_for_kit(
+        &kit_cipher(SNAPSHOT_KEY_CONTEXT, recovery_key),
+        workspace_id,
+        &plaintext,
+    )
+}
+
+fn open_snapshot(recovery_key: &[u8; 32], workspace_id: &str, sealed: &[u8]) -> Result<Snapshot> {
+    ensure!(sealed.len() > 24, "the recovery snapshot is damaged");
+    let plaintext = open_from_kit(
+        &kit_cipher(SNAPSHOT_KEY_CONTEXT, recovery_key),
+        workspace_id,
+        sealed,
+    )
+    .context("the recovery snapshot doesn't match this kit")?;
     Ok(postcard::from_bytes(&plaintext)?)
+}
+
+fn seal_outgrown(recovery_key: &[u8; 32], workspace_id: &str, outgrown: &Outgrown) -> Result<Vec<u8>> {
+    let plaintext = postcard::to_stdvec(outgrown)?;
+    seal_for_kit(
+        &kit_cipher(OUTGROWN_KEY_CONTEXT, recovery_key),
+        workspace_id,
+        &plaintext,
+    )
+}
+
+/// `None` for a note this kit didn't seal: only the kit's holder can write
+/// one, and anyone with the bucket keys can put junk there.
+fn open_outgrown(recovery_key: &[u8; 32], workspace_id: &str, sealed: &[u8]) -> Option<Outgrown> {
+    let plaintext = open_from_kit(
+        &kit_cipher(OUTGROWN_KEY_CONTEXT, recovery_key),
+        workspace_id,
+        sealed,
+    )?;
+    postcard::from_bytes(&plaintext).ok()
 }
 
 fn generation(store: &crate::storage::Store, key: &str) -> Result<u64> {
@@ -213,7 +265,7 @@ impl Workspace {
     pub(crate) async fn refresh_recovery_snapshot(&self) -> Result<()> {
         // One refresh at a time, so an older snapshot can't land after a newer one.
         let _guard = self.inner.recovery_lock.lock().await;
-        let (generation_taken, sealed) = {
+        let (generation_taken, epoch, recovery_key, sealed) = {
             let state = self.state();
             let Some(recovery_key) = state.store.meta(RECOVERY_KEY_META)? else {
                 return Ok(());
@@ -232,28 +284,37 @@ impl Workspace {
                     .map_err(|_| anyhow!("the stored recovery key is corrupt"))?,
             );
             // Taken under the state lock so the store and MLS copies agree.
-            let snapshot = self.take_snapshot(state.mls.epoch()?)?;
+            let epoch = state.mls.epoch()?;
+            let snapshot = self.take_snapshot(epoch)?;
             let sealed = seal_snapshot(&recovery_key, &self.inner.config.workspace_id, &snapshot)?;
-            (current, sealed)
+            (current, epoch, recovery_key, sealed)
         };
         let size = sealed.len() as u64;
         self.state()
             .store
             .set_meta(SNAPSHOT_BYTES_META, &size.to_be_bytes())?;
         if size > MAX_RECOVERY_SNAPSHOT_BYTES {
-            // Failing here would hold back the commit that changed membership.
-            // The kit keeps its older snapshot, which restore then refuses as
-            // stale rather than splitting the group.
+            // Refusing here would hold back the commit that changed
+            // membership. The kit keeps its older snapshot, which restore then
+            // refuses as stale rather than splitting the group, and the note
+            // beside it tells restore why.
             warn!(
                 "the recovery snapshot ({} bytes) is too large for restore to read; the recovery kit can't restore this workspace",
                 sealed.len()
             );
+            let outgrown = Outgrown {
+                epoch,
+                snapshot_bytes: size,
+            };
+            let note = seal_outgrown(&recovery_key, &self.inner.config.workspace_id, &outgrown)?;
+            self.bucket().put_recovery_outgrown(note).await?;
             return self
                 .state()
                 .store
                 .set_meta(OVERSIZED_GENERATION_META, &generation_taken.to_be_bytes());
         }
         self.bucket().put_recovery_snapshot(sealed).await?;
+        self.bucket().delete_recovery_outgrown().await?;
         self.state()
             .store
             .set_meta(UPLOADED_GENERATION_META, &generation_taken.to_be_bytes())
@@ -338,7 +399,10 @@ impl Workspace {
             .await?
             .context("no recovery snapshot in the bucket; the kit was never used")?;
         let snapshot = open_snapshot(&kit.recovery_key, &kit.workspace_id, &sealed)?;
-        ensure_snapshot_is_current(&bucket, &kit, snapshot.epoch).await?;
+        if let Err(stale) = ensure_snapshot_is_current(&bucket, &kit, snapshot.epoch).await {
+            ensure_kit_not_outgrown(&bucket, &kit, snapshot.epoch).await?;
+            return Err(stale);
+        }
 
         std::fs::create_dir_all(&data.path)?;
         if let Err(error) = data
@@ -471,6 +535,24 @@ fn ensure_new_empty_dir(dir: &std::path::Path) -> Result<()> {
             dir.display()
         );
     }
+    Ok(())
+}
+
+/// Refuses with the reason when the kit stopped working because a snapshot
+/// from `snapshot_epoch` onward outgrew what restore reads.
+async fn ensure_kit_not_outgrown(bucket: &Bucket, kit: &RecoveryKit, snapshot_epoch: u64) -> Result<()> {
+    let Some(sealed) = bucket.recovery_outgrown().await? else {
+        return Ok(());
+    };
+    let Some(outgrown) = open_outgrown(&kit.recovery_key, &kit.workspace_id, &sealed) else {
+        return Ok(());
+    };
+    ensure!(
+        outgrown.epoch < snapshot_epoch,
+        "this recovery kit stopped working when the team outgrew what a recovery kit can hold (its snapshot reached {} MB; restore reads at most {} MB)",
+        outgrown.snapshot_bytes.div_ceil(1024 * 1024),
+        MAX_RECOVERY_SNAPSHOT_BYTES / (1024 * 1024)
+    );
     Ok(())
 }
 

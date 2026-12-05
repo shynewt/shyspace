@@ -9,11 +9,12 @@
 //!   invites/<token>/answer                the admin's answer (via presigned link)
 //!   peers/<endpoint id>                   gossip bootstrap hints
 //!   recovery/snapshot                     the admin's encrypted recovery snapshot
+//!   recovery/outgrown                     a sealed note that a later snapshot outgrew restore
 //!   files/<author>/<blob id>/<piece>      a shared file's encrypted pieces (see `blobs`)
 
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use bytes::Bytes;
 use futures_lite::StreamExt;
 use iroh::PublicKey;
@@ -35,6 +36,9 @@ use crate::{
 };
 
 const RECOVERY_SNAPSHOT: &str = "recovery/snapshot";
+/// Left beside the last snapshot that fit once a later one outgrew what
+/// restore reads, so restore can say why the kit stopped working.
+const RECOVERY_OUTGROWN: &str = "recovery/outgrown";
 const ACCESS_CHECK: &str = "access-check";
 const VERSIONING_PROBE: &str = "health/versioning-probe";
 /// Beside the authors' logs, never inside one, so no log listing sees it.
@@ -50,6 +54,8 @@ const MAX_INVITE_REQUEST_BYTES: u64 = 64 * 1024;
 
 /// The largest recovery snapshot restore reads.
 pub const MAX_RECOVERY_SNAPSHOT_BYTES: u64 = MAX_OBJECT_SIZE;
+/// Far more than the sealed outgrown note needs.
+const MAX_RECOVERY_OUTGROWN_BYTES: u64 = 1024;
 
 /// How many segments one pull fetches at once: a newcomer reads a log's
 /// whole history, and each fetch takes a round trip to the bucket.
@@ -848,8 +854,40 @@ impl Bucket {
         self.put(&Path::from(RECOVERY_SNAPSHOT), sealed).await
     }
 
+    /// Refuses a snapshot larger than restore reads, rather than cutting it
+    /// short or taking it for a missing one.
     pub async fn recovery_snapshot(&self) -> Result<Option<Bytes>> {
-        self.get(&Path::from(RECOVERY_SNAPSHOT)).await
+        let result = match self.store.get(&Path::from(RECOVERY_SNAPSHOT)).await {
+            Ok(result) => result,
+            Err(object_store::Error::NotFound { .. }) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let too_large = || {
+            anyhow!(
+                "the recovery snapshot in the bucket is too large to restore (restore reads at most {} MB)",
+                MAX_RECOVERY_SNAPSHOT_BYTES / (1024 * 1024)
+            )
+        };
+        if result.meta.size > MAX_RECOVERY_SNAPSHOT_BYTES {
+            return Err(too_large());
+        }
+        let bytes = read_at_most(result, MAX_RECOVERY_SNAPSHOT_BYTES)
+            .await?
+            .ok_or_else(too_large)?;
+        Ok(Some(bytes))
+    }
+
+    pub async fn put_recovery_outgrown(&self, sealed: Vec<u8>) -> Result<()> {
+        self.put(&Path::from(RECOVERY_OUTGROWN), sealed).await
+    }
+
+    pub async fn recovery_outgrown(&self) -> Result<Option<Bytes>> {
+        self.get_at_most(&Path::from(RECOVERY_OUTGROWN), MAX_RECOVERY_OUTGROWN_BYTES)
+            .await
+    }
+
+    pub async fn delete_recovery_outgrown(&self) -> Result<()> {
+        self.delete(&Path::from(RECOVERY_OUTGROWN)).await
     }
 
     /// Writes, reads back and deletes a small object, then writes and
@@ -1314,6 +1352,20 @@ mod tests {
         assert!(format!("{refused:#}").contains("too large"), "{refused:#}");
         let stored = bucket.recovery_snapshot().await.unwrap().map(|bytes| bytes.len());
         assert_eq!(stored, Some(largest), "the last good snapshot stays");
+    }
+
+    #[tokio::test]
+    async fn a_recovery_snapshot_over_the_limit_is_refused_rather_than_missing() {
+        let store = Arc::new(object_store::memory::InMemory::new());
+        let bucket = Bucket::without_signing(store.clone());
+        let too_large = vec![7; MAX_RECOVERY_SNAPSHOT_BYTES as usize + 1];
+        store
+            .put(&Path::from(RECOVERY_SNAPSHOT), PutPayload::from(too_large))
+            .await
+            .unwrap();
+
+        let refused = bucket.recovery_snapshot().await.unwrap_err();
+        assert!(format!("{refused:#}").contains("too large"), "{refused:#}");
     }
 
     #[tokio::test]

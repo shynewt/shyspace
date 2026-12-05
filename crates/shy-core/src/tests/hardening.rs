@@ -2162,8 +2162,8 @@ async fn profile_details_applied_just_before_a_removal_are_undone() {
 /// A workspace whose recovery snapshot outgrows what restore reads still
 /// changes membership: the snapshot is skipped, not the commit. The kit then
 /// refuses to restore (its snapshot is stale) instead of splitting the group,
-/// a new kit is refused with a clear error, and once the snapshot fits again
-/// the next change uploads it.
+/// saying it outgrew what a kit can hold, a new kit is refused with a clear
+/// error, and once the snapshot fits again the next change uploads it.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_oversized_recovery_snapshot_does_not_hold_up_membership() {
     let (root, bucket, admin, bob) = admin_and_bob().await;
@@ -2186,16 +2186,53 @@ async fn an_oversized_recovery_snapshot_does_not_hold_up_membership() {
     }
     let stale = data_dir(&root.path().join("stale"));
     let restored = Workspace::restore_with(&stale, &kit, connector(&bucket), Networking::Offline).await;
-    assert!(restored.is_err(), "the stale snapshot is refused");
+    let Err(refused) = restored else {
+        panic!("the stale snapshot is refused");
+    };
+    assert!(
+        format!("{refused:#}").contains("outgrew what a recovery kit can hold"),
+        "restore says why: {refused:#}"
+    );
     let refused = admin.recovery_kit().await.unwrap_err();
     assert!(format!("{refused:#}").contains("too large"), "{refused:#}");
 
     store_sql("DELETE FROM meta WHERE key = 'padding'");
     join(&admin, &root.path().join("dave"), &bucket, "Dave", false).await;
+    assert!(
+        bucket.recovery_outgrown().await.unwrap().is_none(),
+        "a snapshot that fits again takes the note away, so it can't explain a later refusal"
+    );
     drop(admin);
     let current = data_dir(&root.path().join("current"));
     let restored = Workspace::restore_with(&current, &kit, connector(&bucket), Networking::Offline).await;
     assert!(restored.is_ok(), "the next change uploaded a snapshot");
+}
+
+/// Only the kit's holder can write the note that a snapshot outgrew restore.
+/// Junk someone with the bucket keys puts there neither blocks a current
+/// snapshot nor passes off a rolled-back one as outgrown.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_junk_outgrown_note_changes_nothing_at_restore() {
+    let (root, bucket, admin, _bob) = admin_and_bob().await;
+    let kit = admin.recovery_kit().await.unwrap();
+    let old_snapshot = bucket.recovery_snapshot().await.unwrap().unwrap();
+    let _carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+    bucket.put_recovery_outgrown(vec![7; 64]).await.unwrap();
+    let current = bucket.recovery_snapshot().await.unwrap().unwrap();
+
+    bucket.put_recovery_snapshot(old_snapshot.to_vec()).await.unwrap();
+    let rolled_back = data_dir(&root.path().join("rolled-back"));
+    let restored = Workspace::restore_with(&rolled_back, &kit, connector(&bucket), Networking::Offline).await;
+    let Err(refused) = restored else {
+        panic!("the rolled-back snapshot is refused");
+    };
+    assert!(format!("{refused:#}").contains("changed after"), "{refused:#}");
+
+    bucket.put_recovery_snapshot(current.to_vec()).await.unwrap();
+    drop(admin);
+    let restored = data_dir(&root.path().join("restored"));
+    let restored = Workspace::restore_with(&restored, &kit, connector(&bucket), Networking::Offline).await;
+    assert!(restored.is_ok(), "the junk note doesn't block a current snapshot");
 }
 
 /// A removal in an admin's commit freezes the member's log at a sequence
