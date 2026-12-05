@@ -334,38 +334,8 @@ async fn members_with_nothing_newer_say_so() {
     );
 }
 
-/// Bob applied the new settings with a version that didn't record which op
-/// set them; he still finds that op to hand it over.
-#[tokio::test(flavor = "multi_thread")]
-async fn settings_applied_before_the_record_existed_are_still_handed_over() {
-    let provider = Provider::new();
-    let (_root, admin, bob, carol) = admin_bob_carol(&provider).await;
-    change_key(&admin, "second").await;
-    sync_all(&[&admin, &bob]).await;
-    provider.delete_key(FIRST_KEY);
-    bob.state()
-        .store
-        .delete_meta(crate::config::SETTINGS_OP_META)
-        .unwrap();
-
-    let state = carol
-        .recover_storage_key(&Peers::new(&carol, &[&bob]))
-        .await
-        .unwrap();
-
-    assert_eq!(state, KeyState::Recovered);
-    assert_eq!(key_in_use(&carol), "second");
-    assert_eq!(
-        crate::config::settings_op_seq(&carol.state().store).unwrap(),
-        Some(crate::config::NO_SETTINGS_OP),
-        "handed over, so no search until the op itself arrives"
-    );
-    let recorded = crate::config::settings_op_seq(&bob.state().store).unwrap();
-    assert!(recorded.is_some_and(|seq| seq > 0), "found once, then recorded");
-}
-
 /// Settings that came with an invite have no op to hand over, and are
-/// recorded so: nobody searches the admin's log for one.
+/// recorded so.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_joiner_records_that_its_settings_came_with_the_invite() {
     let provider = Provider::new();
@@ -374,29 +344,19 @@ async fn a_joiner_records_that_its_settings_came_with_the_invite() {
 
     assert_eq!(
         crate::config::settings_op_seq(&dave.state().store).unwrap(),
-        Some(crate::config::NO_SETTINGS_OP)
+        crate::config::NO_SETTINGS_OP
     );
 }
 
-/// A member who joined after the key change, with no record of which op
-/// set the settings, finds it once in the admin's log and hands it over.
+/// The founder's settings came with the workspace, from no op: recorded
+/// so from the start, like a joiner's.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_member_who_joined_after_the_change_finds_the_op_once() {
+async fn a_founder_records_that_its_settings_came_from_no_op() {
     let provider = Provider::new();
-    let (root, admin, _bob, carol) = admin_bob_carol(&provider).await;
-    let request = request_of(&carol);
-    change_key(&admin, "second").await;
-    admin.sync().await;
-    let dave = dave(root.path(), &admin, &provider).await;
-    dave.state()
-        .store
-        .delete_meta(crate::config::SETTINGS_OP_META)
-        .unwrap();
+    let (_root, admin, _bob, _carol) = admin_bob_carol(&provider).await;
 
-    assert!(matches!(
-        dave.key_answer_for(&carol.me(), &request).unwrap(),
-        KeyAnswer::Settings { .. }
-    ));
-    let recorded = crate::config::settings_op_seq(&dave.state().store).unwrap();
-    assert!(recorded.is_some_and(|seq| seq > 0), "found and recorded");
+    assert_eq!(
+        crate::config::settings_op_seq(&admin.state().store).unwrap(),
+        crate::config::NO_SETTINGS_OP
+    );
 }

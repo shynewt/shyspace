@@ -5,7 +5,7 @@
 //! bound per author and in all, since an update may name any page id.
 
 use anyhow::Result;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 
 use super::Store;
 
@@ -34,7 +34,7 @@ pub struct PageMentionSpot {
 impl Store {
     /// Records that `author` (a person, whichever of their devices wrote)
     /// mentioned you in `page` at `position`, replacing any earlier mention
-    /// of you there by them, read or not. Returns whether it is newly unread.
+    /// of you there by them. Returns whether it is newly unread.
     pub fn note_page_mention(
         &self,
         page: &str,
@@ -43,18 +43,14 @@ impl Store {
         preview: &str,
         mentioned_ms: i64,
     ) -> Result<bool> {
-        let was_unread: Option<bool> = self
-            .db
-            .query_row(
-                "SELECT is_read = 0 FROM page_mentions WHERE page = ? AND author = ?",
-                params![page, author],
-                |row| row.get(0),
-            )
-            .optional()?;
+        let was_unread = self.exists(
+            "SELECT 1 FROM page_mentions WHERE page = ? AND author = ?",
+            params![page, author],
+        )?;
         self.db.execute(
-            "INSERT INTO page_mentions (page, author, position, preview, mentioned_ms, is_read)
-             VALUES (?1, ?2, ?3, ?4, ?5, 0)
-             ON CONFLICT (page, author) DO UPDATE SET position = ?3, preview = ?4, mentioned_ms = ?5, is_read = 0",
+            "INSERT INTO page_mentions (page, author, position, preview, mentioned_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (page, author) DO UPDATE SET position = ?3, preview = ?4, mentioned_ms = ?5",
             params![page, author, position, preview, mentioned_ms],
         )?;
         self.keep_newest_page_mentions(author)?;
@@ -62,12 +58,11 @@ impl Store {
             "SELECT 1 FROM page_mentions WHERE page = ? AND author = ?",
             params![page, author],
         )?;
-        Ok(is_kept && was_unread != Some(true))
+        Ok(is_kept && !was_unread)
     }
 
     /// Trims `author`'s mentions, then everyone's, to their bounds, keeping
-    /// unread ones first (rows read by older versions go first), then the
-    /// newest. Counted first, so a mention under the bounds costs no sort.
+    /// the newest. Counted first, so a mention under the bounds costs no sort.
     fn keep_newest_page_mentions(&self, author: &[u8]) -> Result<()> {
         let by_author: u32 = self.db.query_row(
             "SELECT COUNT(*) FROM page_mentions WHERE author = ?",
@@ -78,7 +73,7 @@ impl Store {
             self.db.execute(
                 "DELETE FROM page_mentions WHERE author = ?1 AND rowid NOT IN
                     (SELECT rowid FROM page_mentions WHERE author = ?1
-                     ORDER BY is_read, mentioned_ms DESC, rowid DESC LIMIT ?2)",
+                     ORDER BY mentioned_ms DESC, rowid DESC LIMIT ?2)",
                 params![author, MAX_PER_AUTHOR],
             )?;
         }
@@ -88,7 +83,7 @@ impl Store {
         if total > MAX_TOTAL {
             self.db.execute(
                 "DELETE FROM page_mentions WHERE rowid NOT IN
-                    (SELECT rowid FROM page_mentions ORDER BY is_read, mentioned_ms DESC, rowid DESC LIMIT ?)",
+                    (SELECT rowid FROM page_mentions ORDER BY mentioned_ms DESC, rowid DESC LIMIT ?)",
                 [MAX_TOTAL],
             )?;
         }
@@ -99,7 +94,7 @@ impl Store {
     pub fn unread_page_mentions(&self, limit: usize) -> Result<Vec<PageMentionRow>> {
         let mut statement = self.db.prepare(
             "SELECT page, author, position, preview, mentioned_ms FROM page_mentions
-             WHERE is_read = 0 AND page NOT IN (SELECT id FROM deleted)
+             WHERE page NOT IN (SELECT id FROM deleted)
              ORDER BY mentioned_ms DESC, author LIMIT ?",
         )?;
         let rows = statement.query_map([i64::try_from(limit)?], |row| {
@@ -116,7 +111,7 @@ impl Store {
 
     pub fn unread_page_mention_count(&self) -> Result<usize> {
         let count: i64 = self.db.query_row(
-            "SELECT COUNT(*) FROM page_mentions WHERE is_read = 0 AND page NOT IN (SELECT id FROM deleted)",
+            "SELECT COUNT(*) FROM page_mentions WHERE page NOT IN (SELECT id FROM deleted)",
             [],
             |row| row.get(0),
         )?;
@@ -127,7 +122,7 @@ impl Store {
     pub fn page_mention_positions(&self) -> Result<Vec<PageMentionSpot>> {
         let mut statement = self
             .db
-            .prepare("SELECT page, author, position FROM page_mentions WHERE is_read = 0 ORDER BY page")?;
+            .prepare("SELECT page, author, position FROM page_mentions ORDER BY page")?;
         let rows = statement.query_map([], |row| {
             Ok(PageMentionSpot {
                 page: row.get(0)?,
@@ -150,22 +145,12 @@ impl Store {
     pub fn mark_page_mentions_read(&self, page: &str) -> Result<bool> {
         let unread = self
             .db
-            .execute("DELETE FROM page_mentions WHERE page = ? AND is_read = 0", [page])?;
-        self.db
             .execute("DELETE FROM page_mentions WHERE page = ?", [page])?;
         Ok(unread > 0)
     }
 
     pub fn mark_all_page_mentions_read(&self) -> Result<()> {
         self.db.execute("DELETE FROM page_mentions", [])?;
-        Ok(())
-    }
-
-    /// Forgets mentions read by versions that kept them marked rather than
-    /// forgotten.
-    pub fn forget_read_page_mentions(&self) -> Result<()> {
-        self.db
-            .execute("DELETE FROM page_mentions WHERE is_read = 1", [])?;
         Ok(())
     }
 }
@@ -208,11 +193,6 @@ mod tests {
     fn the_newest_unread_mentions_are_kept_within_the_bounds() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("db"), TEST_DB_KEY).unwrap();
-        // Read by an older version, which kept it marked.
-        store
-            .note_page_mention("old", b"carol", b"here", "hi", 1_000)
-            .unwrap();
-        store.execute_for_test("UPDATE page_mentions SET is_read = 1");
         for index in 0..MAX_TOTAL {
             let author = format!("author {}", index / MAX_PER_AUTHOR);
             store
@@ -225,12 +205,6 @@ mod tests {
                 )
                 .unwrap();
         }
-        assert!(
-            !store
-                .exists("SELECT 1 FROM page_mentions WHERE is_read = 1", [])
-                .unwrap(),
-            "the read one went first"
-        );
 
         assert!(
             store

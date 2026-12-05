@@ -280,14 +280,13 @@ impl Store {
         self.set_meta(JOINED_EPOCH_META, &epoch.to_le_bytes())
     }
 
-    /// The epoch this device joined at, if it joined on a version that notes it.
-    fn joined_epoch(&self) -> Result<Option<u64>> {
-        self.meta(JOINED_EPOCH_META)?
-            .map(|bytes| {
-                let bytes: [u8; 8] = bytes.as_slice().try_into().context("a damaged joined epoch")?;
-                Ok(u64::from_le_bytes(bytes))
-            })
-            .transpose()
+    /// The epoch this device joined at, or made the workspace at.
+    fn joined_epoch(&self) -> Result<u64> {
+        let bytes = self
+            .meta(JOINED_EPOCH_META)?
+            .context("this device kept no record of the epoch it joined at")?;
+        let bytes: [u8; 8] = bytes.as_slice().try_into().context("a damaged joined epoch")?;
+        Ok(u64::from_le_bytes(bytes))
     }
 
     /// Counts again, oldest first, the certificates of every commit this
@@ -308,10 +307,8 @@ impl Store {
                 }
             }
             store.db.execute("DELETE FROM devices WHERE from_grant = 0", [])?;
-            // The grant's rows stand for every commit before the join. A
-            // device that joined before this was noted kept only the commits
-            // it followed.
-            let joined_epoch = store.joined_epoch()?.unwrap_or_default();
+            // The grant's rows stand for every commit before the join.
+            let joined_epoch = store.joined_epoch()?;
             for (from_epoch, signed) in store.commit_records()? {
                 if from_epoch < joined_epoch {
                     continue;
