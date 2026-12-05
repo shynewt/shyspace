@@ -167,6 +167,8 @@ test("an agent can be messaged too, but not yourself", async ({ page }) => {
   await nameButton(page, "Claude").click();
   await expect(card(page, "Claude").getByRole("button", { name: "Message" })).toBeVisible();
   await page.keyboard.press("Escape");
+  // The card gives focus back on a timer after it closes; landing inside `fill`, it would take the text.
+  await expect(nameButton(page, "Claude")).toBeFocused();
 
   const composer = page.getByLabel("Message #general");
   await composer.fill("Me here");
@@ -188,6 +190,8 @@ test("view in members opens the member list in settings", async ({ page }) => {
 test("your own card shows you as offline while you appear offline", async ({ page }) => {
   await page.getByRole("button", { name: /^Ada\b/ }).click();
   await page.getByRole("menuitem", { name: "Appear offline" }).click();
+  // The menu gives focus back on a timer after it closes, then runs the item; landing inside `fill`, it would take the text.
+  await expect(page.getByRole("button", { name: "Ada Appearing offline" })).toBeFocused();
   const composer = page.getByLabel("Message #general");
   await composer.fill("Quietly here");
   await composer.press("Enter");
