@@ -2,7 +2,18 @@ import { motion } from "motion/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { errorMessage, reportError } from "../../lib/toast";
-import { Button, CheckCodeChoice, CopyLine, Dialog, DialogActions, fade, QrCode, Spinner, StatusLine } from "../../ui";
+import {
+  Button,
+  CheckCodeChoice,
+  CopyLine,
+  Dialog,
+  DialogActions,
+  ErrorBoundary,
+  fade,
+  QrCode,
+  Spinner,
+  StatusLine,
+} from "../../ui";
 
 /** How often the dialog asks whether the new device has asked, while showing the code. */
 const POLL_MS = 2_000;
@@ -123,7 +134,12 @@ export function LinkDeviceDialog({ onClose }: { onClose: () => void }) {
             <p className="text-sm text-muted">
               The new device will see the workspace's history and channels, not private channels or DMs yet.
             </p>
-            <QrCode value={step.code} label="The link code, to scan on your new device" />
+            <ErrorBoundary
+              key={step.code}
+              fallback={<StatusLine>This code can't be shown as a QR code. Copy it instead.</StatusLine>}
+            >
+              <QrCode value={step.code} label="The link code, to scan on your new device" />
+            </ErrorBoundary>
             <div className="w-full text-left">
               <CopyLine value={step.code} label="Copy the link code" fieldLabel="The link code" />
             </div>

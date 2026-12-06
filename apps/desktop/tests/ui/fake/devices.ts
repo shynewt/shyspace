@@ -76,6 +76,8 @@ export class FakeDevices {
   /** This device is a linked one, not the person's first. */
   isThisLinked = false;
   hasReachedDailyLimit = false;
+  /** How long the next link code is: a real one has about 1,420 characters. */
+  codeCharacters = 1_420;
   /** A confirmation is kept, but finishes later. */
   doesConfirmFinishLater = false;
   /** A stop while reading finds the device added just before. */
@@ -220,8 +222,8 @@ export class FakeDevices {
   private createCode(): string {
     if (this.devices.length >= MAX_DEVICES) throw TOO_MANY;
     if (this.hasReachedDailyLimit) throw DAILY_LIMIT;
-    // As long as a real code (about 1,420 characters), so its QR code is drawn at a real size.
-    this.openCode = { code: `shyl2_${randomHex(707)}`, hasAsked: false };
+    const prefix = "shyl2_";
+    this.openCode = { code: `${prefix}${randomCodeText(this.codeCharacters - prefix.length)}`, hasAsked: false };
     return this.openCode.code;
   }
 
@@ -342,4 +344,11 @@ export class FakeDevices {
       ...fields,
     };
   }
+}
+
+const CODE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+/** Random text in a real code's alphabet (base64url), whose few digits a QR code can't pack tighter. */
+function randomCodeText(length: number): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(length)), (byte) => CODE_ALPHABET[byte % 64]).join("");
 }

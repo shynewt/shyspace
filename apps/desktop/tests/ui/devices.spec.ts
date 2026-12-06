@@ -48,6 +48,20 @@ test("the link code shows on one line, whole and selectable, named and out of th
   expect(selection).toEqual([0, code.length]);
 });
 
+test("a link code too long for a QR code shows only the line to copy, with a note", async ({ page }) => {
+  const settings = await openDevices(page);
+  await page.evaluate(() => {
+    window.fake.devices.codeCharacters = 4_000;
+  });
+  await settings.getByRole("button", { name: "Link a device" }).click();
+  const dialog = page.getByRole("dialog", { name: "Link a device" });
+
+  await expect(dialog.getByText("This code can't be shown as a QR code. Copy it instead.")).toBeVisible();
+  await expect(dialog.getByRole("img")).toHaveCount(0);
+  expect(await dialog.getByRole("textbox", { name: "The link code" }).inputValue()).toHaveLength(4_000);
+  await expect(dialog.getByRole("button", { name: "Copy the link code" })).toBeVisible();
+});
+
 test("in a laptop's maximised window the link dialog fits without scrolling", async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 680 });
   await page.emulateMedia({ reducedMotion: "reduce" });
