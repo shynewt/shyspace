@@ -7,5 +7,6 @@ pub mod direct;
 pub mod gossip;
 pub mod heads;
 pub mod key_handoff;
+mod member_tls;
 pub mod page_gossip;
 pub mod presigned;

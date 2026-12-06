@@ -195,7 +195,8 @@ impl Net {
         .await
     }
 
-    /// Binds `endpoint` and runs gossip on it. Allows no one until `set_members` is called.
+    /// Binds `endpoint` and runs gossip on it. Allows no one until
+    /// `set_members` is called, and members only over X25519MLKEM768.
     pub(crate) async fn start_with(
         endpoint: endpoint::Builder,
         topic: [u8; 32],
@@ -203,7 +204,11 @@ impl Net {
         extra: Option<&ExtraProtocols>,
     ) -> Result<Self> {
         let members_only = MembersOnly::default();
-        let endpoint = endpoint.hooks(members_only.clone()).bind().await?;
+        let endpoint = endpoint
+            .crypto_provider(super::member_tls::crypto_provider())
+            .hooks(members_only.clone())
+            .bind()
+            .await?;
         let gossip = Gossip::builder()
             .max_message_size(MAX_MESSAGE_SIZE)
             .spawn(endpoint.clone());
@@ -498,7 +503,11 @@ mod tests {
     }
 
     async fn echo_through(from: &Net, to: PublicKey) -> anyhow::Result<Vec<u8>> {
-        let connection = from.router.endpoint().connect(to, ECHO_ALPN).await?;
+        echo_from(from.router.endpoint(), to).await
+    }
+
+    async fn echo_from(from: &Endpoint, to: PublicKey) -> anyhow::Result<Vec<u8>> {
+        let connection = from.connect(to, ECHO_ALPN).await?;
         let (mut send, mut recv) = connection.open_bi().await?;
         send.write_all(b"hello").await?;
         send.finish()?;
@@ -527,6 +536,70 @@ mod tests {
             refused.is_err(),
             "someone who isn't a member opened the added protocol"
         );
+    }
+
+    /// An endpoint that isn't one of our apps, offering `kx_groups` in this
+    /// order: a member's changed app, or a relay.
+    async fn endpoint_offering(
+        kx_groups: Vec<&'static dyn rustls::crypto::SupportedKxGroup>,
+        lookup: &MemoryLookup,
+    ) -> Endpoint {
+        let provider = rustls::crypto::CryptoProvider {
+            kx_groups,
+            ..rustls::crypto::aws_lc_rs::default_provider()
+        };
+        let endpoint = Endpoint::builder(presets::Minimal)
+            .crypto_provider(Arc::new(provider))
+            .address_lookup(lookup.clone())
+            .bind()
+            .await
+            .unwrap();
+        lookup.add_endpoint_info(endpoint.addr());
+        endpoint
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_member_that_wont_agree_keys_with_ml_kem_is_refused() {
+        use rustls::crypto::aws_lc_rs::kx_group::{X25519, X25519MLKEM768};
+        let lookup = MemoryLookup::new();
+        let (alice_id, alice) = echo_net(&lookup).await;
+        let hybrid = endpoint_offering(vec![X25519MLKEM768], &lookup).await;
+        let classical = endpoint_offering(vec![X25519], &lookup).await;
+        let classical_first = endpoint_offering(vec![X25519, X25519MLKEM768], &lookup).await;
+        alice.set_members(&[alice_id, hybrid.id(), classical.id(), classical_first.id()]);
+
+        let echoed = tokio::time::timeout(Duration::from_secs(10), echo_from(&hybrid, alice_id))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(echoed, b"hello");
+        for refused in [classical, classical_first] {
+            let echoed = tokio::time::timeout(Duration::from_secs(10), echo_from(&refused, alice_id))
+                .await
+                .unwrap();
+            assert!(echoed.is_err(), "a member connected without ML-KEM");
+        }
+    }
+
+    /// Relay and DNS servers may lack ML-KEM: connecting out still falls
+    /// back to X25519, the second time too, when it starts from the group
+    /// the first agreed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn connecting_out_reaches_a_server_without_ml_kem() {
+        use rustls::crypto::aws_lc_rs::kx_group::X25519;
+        let lookup = MemoryLookup::new();
+        let (alice_id, alice) = echo_net(&lookup).await;
+        let server = endpoint_offering(vec![X25519], &lookup).await;
+        let _router = Router::builder(server.clone()).accept(ECHO_ALPN, Echo).spawn();
+        alice.set_members(&[alice_id, server.id()]);
+
+        for _ in 0..2 {
+            let echoed = tokio::time::timeout(Duration::from_secs(10), echo_through(&alice, server.id()))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(echoed, b"hello");
+        }
     }
 
     async fn next_nonce(receiver: &mut mpsc::Receiver<Incoming>, within: Duration) -> Option<u64> {

@@ -9395,6 +9395,7 @@ dependencies = [
  "rand",
  "reqwest",
  "rusqlite",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",

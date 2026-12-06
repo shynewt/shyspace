@@ -2,6 +2,9 @@
 
 Why things are the way they are. Add an entry when you make a choice that someone might later question. Newest first.
 
+## Member connections refuse X25519 only where we accept them (2026-12)
+A workspace's endpoint offers X25519MLKEM768 first and X25519 second. The X25519 entry works when we connect and fails when we accept, so a member connection, which one of our apps always accepts, can only be hybrid, while relay and DNS servers without ML-KEM stay reachable: the endpoint uses one TLS setup for all of them. Checking the agreed group after the handshake would need iroh's QUIC crate as a dependency of our own, to read a type iroh doesn't re-export.
+
 ## Sealing keys are X-Wing keys, and devices still try every wrap (2026-12)
 Channel keys, a person's secrets, join requests, link requests and hand-overs are sealed with HPKE over X-Wing, like MLS, so a recording of them stays sealed unless both ML-KEM-768 and X25519 are broken. A wrap names no recipient, so a device tries each wrap in a grant with each of its keys. An X-Wing try costs more than an X25519 one, but receiving 2,000 rotations took 3.7 s instead of 2.6 s and rebuilds barely changed, so we kept it: a hint per wrap would let anyone with the bucket keys see which grants reach the same person. The HPKE labels stayed the same, since HPKE already binds the KEM into every key it derives.
 
