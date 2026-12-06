@@ -290,8 +290,8 @@ pub struct Envelope {
 
 /// The most a sealed page update may take: room for a very large paste.
 pub const MAX_PAGE_UPDATE_BYTES: usize = 4 * 1024 * 1024;
-/// The most any other sealed op may take. The longest message, or a key
-/// grant to the most people, needs well under half of it.
+/// The most any other sealed op may take. The longest message fits with
+/// room to spare, and a key grant to the most people takes about 250 KB.
 pub const MAX_OP_BYTES: usize = 256 * 1024;
 
 impl Envelope {
