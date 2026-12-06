@@ -2,6 +2,9 @@
 
 Why things are the way they are. Add an entry when you make a choice that someone might later question. Newest first.
 
+## Sealing keys are X-Wing keys, and devices still try every wrap (2026-12)
+Channel keys, a person's secrets, join requests, link requests and hand-overs are sealed with HPKE over X-Wing, like MLS, so a recording of them stays sealed unless both ML-KEM-768 and X25519 are broken. A wrap names no recipient, so a device tries each wrap in a grant with each of its keys. An X-Wing try costs more than an X25519 one, but receiving 2,000 rotations took 3.7 s instead of 2.6 s and rebuilds barely changed, so we kept it: a hint per wrap would let anyone with the bucket keys see which grants reach the same person. The HPKE labels stayed the same, since HPKE already binds the KEM into every key it derives.
+
 ## A grant seals its keys once and wraps one key per person (2026-12)
 A grant used to wrap each channel key for each recipient. Under X-Wing a wrap is about 1.17 KB, so a newcomer handed a channel's 100 keys would cost 117 KB for that person alone. Now a grant seals its list of keys once under a fresh key and wraps only that key for each person, so it grows by one wrap per person. With at most 200 wraps and 512 keys, the largest grant still fits in one op's 256 KB; bigger handovers take more ops.
 

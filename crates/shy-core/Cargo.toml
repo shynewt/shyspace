@@ -27,8 +27,9 @@ iroh = "1.5"
 iroh-gossip = "0.103"
 keyring = "4"
 # The hybrid MLS suite (X-Wing) and its KEM are drafts, so these are pinned
-# exactly: an update could change the wire format. x-wing and ml-kem are
-# listed only to pin them and to wipe their keys from memory.
+# exactly: an update could change the wire format. x-wing also checks
+# announced sealing keys; both are pinned here and wipe their keys from
+# memory.
 ml-kem = { version = "=0.3.4", features = ["zeroize"] }
 object_store = { version = "0.14", features = ["aws"] }
 openmls = { version = "=0.9.2", features = ["draft-ietf-mls-pq-ciphersuites"] }

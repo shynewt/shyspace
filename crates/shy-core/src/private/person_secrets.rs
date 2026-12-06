@@ -11,8 +11,8 @@ use tracing::warn;
 use zeroize::{Zeroize, Zeroizing};
 
 use super::crypto::{
-    Handing, KeyName, SealingKeyPair, Wrap, is_key_pair, new_sealing_key_pair, open_person_secrets,
-    seal_person_secrets, sealing_key_name,
+    Handing, KeyName, SealingKeyPair, WRAP_KEM_OUTPUT_LEN, Wrap, is_key_pair, new_sealing_key_pair,
+    open_person_secrets, seal_person_secrets, sealing_key_name,
 };
 use crate::{
     ops::{Op, VerifiedOp, rule_violation},
@@ -25,8 +25,8 @@ pub const MAX_SECRETS_WRAPS: usize = 8;
 /// Most secrets one wrap carries; a person with more gets them over several
 /// ops.
 pub const MAX_SECRETS_PER_WRAP: usize = 16;
-/// Bounds a wrap's sealed bytes: a secret with its key's name is well
-/// under 128 bytes.
+/// Bounds a wrap's ciphertext: a secret with its key's name is well under
+/// 128 bytes.
 const MAX_SEALED_LEN: usize = MAX_SECRETS_PER_WRAP * 128 + 256;
 
 /// A person's secrets sealed for one sibling device. `keys` names, in the
@@ -93,7 +93,8 @@ pub(super) fn are_bounded(wraps: &[SecretsWrap]) -> bool {
             keys.dedup();
             (1..=MAX_SECRETS_PER_WRAP).contains(&wrap.keys.len())
                 && keys.len() == wrap.keys.len()
-                && wrap.sealed.kem_output.len() + wrap.sealed.ciphertext.len() <= MAX_SEALED_LEN
+                && wrap.sealed.kem_output.len() == WRAP_KEM_OUTPUT_LEN
+                && wrap.sealed.ciphertext.len() <= MAX_SEALED_LEN
         })
 }
 
@@ -362,8 +363,7 @@ mod tests {
     /// An X-Wing public key's size, as a post-quantum sealing key has.
     const LARGE_KEY_LEN: usize = 1216;
 
-    #[test]
-    fn a_full_wrap_keeps_within_its_limits_however_large_the_keys() {
+    fn full_wrap() -> SecretsWrap {
         let receiver_key = new_sealing_key_pair().unwrap().public;
         let pairs: Vec<SealingKeyPair> = (0..MAX_SECRETS_PER_WRAP as u8)
             .map(|index| SealingKeyPair {
@@ -378,8 +378,24 @@ mod tests {
             person: &person,
         };
 
-        let wrap = seal_secrets(handing, writer, &receiver_key, &pairs.iter().collect::<Vec<_>>()).unwrap();
+        seal_secrets(handing, writer, &receiver_key, &pairs.iter().collect::<Vec<_>>()).unwrap()
+    }
 
-        assert!(are_bounded(&[wrap]));
+    #[test]
+    fn a_full_wrap_keeps_within_its_limits_however_large_the_keys() {
+        assert!(are_bounded(&[full_wrap()]));
+    }
+
+    /// The room a wrap has for its secrets doesn't depend on the size of
+    /// its KEM output, which is always one X-Wing ciphertext.
+    #[test]
+    fn a_wrap_whose_kem_output_isnt_one_x_wing_ciphertext_is_refused() {
+        let wrap = full_wrap();
+        let classical_len = 32;
+        for len in [classical_len, wrap.sealed.kem_output.len() + 1] {
+            let mut resized = wrap.clone();
+            resized.sealed.kem_output = vec![0; len];
+            assert!(!are_bounded(&[resized]), "{len}");
+        }
     }
 }

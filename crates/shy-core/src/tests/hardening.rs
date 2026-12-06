@@ -567,7 +567,10 @@ async fn malformed_sealing_keys_from_others_are_skipped() {
     let announced = admin.state().store.sealing_key_of(&bob.me()).unwrap();
     let general = channel_id(&admin, "general");
     let mut forger = Forger::new(&bob);
-    for public in [vec![], vec![7; 31], vec![7; 33]] {
+    let key_len = announced.as_ref().unwrap().len();
+    let classical = vec![7; 32];
+    let out_of_range = vec![0xff; key_len];
+    for public in [vec![], vec![7; key_len - 1], classical, out_of_range] {
         admin.receive(forger.seal(Op::SealingKey { public })).unwrap();
     }
     admin

@@ -2,7 +2,8 @@
 //! channel key and opens only in the op slot it was written for. Channel keys
 //! reach members in grants: sealed once under a fresh key, which is wrapped
 //! with HPKE to each recipient's sealing key, bound to the workspace, the
-//! granter and the recipient.
+//! granter and the recipient. Sealing keys are X-Wing keys (ML-KEM-768 with
+//! X25519), so a wrap stays secret unless both are broken.
 
 use anyhow::{Context, Result, anyhow, ensure};
 use chacha20poly1305::{
@@ -27,7 +28,8 @@ pub type Commitment = [u8; 32];
 /// A sealing key's name: a hash of its public half, which a post-quantum
 /// key makes too large to list in the clear.
 pub type KeyName = [u8; 32];
-const SEALING_PUBLIC_KEY_LEN: usize = 32;
+/// The size of a wrap's KEM output: one X-Wing ciphertext.
+pub const WRAP_KEM_OUTPUT_LEN: usize = x_wing::CIPHERTEXT_SIZE;
 
 const CONTENT_KEY_CONTEXT: &str = "shyspace private content v1";
 const HINT_KEY_CONTEXT: &str = "shyspace private hint v1";
@@ -37,7 +39,7 @@ const GRANT_KEYS_DOMAIN: &str = "shyspace key grant keys v1";
 const PERSON_SECRETS_INFO_DOMAIN: &str = "shyspace person secrets v1";
 const KEY_NAME_CONTEXT: &str = "shyspace sealing key name v1";
 pub(crate) const HPKE: HpkeConfig = HpkeConfig(
-    HpkeKemType::DhKem25519,
+    HpkeKemType::XWingKemDraft6,
     HpkeKdfType::HkdfSha256,
     HpkeAeadType::ChaCha20Poly1305,
 );
@@ -158,8 +160,10 @@ pub fn new_sealing_key_pair() -> Result<SealingKeyPair> {
     })
 }
 
+/// Whether `public` parses as an X-Wing key, its ML-KEM half checked as
+/// FIPS 203 requires: sealing to any key that passes succeeds.
 pub fn is_valid_sealing_public_key(public: &[u8]) -> bool {
-    public.len() == SEALING_PUBLIC_KEY_LEN
+    x_wing::EncapsulationKey::try_from(public).is_ok()
 }
 
 pub fn sealing_key_name(public: &[u8]) -> KeyName {
@@ -400,6 +404,60 @@ mod tests {
         assert!(unwrap_key(granting, &receiver, &wrap).is_err());
     }
 
+    /// Only a well-formed X-Wing key is a sealing key: a classical X25519
+    /// key, a cut one, or one whose ML-KEM half is out of range is refused.
+    #[test]
+    fn only_a_well_formed_x_wing_key_is_a_sealing_key() {
+        let pair = new_sealing_key_pair().unwrap();
+        assert_eq!((pair.public.len(), pair.secret.len()), (1216, 32));
+        assert!(is_valid_sealing_public_key(&pair.public));
+        let classical = RustCrypto::default()
+            .derive_hpke_keypair(CLASSICAL_HPKE, &[7; 32])
+            .unwrap()
+            .public;
+        let out_of_range = vec![0xff; pair.public.len()];
+        let cut = pair.public[..pair.public.len() - 1].to_vec();
+        for malformed in [classical, out_of_range, cut] {
+            assert!(!is_valid_sealing_public_key(&malformed));
+        }
+    }
+
+    const CLASSICAL_HPKE: HpkeConfig = HpkeConfig(
+        HpkeKemType::DhKem25519,
+        HpkeKdfType::HkdfSha256,
+        HpkeAeadType::ChaCha20Poly1305,
+    );
+
+    /// A wrap sealed with X25519 alone to a key's X25519 half, which a
+    /// quantum computer could open or forge, opens nothing.
+    #[test]
+    fn a_wrap_sealed_to_only_the_classical_half_of_a_key_opens_nothing() {
+        let granter = SecretKey::generate().public();
+        let granting = Granting {
+            workspace_id: "w",
+            granter: &granter,
+        };
+        let bob = new_sealing_key_pair().unwrap();
+        let classical_half = &bob.public[bob.public.len() - 32..];
+        let sealed = RustCrypto::default()
+            .hpke_seal(
+                CLASSICAL_HPKE,
+                classical_half,
+                &granting.info(&bob.public).unwrap(),
+                &[],
+                &[9; 32],
+            )
+            .unwrap();
+        let mut grant = seal_grant(granting, std::slice::from_ref(&bob.public), b"keys").unwrap();
+        grant.wraps = vec![Wrap {
+            kem_output: sealed.kem_output.as_slice().to_vec(),
+            ciphertext: sealed.ciphertext.as_slice().to_vec(),
+        }];
+
+        assert!(unwrap_key(granting, &bob, &grant.wraps[0]).is_err());
+        assert!(open_grant(granting, &[bob], &grant).unwrap().is_none());
+    }
+
     #[test]
     fn a_key_pair_check_tells_halves_apart() {
         let pair = new_sealing_key_pair().unwrap();
@@ -554,6 +612,9 @@ mod tests {
             workspace_id: "w",
             granter: &granter,
         };
-        assert!(seal_grant(granting, &[vec![1, 2, 3]], b"keys").is_err());
+        let out_of_range = vec![0xff; 1216];
+        for malformed in [vec![1, 2, 3], out_of_range] {
+            assert!(seal_grant(granting, &[malformed], b"keys").is_err());
+        }
     }
 }
