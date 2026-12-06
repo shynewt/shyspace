@@ -6,7 +6,21 @@ async function receive(page: Page, text: string): Promise<Locator> {
   await page.evaluate((text) => window.fake.receiveMessage(window.fake.addMember("Grace"), "general", text), text);
   const body = page.getByRole("article").last().locator(".prose-chat");
   await expect(body).toBeVisible();
+  await waitUntilStill(body);
   return body;
+}
+
+/** Waits out the new message's slide in, so boxes measured one after another agree. */
+async function waitUntilStill(locator: Locator) {
+  await expect
+    .poll(() =>
+      locator.evaluate(async (element) => {
+        const before = JSON.stringify(element.getBoundingClientRect());
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return before === JSON.stringify(element.getBoundingClientRect());
+      }),
+    )
+    .toBe(true);
 }
 
 const box = async (element: Locator) => {
