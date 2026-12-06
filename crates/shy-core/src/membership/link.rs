@@ -92,6 +92,10 @@ pub struct LinkCode {
     pub request_url: String,
     pub answer_url: String,
     pub request_key_hash: [u8; 32],
+    /// Bound into the request and found nowhere but the code, so someone
+    /// who reads the posted key from the bucket can't send a request the
+    /// voucher opens.
+    pub request_secret: [u8; 16],
 }
 
 /// Never prints the presigned links, so a stray `{:?}` can't hand someone
@@ -142,6 +146,7 @@ impl LinkCode {
             &self.workspace_id,
             self.token,
             self.voucher.as_bytes(),
+            self.request_secret,
         ))?)
     }
 }
@@ -431,6 +436,7 @@ pub(crate) mod tests {
             request_url: "https://bucket/request".into(),
             answer_url: "https://bucket/answer".into(),
             request_key_hash: request_key_hash(secrets.request_public_key()),
+            request_secret: rand::random(),
         };
         Voucher {
             identity,
@@ -542,7 +548,11 @@ pub(crate) mod tests {
             voucher: SecretKey::generate().public(),
             ..voucher.code.clone()
         };
-        for code in [other_token, other_workspace, other_voucher] {
+        let other_secret = LinkCode {
+            request_secret: rand::random(),
+            ..voucher.code.clone()
+        };
+        for code in [other_token, other_workspace, other_voucher, other_secret] {
             assert!(open_link_request(&code, &voucher.secrets, &sealed).is_err());
         }
         let other_secrets = LinkSecrets::new().unwrap();

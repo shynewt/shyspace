@@ -271,6 +271,7 @@ impl Workspace {
             request_url,
             answer_url,
             request_key_hash: request_key_hash(secrets.request_public_key()),
+            request_secret: rand::random(),
         })
     }
 

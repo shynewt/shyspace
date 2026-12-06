@@ -9229,6 +9229,41 @@ async fn a_link_code_whose_posted_key_was_swapped_is_refused() {
     );
 }
 
+/// Someone with the bucket keys can read a code's posted key and every field
+/// of the code the bucket shows, but not the code: a request they seal with
+/// those doesn't open, so the voucher shows no check for their device.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_from_someone_who_read_the_posted_key_but_lacks_the_code_is_ignored() {
+    let (root, bucket, _admin, bob) = admin_and_bob().await;
+    let code = bob.create_test_link_code().await.unwrap();
+    let from_the_bucket = crate::membership::link::LinkCode {
+        request_secret: rand::random(),
+        ..code.clone()
+    };
+    let mailbox = BucketLinkMailbox {
+        bucket: bucket.clone(),
+        token: code.token,
+    };
+
+    let _mallory = crate::workspace::DeviceLinking::begin_with(
+        data_dir(&root.path().join("mallory")),
+        from_the_bucket,
+        crate::membership::link::Platform::Linux,
+        mailbox,
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        bucket.link_slot(&code.token, "request").await.unwrap().is_some(),
+        "the request went up"
+    );
+    assert!(
+        bob.pending_link().await.unwrap().is_none(),
+        "the voucher showed a check for a request sent without the code"
+    );
+}
+
 /// A confirmation whose hand-over can't go up is kept, says so in a way an
 /// app can tell from a stop, and the next pass finishes it.
 #[tokio::test(flavor = "multi_thread")]
