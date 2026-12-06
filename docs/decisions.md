@@ -217,6 +217,9 @@ Phones read a link code's QR with zxing-cpp, a maintained C++ port of ZXing that
 ## iPhones scan codes with VisionKit (2026-12)
 The iOS app reads a link code's QR with Apple's `DataScannerViewController` (VisionKit). It's part of iOS, so there's no dependency, and it reads on the device. AVFoundation's own QR reading would need more code for the same result. iPhones without its hardware support (and the simulator) paste the code instead.
 
+## Settings a link code carries have limits (2026-12)
+A link code holds the workspace's name and two presigned links, and each link carries the endpoint, bucket, region and access key. With no limits, a long enough endpoint or name made a code too long for any QR code. The limits sit past anything real: the endpoint fits a full-length host name with a port, the bucket is S3's own maximum, the access key is AWS's, the region is longer than any provider's, and the name matches a person's. Lengths count as a link writes them, where any character but a letter, a digit or one of `-._` takes three per byte, so the limits hold whatever someone types. The core refuses a setting past its limit rather than cut it short, since a shortened key or bucket name would point somewhere else; the forms stop taking characters at the limit, and the core refuses a value that is still longer as a link writes it.
+
 ## Linking a phone opens the camera straight away (2026-12)
 Choosing "I already use shyspace" goes straight to the camera, with pasting as a quiet "instead" link, as Signal, WhatsApp and Discord do. A screen that offered Scan and Paste side by side added a choice and a tap for the way nearly everyone takes, since moving a code from a computer to a phone's clipboard is rare. The camera is asked for at that point because the person has just chosen to link; asking earlier, at the welcome screen, would come before they've said why.
 

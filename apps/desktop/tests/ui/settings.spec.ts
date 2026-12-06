@@ -277,6 +277,15 @@ test("the admin can change the storage keys", async ({ page }) => {
   });
 });
 
+test("the storage region and access key stop at their limits", async ({ page }) => {
+  const settings = await openSettings(page);
+  await settings.getByRole("tab", { name: "Storage" }).click();
+  for (const [label, limit] of Object.entries({ Region: 32, "Access key": 128 })) {
+    await settings.getByLabel(label).fill("a".repeat(limit + 10));
+    await expect(settings.getByLabel(label)).toHaveValue("a".repeat(limit));
+  }
+});
+
 test("a failed storage save keeps what you typed and says why", async ({ page }) => {
   const settings = await openSettings(page);
   await settings.getByRole("tab", { name: "Storage" }).click();

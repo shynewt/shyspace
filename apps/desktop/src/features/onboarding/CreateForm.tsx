@@ -2,7 +2,7 @@ import { CircleAlert, CircleCheck, Lock, PlugZap, Sparkles } from "lucide-react"
 import { AnimatePresence, motion } from "motion/react";
 import { type FormEvent, useRef, useState } from "react";
 import { api, type BucketConfig, type Session } from "../../lib/api";
-import { MAX_PROFILE_NAME_CHARS } from "../../lib/limits";
+import { BUCKET_LIMITS, MAX_PROFILE_NAME_CHARS, MAX_WORKSPACE_NAME_CHARS } from "../../lib/limits";
 import { describeProvider, parseStorageEndpoint } from "../../lib/storageEndpoint";
 import { reportError } from "../../lib/toast";
 import { useFocusOnMount } from "../../lib/useFocusOnMount";
@@ -89,6 +89,7 @@ export function CreateForm({ onReady }: { onReady: (session: Session) => void })
               id={id}
               ref={firstInput}
               value={workspaceName}
+              maxLength={MAX_WORKSPACE_NAME_CHARS}
               onChange={(event) => setWorkspaceName(event.target.value)}
               placeholder="Acme"
             />
@@ -116,16 +117,33 @@ export function CreateForm({ onReady }: { onReady: (session: Session) => void })
       <BucketField
         label="Endpoint"
         value={bucket.endpoint}
+        maxLength={BUCKET_LIMITS.endpoint}
         onChange={setEndpoint}
         placeholder="https://s3.eu-west-1.amazonaws.com"
         hint={recognised ? describeProvider(recognised) : "Or paste your bucket's address"}
       />
       <div className="grid grid-cols-2 gap-3">
-        <BucketField label="Bucket" value={bucket.bucket} onChange={setField("bucket")} placeholder="team-space" />
-        <BucketField label="Region" value={bucket.region} onChange={setField("region")} />
+        <BucketField
+          label="Bucket"
+          value={bucket.bucket}
+          maxLength={BUCKET_LIMITS.bucket}
+          onChange={setField("bucket")}
+          placeholder="team-space"
+        />
+        <BucketField
+          label="Region"
+          value={bucket.region}
+          maxLength={BUCKET_LIMITS.region}
+          onChange={setField("region")}
+        />
       </div>
       <div className="grid grid-cols-2 gap-3">
-        <BucketField label="Access key" value={bucket.access_key_id} onChange={setField("access_key_id")} />
+        <BucketField
+          label="Access key"
+          value={bucket.access_key_id}
+          maxLength={BUCKET_LIMITS.access_key_id}
+          onChange={setField("access_key_id")}
+        />
         <BucketField
           label="Secret key"
           value={bucket.secret_access_key}
@@ -201,6 +219,7 @@ function BucketTest({
 function BucketField({
   label,
   value,
+  maxLength,
   onChange,
   placeholder,
   hint,
@@ -208,6 +227,7 @@ function BucketField({
 }: {
   label: string;
   value: string;
+  maxLength?: number;
   onChange: (value: string) => void;
   placeholder?: string;
   hint?: string;
@@ -221,6 +241,7 @@ function BucketField({
           {...description}
           type={type}
           value={value}
+          maxLength={maxLength}
           onChange={(event) => onChange(event.target.value)}
           placeholder={placeholder}
         />

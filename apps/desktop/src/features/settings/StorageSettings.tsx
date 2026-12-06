@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
 import { api, type StorageSettings as Settings } from "../../lib/api";
+import { BUCKET_LIMITS } from "../../lib/limits";
 import { describeProvider, parseStorageEndpoint } from "../../lib/storageEndpoint";
 import { showToast } from "../../lib/toast";
 import { useFormAction } from "../../lib/useFormAction";
@@ -65,10 +66,24 @@ function BucketForm({ settings }: { settings: Settings }) {
           The endpoint and bucket stay fixed: the workspace's data lives there. You can change the region and keys.
         </p>
         <Field label="Region">
-          {(id) => <Input id={id} value={region} onChange={(event) => setRegion(event.target.value)} />}
+          {(id) => (
+            <Input
+              id={id}
+              value={region}
+              maxLength={BUCKET_LIMITS.region}
+              onChange={(event) => setRegion(event.target.value)}
+            />
+          )}
         </Field>
         <Field label="Access key">
-          {(id) => <Input id={id} value={accessKeyId} onChange={(event) => setAccessKeyId(event.target.value)} />}
+          {(id) => (
+            <Input
+              id={id}
+              value={accessKeyId}
+              maxLength={BUCKET_LIMITS.access_key_id}
+              onChange={(event) => setAccessKeyId(event.target.value)}
+            />
+          )}
         </Field>
         <Field
           label="Secret key"

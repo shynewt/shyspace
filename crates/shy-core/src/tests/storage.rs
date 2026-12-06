@@ -6,7 +6,9 @@ use super::support::*;
 use crate::{
     crypto,
     ops::{Op, OpBody},
-    transport::bucket::{BucketConfig, Connector},
+    transport::bucket::{
+        BucketConfig, Connector, MAX_ACCESS_KEY_ID_CHARS, MAX_BUCKET_CHARS, MAX_REGION_CHARS,
+    },
     workspace::StorageUpdate,
 };
 
@@ -95,6 +97,79 @@ async fn removed_members_never_get_new_keys() {
         bob.storage_settings().unwrap().access_key_id,
         test_bucket_config().access_key_id
     );
+}
+
+/// Refused before the bucket is tried, whose own error would hide why.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_region_or_key_past_its_limit_is_refused_before_the_bucket_is_tried() {
+    let root = tempfile::tempdir().unwrap();
+    let bucket = memory_bucket();
+    let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counting: Connector = {
+        let connections = connections.clone();
+        Arc::new(move |_: &str, _: &BucketConfig| {
+            connections.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(bucket.clone())
+        })
+    };
+    let admin = create_admin_connected(&root.path().join("ada"), counting).await;
+    let tried = || connections.load(std::sync::atomic::Ordering::SeqCst);
+    let before = tried();
+
+    let long_region = "r".repeat(MAX_REGION_CHARS + 1);
+    let long_key = "K".repeat(MAX_ACCESS_KEY_ID_CHARS + 1);
+    let past_limits = [
+        StorageUpdate {
+            region: &long_region,
+            ..rotated()
+        },
+        StorageUpdate {
+            access_key_id: &long_key,
+            ..rotated()
+        },
+    ];
+    for update in past_limits {
+        let error = admin.update_storage(update).await.unwrap_err();
+        assert!(format!("{error:#}").contains("too long"), "{error:#}");
+        assert_eq!(tried(), before);
+        assert_eq!(admin.bucket_config().unwrap(), test_bucket_config());
+    }
+
+    let at_limits = ("r".repeat(MAX_REGION_CHARS), "K".repeat(MAX_ACCESS_KEY_ID_CHARS));
+    admin
+        .update_storage(StorageUpdate {
+            region: &at_limits.0,
+            access_key_id: &at_limits.1,
+            ..rotated()
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_with_settings_past_their_limits_is_not_created() {
+    let root = tempfile::tempdir().unwrap();
+    let bucket = memory_bucket();
+    let error = crate::Workspace::create_with(
+        &data_dir(&root.path().join("ada")),
+        TEST_WORKSPACE_ID.into(),
+        "Acme",
+        crate::Profile {
+            name: "Ada",
+            is_bot: false,
+        },
+        BucketConfig {
+            bucket: "b".repeat(MAX_BUCKET_CHARS + 1),
+            ..test_bucket_config()
+        },
+        connector(&bucket),
+        crate::Networking::Offline,
+    )
+    .await
+    .err()
+    .unwrap();
+    assert!(format!("{error:#}").contains("bucket name"), "{error:#}");
+    assert!(!root.path().join("ada").exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]

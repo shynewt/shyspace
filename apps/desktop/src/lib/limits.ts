@@ -2,6 +2,14 @@
 export const MAX_MESSAGE_CHARS = 40_000;
 export const MAX_PAGE_TITLE_CHARS = 200;
 export const MAX_PROFILE_NAME_CHARS = 80;
+/** Must match `MAX_WORKSPACE_NAME_CHARS` in shy-core's config.rs and the `MAX_*_CHARS` in transport/bucket.rs. */
+export const MAX_WORKSPACE_NAME_CHARS = 80;
+export const BUCKET_LIMITS = {
+  endpoint: 270,
+  bucket: 63,
+  region: 32,
+  access_key_id: 128,
+} as const;
 /** Must match the limits in shy-core's profile.rs. */
 export const PROFILE_LIMITS = {
   title: 80,

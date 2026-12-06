@@ -2302,6 +2302,41 @@ async fn storage_settings_cannot_move_the_workspace_or_empty_the_keys() {
     assert_eq!(bob.bucket_config().unwrap(), rotated);
 }
 
+/// A region or access key past its limit would keep link codes from fitting
+/// a QR code, so an admin op carrying one is skipped like any broken rule.
+#[tokio::test(flavor = "multi_thread")]
+async fn storage_settings_past_their_limits_are_skipped() {
+    use crate::transport::bucket::{BucketConfig, MAX_ACCESS_KEY_ID_CHARS, MAX_REGION_CHARS};
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    let current = admin.bucket_config().unwrap();
+    let mut forger = Forger::new(&admin);
+    let past_limits = [
+        BucketConfig {
+            region: "r".repeat(MAX_REGION_CHARS + 1),
+            ..current.clone()
+        },
+        BucketConfig {
+            access_key_id: "K".repeat(MAX_ACCESS_KEY_ID_CHARS + 1),
+            ..current.clone()
+        },
+    ];
+    for bucket in past_limits {
+        bob.receive(forger.seal(Op::StorageSettings { bucket })).unwrap();
+        assert_eq!(bob.bucket_config().unwrap(), current);
+    }
+
+    let at_limits = BucketConfig {
+        region: "r".repeat(MAX_REGION_CHARS),
+        access_key_id: "K".repeat(MAX_ACCESS_KEY_ID_CHARS),
+        ..current
+    };
+    bob.receive(forger.seal(Op::StorageSettings {
+        bucket: at_limits.clone(),
+    }))
+    .unwrap();
+    assert_eq!(bob.bucket_config().unwrap(), at_limits);
+}
+
 /// The rule on storage settings judges ops; it must not stop someone joining
 /// a workspace whose creator left the region empty.
 #[tokio::test(flavor = "multi_thread")]
@@ -5330,6 +5365,29 @@ mod storage_key_handoff {
             assert!(carol.take_key_answer(handed).is_err());
             assert_eq!(key_in_use(&carol), FIRST_KEY);
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn storage_settings_past_their_limits_handed_over_change_nothing() {
+        use crate::transport::bucket::MAX_ACCESS_KEY_ID_CHARS;
+        let provider = Provider::new();
+        let (_root, admin, _bob, carol) = admin_bob_carol(&provider).await;
+        let handed = |access_key_id: &str| {
+            let mut bucket = carol.bucket_config().unwrap();
+            bucket.access_key_id = access_key_id.to_owned();
+            KeyAnswer::Settings {
+                commits: Vec::new(),
+                settings: Forger::new(&admin).seal_at(1 << 20, Op::StorageSettings { bucket }),
+            }
+        };
+
+        let past_limit = "K".repeat(MAX_ACCESS_KEY_ID_CHARS + 1);
+        assert!(carol.take_key_answer(handed(&past_limit)).is_err());
+        assert_eq!(key_in_use(&carol), FIRST_KEY);
+
+        let at_limit = "K".repeat(MAX_ACCESS_KEY_ID_CHARS);
+        assert!(carol.take_key_answer(handed(&at_limit)).unwrap());
+        assert_eq!(key_in_use(&carol), at_limit);
     }
 
     #[tokio::test(flavor = "multi_thread")]

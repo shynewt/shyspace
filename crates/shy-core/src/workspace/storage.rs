@@ -56,6 +56,7 @@ impl Workspace {
             !next.region.is_empty() && !next.access_key_id.is_empty() && !next.secret_access_key.is_empty(),
             "region, access key and secret key are all needed"
         );
+        next.check_limits()?;
         let bucket = (self.inner.connect)(&self.inner.config.workspace_id, &next)?;
         bucket
             .check_access()

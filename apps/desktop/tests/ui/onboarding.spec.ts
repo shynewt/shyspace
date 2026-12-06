@@ -42,6 +42,14 @@ test("changing the settings after a passed test asks for a new test", async ({ p
   await expect(page.getByRole("button", { name: "Create workspace" })).toBeDisabled();
 });
 
+test("the workspace name and bucket settings stop at the lengths a link code's QR code allows", async ({ page }) => {
+  const limits = { Workspace: 80, Endpoint: 270, Bucket: 63, Region: 32, "Access key": 128 };
+  for (const [label, limit] of Object.entries(limits)) {
+    await page.getByLabel(label).fill("a".repeat(limit + 10));
+    await expect(page.getByLabel(label)).toHaveValue("a".repeat(limit));
+  }
+});
+
 test("joining with an invite opens the workspace once approved", async ({ page }) => {
   await page.getByRole("radio", { name: "Join" }).click();
   await page.getByLabel("Invite code").fill("shy4_example");

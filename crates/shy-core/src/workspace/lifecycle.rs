@@ -383,6 +383,8 @@ impl Workspace {
         options: impl Into<WorkspaceOptions>,
     ) -> Result<Self> {
         let name = super::actions::checked_profile_name(profile.name)?;
+        config::check_workspace_name(workspace_name)?;
+        bucket_config.check_limits()?;
         let bucket = connect(&workspace_id, &bucket_config)?;
         bucket
             .check_access()
@@ -443,6 +445,7 @@ impl Workspace {
         // spent invite and a half-made workspace.
         let name = super::actions::checked_profile_name(profile.name)?;
         ensure!(!name.is_empty(), "a name is needed to join");
+        config::check_workspace_name(&invite.workspace_name)?;
         prepare_empty_dir(&data.path)?;
         let local = data.open_local().await?;
         refuse_linking_store(data, &local.store)?;

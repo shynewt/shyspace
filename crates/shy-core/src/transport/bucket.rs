@@ -183,6 +183,14 @@ fn parse_member_path(name: &str) -> Option<PublicKey> {
     PublicKey::from_bytes(&bytes).ok()
 }
 
+/// The longest settings allowed. Every link in a link code carries the
+/// endpoint, bucket, region and access key, and with these the longest code
+/// still fits a QR code.
+pub const MAX_ENDPOINT_CHARS: usize = 270;
+pub const MAX_BUCKET_CHARS: usize = 63;
+pub const MAX_REGION_CHARS: usize = 32;
+pub const MAX_ACCESS_KEY_ID_CHARS: usize = 128;
+
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct BucketConfig {
     pub endpoint: String,
@@ -247,9 +255,32 @@ impl BucketConfig {
         Ok(with_scheme.trim_end_matches('/').to_owned())
     }
 
+    /// Fails unless every setting is within its limit as it appears in a
+    /// link, where each byte of a character the link must escape takes three.
+    pub fn check_limits(&self) -> Result<()> {
+        let endpoint = reqwest::Url::parse(&self.endpoint_url()?).context("reading the bucket endpoint")?;
+        ensure!(
+            endpoint.as_str().trim_end_matches('/').len() <= MAX_ENDPOINT_CHARS,
+            "the bucket endpoint is too long: it can have at most {MAX_ENDPOINT_CHARS} characters"
+        );
+        for (setting, value, limit) in [
+            ("bucket name", &self.bucket, MAX_BUCKET_CHARS),
+            ("region", &self.region, MAX_REGION_CHARS),
+            ("access key", &self.access_key_id, MAX_ACCESS_KEY_ID_CHARS),
+        ] {
+            ensure!(
+                length_in_a_link(value) <= limit,
+                "the {setting} is too long: it can have at most {limit} characters \
+                 (any but a-z, A-Z, 0-9 and - . _ count as several)"
+            );
+        }
+        Ok(())
+    }
+
     /// Checks the settings work (write, read back, delete) without creating
     /// anything that stays in the bucket.
     pub async fn check(&self) -> Result<()> {
+        self.check_limits()?;
         let scratch = format!("access-check-{}", hex::encode(rand::random::<[u8; 8]>()));
         self.connect(&scratch)?.check_access().await
     }
@@ -275,6 +306,19 @@ impl BucketConfig {
             }),
         })
     }
+}
+
+/// Characters every part of a link leaves as they are count one; the rest
+/// are written as `%XX` for each of their bytes. The query escapes `~`,
+/// which a path keeps.
+fn length_in_a_link(value: &str) -> usize {
+    value
+        .chars()
+        .map(|character| match character {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '.' | '_' => 1,
+            other => 3 * other.len_utf8(),
+        })
+        .sum()
 }
 
 /// Presigns links for people without credentials (invitees). The signer sees
@@ -1193,6 +1237,95 @@ mod tests {
         assert!(endpoint("http://192.168.1.20:9000").is_ok());
         assert!(endpoint("http://minio:9000").is_ok());
         assert!(endpoint("https://").is_err());
+    }
+
+    /// An https endpoint of exactly `length` characters, ending in `after_host`.
+    fn endpoint_of(length: usize, after_host: &str) -> String {
+        let start = "https://";
+        let host: String = (0..length - start.len() - after_host.len())
+            .map(|index| if index % 64 == 63 { '.' } else { 'a' })
+            .collect();
+        format!("{start}{host}{after_host}")
+    }
+
+    #[test]
+    fn settings_past_their_limits_are_refused() {
+        let at_limits = BucketConfig {
+            endpoint: endpoint_of(MAX_ENDPOINT_CHARS, ":65535/x"),
+            bucket: "b".repeat(MAX_BUCKET_CHARS),
+            region: "r".repeat(MAX_REGION_CHARS),
+            access_key_id: "K".repeat(MAX_ACCESS_KEY_ID_CHARS),
+            ..test_config()
+        };
+        at_limits.check_limits().unwrap();
+        for (endpoint, why) in [
+            (
+                endpoint_of(MAX_ENDPOINT_CHARS, ""),
+                "a bare host gets no slash added",
+            ),
+            (
+                endpoint_of(MAX_ENDPOINT_CHARS + 1, "/"),
+                "a trailing slash is dropped",
+            ),
+        ] {
+            let config = BucketConfig {
+                endpoint,
+                ..at_limits.clone()
+            };
+            assert!(config.check_limits().is_ok(), "{why}");
+        }
+
+        let past = |change: fn(&mut BucketConfig)| {
+            let mut config = at_limits.clone();
+            change(&mut config);
+            format!("{:#}", config.check_limits().unwrap_err())
+        };
+        assert!(
+            past(|config| config.endpoint = endpoint_of(MAX_ENDPOINT_CHARS + 1, ":65535/x"))
+                .contains("endpoint"),
+            "one character too many"
+        );
+        assert!(
+            past(|config| {
+                let typed = &endpoint_of(MAX_ENDPOINT_CHARS + "https://".len(), "")["https://".len()..];
+                config.endpoint = typed.to_owned();
+            })
+            .contains("endpoint"),
+            "https:// counts, though left out"
+        );
+        assert!(past(|config| config.bucket.push('b')).contains("bucket"));
+        assert!(past(|config| config.region.push('r')).contains("region"));
+        assert!(past(|config| config.access_key_id.push('K')).contains("access key"));
+        assert!(
+            past(|config| config.bucket = "é".repeat(11)).contains("bucket"),
+            "each of its two bytes is three characters in a link"
+        );
+        assert!(
+            past(|config| config.access_key_id = "@".repeat(43)).contains("access key"),
+            "a link escapes @ as three characters"
+        );
+        assert!(
+            past(|config| config.region = "~".repeat(11)).contains("region"),
+            "a link's query escapes ~ as three characters"
+        );
+        BucketConfig {
+            bucket: "é".repeat(10),
+            region: "~".repeat(10),
+            access_key_id: "@".repeat(42),
+            ..at_limits
+        }
+        .check_limits()
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn checking_settings_past_their_limits_fails_before_reaching_the_bucket() {
+        let config = BucketConfig {
+            region: "r".repeat(MAX_REGION_CHARS + 1),
+            ..test_config()
+        };
+        let error = config.check().await.unwrap_err();
+        assert!(format!("{error:#}").contains("region"), "{error:#}");
     }
 
     #[test]

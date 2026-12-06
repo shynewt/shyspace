@@ -17,6 +17,18 @@ const IDENTITY_META: &str = "workspace_identity";
 const BUCKET_LAMPORT_META: &str = "bucket_config_lamport";
 pub(crate) const SETTINGS_OP_META: &str = "bucket_config_op_seq";
 
+/// Every link code carries the workspace's name, and with this the longest
+/// code still fits a QR code.
+pub const MAX_WORKSPACE_NAME_CHARS: usize = 80;
+
+pub(crate) fn check_workspace_name(name: &str) -> Result<()> {
+    ensure!(
+        name.chars().count() <= MAX_WORKSPACE_NAME_CHARS,
+        "the workspace name is too long: it can have at most {MAX_WORKSPACE_NAME_CHARS} characters"
+    );
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 pub struct WorkspaceConfig {
     pub workspace_id: String,
@@ -127,8 +139,9 @@ pub(crate) fn bucket_lamport(store: &Store) -> Result<u64> {
 }
 
 /// Fails, as a broken rule, unless `bucket` is a change the admin may make:
-/// only the region and keys, since the data stays at its endpoint and
-/// bucket, and settings members can't connect with would lock them out.
+/// only the region and keys, within their limits, since the data stays at
+/// its endpoint and bucket, and settings members can't connect with would
+/// lock them out.
 pub(crate) fn check_settings_change(store: &Store, bucket: &BucketConfig) -> Result<()> {
     let current = current_bucket(store)?;
     if bucket.endpoint != current.endpoint || bucket.bucket != current.bucket {
@@ -143,7 +156,9 @@ pub(crate) fn check_settings_change(store: &Store, bucket: &BucketConfig) -> Res
     {
         return Err(rule_violation("storage settings without a region or keys"));
     }
-    Ok(())
+    bucket
+        .check_limits()
+        .map_err(|error| rule_violation(format!("storage settings past their limits: {error:#}")))
 }
 
 /// Applies new bucket settings unless newer ones (by lamport) are in place.

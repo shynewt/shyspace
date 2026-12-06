@@ -134,6 +134,58 @@ async fn a_device_linked_with_a_code_reads_at_once_and_is_added_by_the_admins_ap
     }
 }
 
+/// The desktop app draws a link code with lean-qr's defaults: error
+/// correction L, up to version 40, which holds 2,953 characters in the byte
+/// mode a code's alphabet needs.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_longest_link_code_the_settings_allow_fits_a_qr_code() {
+    use crate::{
+        config::MAX_WORKSPACE_NAME_CHARS,
+        membership::link::{ANSWER_LIFETIME_MS, LINK_CODE_LIFETIME_MS},
+        transport::bucket::{
+            BucketConfig, MAX_ACCESS_KEY_ID_CHARS, MAX_BUCKET_CHARS, MAX_ENDPOINT_CHARS, MAX_REGION_CHARS,
+        },
+    };
+    const QR_CHARACTERS_AT_VERSION_40_L: usize = 2953;
+    let (_root, _bucket, _admin, bob) = admin_and_bob().await;
+    let (start, end) = ("https://", ":65535/x");
+    let host: String = (0..MAX_ENDPOINT_CHARS - start.len() - end.len())
+        .map(|index| if index % 64 == 63 { '.' } else { 'a' })
+        .collect();
+    let longest = BucketConfig {
+        endpoint: format!("{start}{host}{end}"),
+        bucket: "b".repeat(MAX_BUCKET_CHARS),
+        region: "r".repeat(MAX_REGION_CHARS),
+        access_key_id: "K".repeat(MAX_ACCESS_KEY_ID_CHARS),
+        ..test_bucket_config()
+    };
+    longest.check_limits().unwrap();
+    assert_eq!(longest.endpoint_url().unwrap().len(), MAX_ENDPOINT_CHARS);
+
+    let mut code = bob.create_test_link_code().await.unwrap();
+    let links = longest
+        .connect(TEST_WORKSPACE_ID)
+        .unwrap()
+        .presign_link(
+            &code.token,
+            std::time::Duration::from_millis(LINK_CODE_LIFETIME_MS as u64),
+            std::time::Duration::from_millis(ANSWER_LIFETIME_MS as u64),
+        )
+        .await
+        .unwrap();
+    code.request_url = links.request_url;
+    code.answer_url = links.answer_url;
+    code.workspace_name = "\u{1d11e}".repeat(MAX_WORKSPACE_NAME_CHARS);
+    assert_eq!(code.workspace_name.len(), 4 * MAX_WORKSPACE_NAME_CHARS);
+
+    let encoded = code.encode().unwrap();
+    assert!(
+        encoded.len() <= QR_CHARACTERS_AT_VERSION_40_L,
+        "{} characters",
+        encoded.len()
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_code_answers_one_request_only() {
     let (root, bucket, _admin, bob) = admin_and_bob().await;

@@ -78,6 +78,66 @@ async fn a_rejected_requester_is_told_so() {
     assert_eq!(invite_state(&admin, &token), InviteState::Rejected);
 }
 
+async fn create_named(dir: &Path, bucket: &Bucket, workspace_name: &str) -> anyhow::Result<Workspace> {
+    Workspace::create_with(
+        &data_dir(dir),
+        TEST_WORKSPACE_ID.into(),
+        workspace_name,
+        crate::Profile {
+            name: "Ada",
+            is_bot: false,
+        },
+        test_bucket_config(),
+        connector(bucket),
+        crate::Networking::Offline,
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_name_past_the_limit_is_refused_and_one_at_it_can_be_joined() {
+    let root = tempfile::tempdir().unwrap();
+    let bucket = memory_bucket();
+    let longest = "\u{1d11e}".repeat(crate::config::MAX_WORKSPACE_NAME_CHARS);
+
+    let error = create_named(&root.path().join("ada"), &bucket, &format!("{longest}w"))
+        .await
+        .err()
+        .unwrap();
+    assert!(format!("{error:#}").contains("workspace name"), "{error:#}");
+    assert!(!root.path().join("ada").exists());
+
+    let admin = create_named(&root.path().join("ada"), &bucket, &longest)
+        .await
+        .unwrap();
+    let bob = join(&admin, &root.path().join("bob"), &bucket, "Bob", false).await;
+    assert_eq!(bob.name(), longest);
+}
+
+/// A longer name would keep the new member's link codes from fitting a QR
+/// code, so the invite is refused before the admin is asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invite_naming_the_workspace_past_the_limit_is_refused_before_asking() {
+    let root = tempfile::tempdir().unwrap();
+    let bucket = memory_bucket();
+    let admin = create_admin(&root.path().join("ada"), &bucket).await;
+    // Short-lived, so a join that asks anyway fails fast rather than waiting.
+    let mut invite = admin
+        .create_test_invite("for Bob", Duration::from_secs(60))
+        .unwrap();
+    invite.workspace_name = "w".repeat(crate::config::MAX_WORKSPACE_NAME_CHARS + 1);
+    let token = invite.token.clone();
+
+    let error = start_join(invite, &root.path().join("bob"), &bucket, "Bob", false)
+        .await
+        .unwrap()
+        .err()
+        .unwrap();
+    assert!(format!("{error:#}").contains("workspace name"), "{error:#}");
+    assert_eq!(bucket.invite_request(&token).await.unwrap(), None);
+    assert!(!root.path().join("bob").exists());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_invite_works_only_once() {
     let root = tempfile::tempdir().unwrap();
