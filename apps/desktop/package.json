@@ -59,7 +59,7 @@
   },
   "pnpm": {
     "overrides": {
-      "minimatch@>=7.0.0 <11.0.1": "11.0.9"
+      "minimatch@>=7.0.0 <11.0.1": "11.0.10"
     },
     "patchedDependencies": {
       "frimousse@0.4.0": "patches/frimousse@0.4.0.patch"
