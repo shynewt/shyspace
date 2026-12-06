@@ -73,6 +73,21 @@ test("an update notice names whose app sent what this version can't read, withou
   );
 });
 
+test("a workspace you were removed from says so, rather than connecting forever", async ({ page }) => {
+  const removedAfterRestart = {
+    peers: 0,
+    last_sync_ms: null,
+    error: null,
+    removed: true,
+    needs_update: false,
+    needs_update_from: [],
+  };
+  await answerWith(page, "status", removedAfterRestart, { kind: "sync" });
+
+  await expect(page.getByText("Removed", { exact: true })).toBeVisible();
+  await expect(page.getByText("Connecting…")).toHaveCount(0);
+});
+
 test("syncing through the bucket alone looks calm, not like a warning", async ({ page }) => {
   const idle = {
     peers: 0,

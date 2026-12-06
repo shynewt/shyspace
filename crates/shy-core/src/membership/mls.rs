@@ -179,7 +179,10 @@ impl Mls {
             }
         };
         let group = match group_id {
-            Some(id) => MlsGroup::load(provider.storage(), &GroupId::from_slice(id))?,
+            Some(id) => Some(
+                MlsGroup::load(provider.storage(), &GroupId::from_slice(id))?
+                    .context("MLS group missing from storage")?,
+            ),
             None => None,
         };
         Ok(Self {
@@ -483,6 +486,12 @@ impl Mls {
         Ok(self.members()?.contains(identity))
     }
 
+    /// Whether this device is in the group as it follows it: false once it
+    /// followed its own removal, and while it only reads.
+    pub fn has_this_device(&self) -> Result<bool> {
+        Ok(self.is_active() && self.is_member(&self.identity)?)
+    }
+
     /// What a dishonest admin's app could stage: adds and removals in one
     /// commit, which an honest one never makes for devices.
     #[cfg(test)]
@@ -775,6 +784,22 @@ mod tests {
 
         let reopened = Mls::open(&path, TEST_DB_KEY, &identity, Some(&signer_public), Some(GROUP)).unwrap();
         assert_eq!(reopened.epoch_key().unwrap(), key);
+    }
+
+    /// A group gone from storage is damage, and taking it for a removal would
+    /// show the device as removed and keep it offline for good.
+    #[test]
+    fn a_group_missing_from_storage_fails_to_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let identity = SecretKey::generate();
+        let path = dir.path().join("mls.db");
+        let mls = Mls::open(&path, TEST_DB_KEY, &identity, None, None).unwrap();
+        let signer_public = mls.signer_public().to_vec();
+        drop(mls);
+
+        let opened = Mls::open(&path, TEST_DB_KEY, &identity, Some(&signer_public), Some(GROUP));
+        let error = opened.err().expect("a missing group must not open");
+        assert_eq!(error.to_string(), "MLS group missing from storage");
     }
 
     #[test]

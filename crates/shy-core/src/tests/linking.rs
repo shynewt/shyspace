@@ -753,6 +753,7 @@ async fn a_new_device_restarted_while_reading_reads_again_and_finishes() {
     reading.sync().await;
 
     assert!(has_message(&reading, &general, "before the link"));
+    assert!(!reading.status().removed, "not yet added isn't removed");
     bob.sync().await;
     admin.sync().await;
     let phone = linking

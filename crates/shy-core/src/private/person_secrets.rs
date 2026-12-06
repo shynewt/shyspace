@@ -253,9 +253,8 @@ impl Workspace {
 
     /// Whether this device has its person's secrets yet.
     pub fn private_access(&self) -> Result<PrivateAccess> {
-        let me = self.me();
         let state = self.state();
-        if !state.mls.is_active() || !state.mls.is_member(&me)? {
+        if !state.mls.has_this_device()? {
             return Ok(match self.is_reading_only() {
                 true => PrivateAccess::NotAdded,
                 false => PrivateAccess::Removed,

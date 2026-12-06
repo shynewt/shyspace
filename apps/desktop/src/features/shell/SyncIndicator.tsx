@@ -37,6 +37,13 @@ function describeStatus(
   members: Member[] | undefined,
 ): { tone: Tone; label: string; detail: string } {
   if (!status) return { tone: "pending", label: "Connecting…", detail: "Starting up." };
+  if (status.removed) {
+    return {
+      tone: "idle",
+      label: "Removed",
+      detail: "You were removed from this workspace. This device keeps what it had and no longer syncs it.",
+    };
+  }
   if (status.error) return { tone: "error", label: "Sync problem", detail: status.error };
   if (status.needs_update) {
     return { tone: "error", label: "Update shyspace", detail: unreadableNotice(status.needs_update_from, members) };

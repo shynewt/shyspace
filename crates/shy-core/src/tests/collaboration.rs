@@ -121,6 +121,33 @@ async fn two_members_collaborate_then_one_is_removed() {
     );
 }
 
+/// Known from the device's group state, not only from following the
+/// removal, so the app still says so after a restart, and the device opens
+/// with no network: nothing to sync, no heartbeats, no one to answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_member_is_still_removed_after_a_restart() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    admin.remove_member(&bob.my_id()).await.unwrap();
+    bob.sync().await;
+    assert!(bob.status().removed);
+    drop(bob);
+    drop(admin);
+
+    let reopen = async |name: &str, networking: Networking| {
+        Workspace::open_with(&data_dir(&root.path().join(name)), connector(&bucket), networking)
+            .await
+            .unwrap()
+    };
+    let bob = reopen("bob", Networking::Online).await;
+    let admin = reopen("ada", Networking::Offline).await;
+
+    assert!(bob.status().removed);
+    assert!(bob.inner.net.is_none());
+    bob.sync().await;
+    assert!(bob.status().removed);
+    assert!(!admin.status().removed);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn reopening_keeps_state_and_keys() {
     let root = tempfile::tempdir().unwrap();

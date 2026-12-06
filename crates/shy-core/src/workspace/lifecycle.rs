@@ -620,12 +620,14 @@ impl Workspace {
         let mut state = State { store, mls };
         state.recover_staged_commit()?;
         state.record_epoch(&config)?;
+        let is_removed = mode == WorkspaceMode::Member && !state.mls.has_this_device()?;
         let (incoming_sender, incoming) = mpsc::channel(1024);
         let options: WorkspaceOptions = options.into();
-        // A linking device has no endpoint: it may talk to nobody yet.
+        // A linking device has no endpoint: it may talk to nobody yet, and a
+        // removed one to nobody any more.
         let networking = match mode {
-            WorkspaceMode::Member => options.networking,
-            WorkspaceMode::Linking => Networking::Offline,
+            WorkspaceMode::Member if !is_removed => options.networking,
+            WorkspaceMode::Member | WorkspaceMode::Linking => Networking::Offline,
         };
         let net = match networking {
             Networking::Online => {
@@ -670,7 +672,10 @@ impl Workspace {
                 push_lock: tokio::sync::Mutex::new(()),
                 answers_sent: Default::default(),
                 recovery_lock: tokio::sync::Mutex::new(()),
-                status: Mutex::new(SyncStatus::default()),
+                status: Mutex::new(SyncStatus {
+                    removed: is_removed,
+                    ..SyncStatus::default()
+                }),
                 refetched_gaps: Mutex::new(std::collections::HashSet::new()),
                 skipped_segments: Mutex::new(std::collections::HashSet::new()),
                 fetch_failures: Mutex::new(std::collections::HashMap::new()),
