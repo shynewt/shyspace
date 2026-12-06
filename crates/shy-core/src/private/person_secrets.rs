@@ -11,8 +11,8 @@ use tracing::warn;
 use zeroize::{Zeroize, Zeroizing};
 
 use super::crypto::{
-    Handing, SealingKeyPair, Wrap, is_key_pair, is_valid_sealing_public_key, new_sealing_key_pair,
-    open_person_secrets, seal_person_secrets,
+    Handing, KeyName, SealingKeyPair, Wrap, is_key_pair, new_sealing_key_pair, open_person_secrets,
+    seal_person_secrets, sealing_key_name,
 };
 use crate::{
     ops::{Op, VerifiedOp, rule_violation},
@@ -25,23 +25,24 @@ pub const MAX_SECRETS_WRAPS: usize = 8;
 /// Most secrets one wrap carries; a person with more gets them over several
 /// ops.
 pub const MAX_SECRETS_PER_WRAP: usize = 16;
-/// Bounds a wrap's sealed bytes: a key pair is well under 128 bytes.
+/// Bounds a wrap's sealed bytes: a secret with its key's name is well
+/// under 128 bytes.
 const MAX_SEALED_LEN: usize = MAX_SECRETS_PER_WRAP * 128 + 256;
 
-/// A person's secrets sealed for one sibling device. `publics` names, in
-/// the clear, the sealing keys whose secrets it carries, so every device can
+/// A person's secrets sealed for one sibling device. `keys` names, in the
+/// clear, the sealing keys whose secrets it carries, so every device can
 /// tell which secrets each sibling has been given.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SecretsWrap {
     pub receiver: PublicKey,
-    pub publics: Vec<Vec<u8>>,
+    pub keys: Vec<KeyName>,
     pub sealed: Wrap,
 }
 
-/// What a `SecretsWrap` seals: each secret with its sealing key.
+/// What a `SecretsWrap` seals: each secret with its sealing key's name.
 #[derive(Serialize, Deserialize)]
 struct SealedSecret {
-    public: Vec<u8>,
+    key: KeyName,
     secret: Vec<u8>,
 }
 
@@ -71,15 +72,15 @@ pub enum PrivateAccess {
 }
 
 /// Whether a `PersonSecrets` op keeps within its limits: few enough wraps,
-/// each for a different device, each naming at most so many well-formed
-/// keys, once each, with bounded sealed bytes.
+/// each for a different device, each naming at most so many keys, once
+/// each, with bounded sealed bytes.
 pub fn is_well_formed(wraps: &[SecretsWrap]) -> bool {
     !wraps.is_empty() && are_bounded(wraps)
 }
 
 /// Whether `wraps` keep within an op's limits: at most so many, each for a
-/// different device, each naming at most so many well-formed keys, once
-/// each, with bounded sealed bytes.
+/// different device, each naming at most so many keys, once each, with
+/// bounded sealed bytes.
 pub(super) fn are_bounded(wraps: &[SecretsWrap]) -> bool {
     let mut receivers: Vec<&[u8; 32]> = wraps.iter().map(|wrap| wrap.receiver.as_bytes()).collect();
     receivers.sort_unstable();
@@ -87,15 +88,11 @@ pub(super) fn are_bounded(wraps: &[SecretsWrap]) -> bool {
     wraps.len() <= MAX_SECRETS_WRAPS
         && receivers.len() == wraps.len()
         && wraps.iter().all(|wrap| {
-            let mut publics: Vec<&Vec<u8>> = wrap.publics.iter().collect();
-            publics.sort_unstable();
-            publics.dedup();
-            (1..=MAX_SECRETS_PER_WRAP).contains(&wrap.publics.len())
-                && publics.len() == wrap.publics.len()
-                && wrap
-                    .publics
-                    .iter()
-                    .all(|public| is_valid_sealing_public_key(public))
+            let mut keys: Vec<&KeyName> = wrap.keys.iter().collect();
+            keys.sort_unstable();
+            keys.dedup();
+            (1..=MAX_SECRETS_PER_WRAP).contains(&wrap.keys.len())
+                && keys.len() == wrap.keys.len()
                 && wrap.sealed.kem_output.len() + wrap.sealed.ciphertext.len() <= MAX_SEALED_LEN
         })
 }
@@ -111,14 +108,14 @@ pub(crate) fn seal_secrets(
     let secrets: Vec<SealedSecret> = pairs
         .iter()
         .map(|pair| SealedSecret {
-            public: pair.public.clone(),
+            key: sealing_key_name(&pair.public),
             secret: pair.secret.to_vec(),
         })
         .collect();
     let plaintext = Zeroizing::new(postcard::to_stdvec(&secrets)?);
     Ok(SecretsWrap {
         receiver,
-        publics: pairs.iter().map(|pair| pair.public.clone()).collect(),
+        keys: secrets.iter().map(|secret| secret.key).collect(),
         sealed: seal_person_secrets(handing, receiver_key, &plaintext)?,
     })
 }
@@ -143,8 +140,8 @@ impl Store {
             if self.person_of(&wrap.receiver)? != person {
                 continue;
             }
-            for public in &wrap.publics {
-                self.record_secret_given(&wrap.receiver, public, (&verified.author, verified.seq))?;
+            for key in &wrap.keys {
+                self.record_secret_given(&wrap.receiver, key, (&verified.author, verified.seq))?;
             }
             if wrap.receiver == context.me
                 && self.take_person_secrets(&verified.author, &person, wrap, context)?
@@ -169,7 +166,7 @@ impl Store {
         if self.person_of(&context.me)? != *person {
             return Ok(());
         }
-        for (author, seq) in self.ops_giving(&context.me, public)? {
+        for (author, seq) in self.ops_giving(&context.me, &sealing_key_name(public))? {
             let Op::PersonSecrets { wraps } = self.stored_op(&author, seq)?.body.op else {
                 continue;
             };
@@ -210,11 +207,11 @@ impl Store {
             warn!("ignoring person secrets that don't decode");
             return Ok(false);
         };
-        let names_what_it_holds = secrets.len() == wrap.publics.len()
+        let names_what_it_holds = secrets.len() == wrap.keys.len()
             && secrets
                 .iter()
-                .zip(&wrap.publics)
-                .all(|(secret, public)| secret.public == *public);
+                .zip(&wrap.keys)
+                .all(|(secret, key)| secret.key == *key);
         if !names_what_it_holds {
             warn!("ignoring person secrets that don't hold the keys they name");
             return Ok(false);
@@ -222,15 +219,18 @@ impl Store {
         let counted = self.person_publics(person)?;
         let mut is_new = false;
         for secret in &secrets {
-            if !counted.contains(&secret.public)
-                || self.has_sealing_secret(&secret.public)?
-                || !is_key_pair(&secret.public, &secret.secret)
-            {
+            let Some(public) = counted
+                .iter()
+                .find(|public| sealing_key_name(public) == secret.key)
+            else {
+                continue;
+            };
+            if self.has_sealing_secret(public)? || !is_key_pair(public, &secret.secret) {
                 continue;
             }
             let pair = SealingKeyPair {
                 secret: Zeroizing::new(secret.secret.clone()),
-                public: secret.public.clone(),
+                public: public.clone(),
             };
             self.put_sealing_secret(&pair, SecretKind::Person)?;
             is_new = true;
@@ -335,8 +335,10 @@ impl Workspace {
                     continue;
                 };
                 let given = store.secrets_given_to(&sibling)?;
-                let missing: Vec<&SealingKeyPair> =
-                    held.iter().filter(|pair| !given.contains(&pair.public)).collect();
+                let missing: Vec<&SealingKeyPair> = held
+                    .iter()
+                    .filter(|pair| !given.contains(&sealing_key_name(&pair.public)))
+                    .collect();
                 for chunk in missing.chunks(MAX_SECRETS_PER_WRAP) {
                     let wrap = seal_secrets(handing, sibling, &receiver_key, chunk)?;
                     handouts.push(Op::PersonSecrets { wraps: vec![wrap] });
@@ -348,5 +350,36 @@ impl Workspace {
             self.write(op)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iroh::SecretKey;
+
+    use super::*;
+
+    /// An X-Wing public key's size, as a post-quantum sealing key has.
+    const LARGE_KEY_LEN: usize = 1216;
+
+    #[test]
+    fn a_full_wrap_keeps_within_its_limits_however_large_the_keys() {
+        let receiver_key = new_sealing_key_pair().unwrap().public;
+        let pairs: Vec<SealingKeyPair> = (0..MAX_SECRETS_PER_WRAP as u8)
+            .map(|index| SealingKeyPair {
+                secret: Zeroizing::new(vec![index; 32]),
+                public: vec![index; LARGE_KEY_LEN],
+            })
+            .collect();
+        let (writer, person) = (SecretKey::generate().public(), SecretKey::generate().public());
+        let handing = Handing {
+            workspace_id: "acme",
+            writer: &writer,
+            person: &person,
+        };
+
+        let wrap = seal_secrets(handing, writer, &receiver_key, &pairs.iter().collect::<Vec<_>>()).unwrap();
+
+        assert!(are_bounded(&[wrap]));
     }
 }

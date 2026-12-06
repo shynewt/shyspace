@@ -6,7 +6,7 @@ use crate::{
     Workspace,
     ops::Op,
     private::{
-        crypto::{Handing, new_sealing_key_pair, seal_person_secrets},
+        crypto::{Handing, new_sealing_key_pair, seal_person_secrets, sealing_key_name},
         person_secrets::{MAX_SECRETS_PER_WRAP, MAX_SECRETS_WRAPS, PrivateAccess, SecretsWrap},
     },
 };
@@ -82,7 +82,7 @@ fn sealed_for(
     let plaintext = postcard::to_stdvec(
         &secrets
             .iter()
-            .map(|(public, secret)| (public.to_vec(), secret.to_vec()))
+            .map(|(public, secret)| (sealing_key_name(public), secret.to_vec()))
             .collect::<Vec<_>>(),
     )
     .unwrap();
@@ -93,7 +93,10 @@ fn sealed_for(
     };
     SecretsWrap {
         receiver: receiver.me(),
-        publics: secrets.iter().map(|(public, _)| public.to_vec()).collect(),
+        keys: secrets
+            .iter()
+            .map(|(public, _)| sealing_key_name(public))
+            .collect(),
         sealed: seal_person_secrets(handing, &receiver_key, &plaintext).unwrap(),
     }
 }
@@ -157,9 +160,7 @@ async fn a_wrap_op_past_its_limits_is_refused() {
     let bobs = bob.state().store.sealing_secrets().unwrap().remove(0);
     let one = sealed_for(&bob, &bob.me(), &phone, &[(&bobs.public, &bobs.secret)]);
     let mut too_many_keys = one.clone();
-    too_many_keys.publics = (0..=MAX_SECRETS_PER_WRAP as u8)
-        .map(|byte| vec![byte; 32])
-        .collect();
+    too_many_keys.keys = (0..=MAX_SECRETS_PER_WRAP as u8).map(|byte| [byte; 32]).collect();
     let mut forger = Forger::new(&bob);
     for wraps in [
         vec![one.clone(); MAX_SECRETS_WRAPS + 1],
@@ -195,7 +196,7 @@ async fn broken_person_secrets_never_panic() {
             0 => wrap.sealed.ciphertext = vec![round; usize::from(round) * 7],
             1 => wrap.sealed.kem_output = vec![round; usize::from(round)],
             2 => wrap.receiver = dave.me(),
-            3 => wrap.publics = vec![vec![round; usize::from(round) % 40]],
+            3 => wrap.keys = vec![[round; 32]],
             4 => wrap.sealed.ciphertext.truncate(usize::from(round) % 16),
             _ => wrap.sealed.ciphertext = vec![0; 4096],
         }
@@ -306,7 +307,7 @@ async fn a_removed_device_is_handed_no_new_secret() {
     sync_all(&[&admin, &bob, &carol, &dave]).await;
 
     let given = bob.state().store.secrets_given_to(&phone.me()).unwrap();
-    assert!(!given.contains(&newer.public));
+    assert!(!given.contains(&sealing_key_name(&newer.public)));
 }
 
 /// A sibling's wrap for a key that arrives before that key's announcement

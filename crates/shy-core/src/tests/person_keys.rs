@@ -581,7 +581,7 @@ async fn a_device_its_person_asked_to_remove_gets_no_new_person_key() {
     assert!(!holds(&phone, &new.public));
     for device in [first, second] {
         let given = device.state().store.secrets_given_to(&phone.me()).unwrap();
-        assert!(!given.contains(&new.public));
+        assert!(!given.contains(&crate::private::crypto::sealing_key_name(&new.public)));
     }
 }
 
@@ -620,6 +620,6 @@ async fn a_device_asked_to_remove_gets_no_new_person_key_after_another_commit() 
     assert!(!holds(&phone, &new.public));
     for device in [first, second] {
         let given = device.state().store.secrets_given_to(&phone.me()).unwrap();
-        assert!(!given.contains(&new.public));
+        assert!(!given.contains(&crate::private::crypto::sealing_key_name(&new.public)));
     }
 }

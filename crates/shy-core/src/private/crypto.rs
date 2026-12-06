@@ -24,6 +24,9 @@ pub type KeyHint = [u8; 8];
 /// A fingerprint of a channel key, which owners publish to the channel so
 /// nobody can hand out a different key under the same generation.
 pub type Commitment = [u8; 32];
+/// A sealing key's name: a hash of its public half, which a post-quantum
+/// key makes too large to list in the clear.
+pub type KeyName = [u8; 32];
 const SEALING_PUBLIC_KEY_LEN: usize = 32;
 
 const CONTENT_KEY_CONTEXT: &str = "shyspace private content v1";
@@ -32,6 +35,7 @@ const COMMITMENT_CONTEXT: &str = "shyspace channel key commitment v1";
 const GRANT_INFO_DOMAIN: &str = "shyspace key grant v2";
 const GRANT_KEYS_DOMAIN: &str = "shyspace key grant keys v1";
 const PERSON_SECRETS_INFO_DOMAIN: &str = "shyspace person secrets v1";
+const KEY_NAME_CONTEXT: &str = "shyspace sealing key name v1";
 pub(crate) const HPKE: HpkeConfig = HpkeConfig(
     HpkeKemType::DhKem25519,
     HpkeKdfType::HkdfSha256,
@@ -156,6 +160,10 @@ pub fn new_sealing_key_pair() -> Result<SealingKeyPair> {
 
 pub fn is_valid_sealing_public_key(public: &[u8]) -> bool {
     public.len() == SEALING_PUBLIC_KEY_LEN
+}
+
+pub fn sealing_key_name(public: &[u8]) -> KeyName {
+    blake3::derive_key(KEY_NAME_CONTEXT, public)
 }
 
 /// A grant's key wrapped for one recipient.

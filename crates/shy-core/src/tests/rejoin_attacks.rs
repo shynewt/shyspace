@@ -202,7 +202,7 @@ fn may_be_in_the_call(viewer: &Workspace, channel: &str, device: &Workspace) -> 
 }
 
 /// The secrets `viewer` saw handed to `device`, sorted.
-fn secrets_given_to(viewer: &Workspace, device: &Workspace) -> Vec<Vec<u8>> {
+fn secrets_given_to(viewer: &Workspace, device: &Workspace) -> Vec<crate::private::crypto::KeyName> {
     let mut given = viewer.state().store.secrets_given_to(&device.me()).unwrap();
     given.sort();
     given

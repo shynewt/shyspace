@@ -10,7 +10,7 @@ use iroh::PublicKey;
 use zeroize::Zeroizing;
 
 use super::{
-    crypto::{Handing, SealingKeyPair, is_valid_sealing_public_key, new_sealing_key_pair},
+    crypto::{Handing, SealingKeyPair, is_valid_sealing_public_key, new_sealing_key_pair, sealing_key_name},
     person_secrets::{SecretsWrap, are_bounded, seal_secrets},
 };
 use crate::{
@@ -31,7 +31,8 @@ impl Store {
         wraps: &[SecretsWrap],
         context: ApplyContext<'_>,
     ) -> Result<Applied> {
-        let names_only_itself = wraps.iter().all(|wrap| wrap.publics == [public]);
+        let name = sealing_key_name(public);
+        let names_only_itself = wraps.iter().all(|wrap| wrap.keys == [name]);
         if !is_valid_sealing_public_key(public) || !are_bounded(wraps) || !names_only_itself {
             return Err(rule_violation("a person key past its limits, or malformed"));
         }
@@ -50,12 +51,12 @@ impl Store {
         // Before this op's own wraps are recorded: it isn't stored yet.
         self.reopen_secrets_naming(&person, public, context)?;
         let origin = (&verified.author, verified.seq);
-        self.record_secret_given(&verified.author, public, origin)?;
+        self.record_secret_given(&verified.author, &name, origin)?;
         for wrap in wraps {
             if self.person_of(&wrap.receiver)? != person {
                 continue;
             }
-            self.record_secret_given(&wrap.receiver, public, origin)?;
+            self.record_secret_given(&wrap.receiver, &name, origin)?;
             if wrap.receiver == context.me
                 && self.take_person_secrets(&verified.author, &person, wrap, context)?
             {

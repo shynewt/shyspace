@@ -9,7 +9,10 @@ use rusqlite::{OptionalExtension, params};
 use zeroize::Zeroizing;
 
 use super::Store;
-use crate::{ops::now_ms, private::crypto::SealingKeyPair};
+use crate::{
+    ops::now_ms,
+    private::crypto::{KeyName, SealingKeyPair},
+};
 
 /// A person secret opens what's granted to the person; a device-only secret
 /// opens only what a sibling hands this device, and never leaves it.
@@ -126,38 +129,41 @@ impl Store {
         Ok(publics)
     }
 
-    /// Notes that the op `origin` handed `receiver` the secret of `public`.
+    /// Notes that the op `origin` handed `receiver` the secret of the
+    /// sealing key named `key`.
     pub(crate) fn record_secret_given(
         &self,
         receiver: &PublicKey,
-        public: &[u8],
+        key: &KeyName,
         origin: (&PublicKey, u64),
     ) -> Result<()> {
         self.db.execute(
-            "INSERT OR IGNORE INTO secrets_given (receiver, public, origin_author, origin_seq) VALUES (?, ?, ?, ?)",
-            params![receiver.as_bytes(), public, origin.0.as_bytes(), origin.1],
+            "INSERT OR IGNORE INTO secrets_given (receiver, key, origin_author, origin_seq) VALUES (?, ?, ?, ?)",
+            params![receiver.as_bytes(), key, origin.0.as_bytes(), origin.1],
         )?;
         Ok(())
     }
 
-    /// The sealing keys whose secrets some sibling handed `receiver`.
-    pub fn secrets_given_to(&self, receiver: &PublicKey) -> Result<Vec<Vec<u8>>> {
+    /// The names of the sealing keys whose secrets some sibling handed
+    /// `receiver`.
+    pub fn secrets_given_to(&self, receiver: &PublicKey) -> Result<Vec<KeyName>> {
         let mut statement = self
             .db
-            .prepare("SELECT DISTINCT public FROM secrets_given WHERE receiver = ?")?;
-        let publics = statement
+            .prepare("SELECT DISTINCT key FROM secrets_given WHERE receiver = ?")?;
+        let keys = statement
             .query_map([receiver.as_bytes()], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        Ok(publics)
+        Ok(keys)
     }
 
-    /// The ops that handed `receiver` the secret of `public`.
-    pub(crate) fn ops_giving(&self, receiver: &PublicKey, public: &[u8]) -> Result<Vec<(PublicKey, u64)>> {
-        let mut statement = self.db.prepare(
-            "SELECT origin_author, origin_seq FROM secrets_given WHERE receiver = ? AND public = ?",
-        )?;
+    /// The ops that handed `receiver` the secret of the sealing key named
+    /// `key`.
+    pub(crate) fn ops_giving(&self, receiver: &PublicKey, key: &KeyName) -> Result<Vec<(PublicKey, u64)>> {
+        let mut statement = self
+            .db
+            .prepare("SELECT origin_author, origin_seq FROM secrets_given WHERE receiver = ? AND key = ?")?;
         let rows: Vec<(Vec<u8>, u64)> = statement
-            .query_map(params![receiver.as_bytes(), public], |row| {
+            .query_map(params![receiver.as_bytes(), key], |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })?
             .collect::<rusqlite::Result<_>>()?;

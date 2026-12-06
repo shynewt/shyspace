@@ -39,8 +39,8 @@ ALTER TABLE sealing_secrets ADD COLUMN kind TEXT NOT NULL DEFAULT 'person';
 CREATE TABLE device_keys (device BLOB PRIMARY KEY, public BLOB NOT NULL, lamport INTEGER NOT NULL);
 CREATE TABLE person_publics (person BLOB NOT NULL, public BLOB NOT NULL, PRIMARY KEY (person, public));
 CREATE TABLE secrets_given (
-    receiver BLOB NOT NULL, public BLOB NOT NULL, origin_author BLOB NOT NULL, origin_seq INTEGER NOT NULL,
-    PRIMARY KEY (receiver, public, origin_author, origin_seq));
+    receiver BLOB NOT NULL, key BLOB NOT NULL, origin_author BLOB NOT NULL, origin_seq INTEGER NOT NULL,
+    PRIMARY KEY (receiver, key, origin_author, origin_seq));
 "#;
 
 /// The person keys written after a device removal, a view; and this
