@@ -15,6 +15,7 @@ import {
   ContextMenu,
   CopyButton,
   CopyField,
+  CopyLine,
   CountBadge,
   DayDivider,
   Dialog,
@@ -266,7 +267,14 @@ export default function Gallery() {
         <Example title="Linking a device">
           <div className="grid w-full grid-cols-2 gap-6">
             <div className="flex flex-col items-center gap-3">
-              <QrCode value="shyl2_example-link-code" label="An example link code" />
+              <QrCode value={EXAMPLE_LINK_CODE} label="An example link code" />
+              <div className="w-full">
+                <CopyLine
+                  value={EXAMPLE_LINK_CODE}
+                  label="Copy the example link code"
+                  fieldLabel="The example link code"
+                />
+              </div>
               <CheckCode code="482 917" />
               <StatusLine>There's nothing to tap here.</StatusLine>
             </div>
@@ -319,6 +327,9 @@ export default function Gallery() {
     </div>
   );
 }
+
+/** As long as a real link code, so the QR code shows at its real size. */
+const EXAMPLE_LINK_CODE = `shyl2_${"Zm9vYmFy".repeat(177)}`;
 
 function Example({ title, children }: { title: string; children: ReactNode }) {
   return (

@@ -31,6 +31,81 @@ test("linking shows a code to scan or copy, and what the new device will see", a
   await expect(dialog.getByText("not private channels or DMs yet")).toBeVisible();
 });
 
+test("the link code shows on one line, whole and selectable, named and out of the tab order", async ({ page }) => {
+  const dialog = await openLinkDialog(page);
+  const line = dialog.getByRole("textbox", { name: "The link code" });
+
+  const code = await line.inputValue();
+  expect(code).toMatch(/^shyl2_/);
+  expect(code.length).toBeGreaterThan(1000);
+  await expect(line).toHaveAttribute("readonly");
+  await expect(line).toHaveAttribute("tabindex", "-1");
+  const box = await line.boundingBox();
+  expect(box?.height).toBeLessThanOrEqual(40);
+
+  await line.selectText();
+  const selection = await line.evaluate((field: HTMLInputElement) => [field.selectionStart, field.selectionEnd]);
+  expect(selection).toEqual([0, code.length]);
+});
+
+test("in a laptop's maximised window the link dialog fits without scrolling", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 680 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const dialog = await openLinkDialog(page);
+  await expect(dialog.getByRole("img", { name: "The link code, to scan on your new device" })).toBeVisible();
+
+  expect(await dialog.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0);
+  await expect(dialog.getByRole("button", { name: "Close" })).toBeInViewport({ ratio: 1 });
+});
+
+/** The code's size in CSS pixels, and how many device pixels each of its squares takes when painted. */
+async function measureQrCode(page: Page) {
+  const code = page.getByRole("img", { name: "The link code, to scan on your new device" });
+  const box = await code.boundingBox();
+  if (!box) throw new Error("the code isn't drawn");
+  const side = Number((await code.getAttribute("viewBox"))?.split(" ")[2]);
+  const devicePixelRatio = await page.evaluate(() => window.devicePixelRatio);
+  // Layout keeps sizes in fractions of a pixel; painting rounds them to device pixels.
+  return { size: box.width, devicePixelsPerSquare: Math.round(box.width * devicePixelRatio) / side, box };
+}
+
+for (const devicePixelRatio of [1, 1.25, 2]) {
+  test.describe(`at ${devicePixelRatio}x`, () => {
+    test.use({ deviceScaleFactor: devicePixelRatio });
+
+    test("each square of the link code takes the same whole number of device pixels, at least 3", async ({ page }) => {
+      // The dialog's opening scale would skew the measure.
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await openLinkDialog(page);
+      const { size, devicePixelsPerSquare } = await measureQrCode(page);
+
+      expect(size).toBeGreaterThanOrEqual(280);
+      expect(devicePixelsPerSquare).toBeGreaterThanOrEqual(3);
+      expect(Number.isInteger(devicePixelsPerSquare)).toBe(true);
+    });
+  });
+}
+
+for (const colorScheme of ["light", "dark"] as const) {
+  test(`in the smallest window, in ${colorScheme}, the link dialog shows the whole code on white`, async ({ page }) => {
+    await page.setViewportSize({ width: 640, height: 560 });
+    await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+    const dialog = await openLinkDialog(page);
+    const { size, box } = await measureQrCode(page);
+
+    expect(size).toBeCloseTo(280, 0);
+    const dialogBox = await dialog.boundingBox();
+    if (!dialogBox) throw new Error("the dialog isn't drawn");
+    expect(box.y).toBeGreaterThanOrEqual(dialogBox.y);
+    expect(box.y + box.height).toBeLessThanOrEqual(dialogBox.y + dialogBox.height);
+    expect(dialogBox.y + dialogBox.height).toBeLessThanOrEqual(560);
+    await expect(dialog.getByRole("button", { name: "Copy the link code" })).toBeInViewport({ ratio: 1 });
+    const code = dialog.getByRole("img", { name: "The link code, to scan on your new device" });
+    await expect(code).toHaveCSS("background-color", "rgb(255, 255, 255)");
+    await expect(code).toHaveCSS("color", "rgb(0, 0, 0)");
+  });
+}
+
 test("picking the new device's number links it, and it shows as linking", async ({ page }) => {
   const dialog = await openLinkDialog(page);
   await page.evaluate(() => window.fake.devices.newDeviceAsks());

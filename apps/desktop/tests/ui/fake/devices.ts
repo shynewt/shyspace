@@ -220,7 +220,8 @@ export class FakeDevices {
   private createCode(): string {
     if (this.devices.length >= MAX_DEVICES) throw TOO_MANY;
     if (this.hasReachedDailyLimit) throw DAILY_LIMIT;
-    this.openCode = { code: `shyl2_${randomHex(40)}`, hasAsked: false };
+    // As long as a real code (about 1,420 characters), so its QR code is drawn at a real size.
+    this.openCode = { code: `shyl2_${randomHex(707)}`, hasAsked: false };
     return this.openCode.code;
   }
 

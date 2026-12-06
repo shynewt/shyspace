@@ -2,7 +2,7 @@ import { motion } from "motion/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { errorMessage, reportError } from "../../lib/toast";
-import { Button, CheckCodeChoice, CopyField, Dialog, DialogActions, fade, QrCode, Spinner, StatusLine } from "../../ui";
+import { Button, CheckCodeChoice, CopyLine, Dialog, DialogActions, fade, QrCode, Spinner, StatusLine } from "../../ui";
 
 /** How often the dialog asks whether the new device has asked, while showing the code. */
 const POLL_MS = 2_000;
@@ -113,7 +113,7 @@ export function LinkDeviceDialog({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <Dialog open onOpenChange={(open) => !open && close()} title="Link a device" hideTitle width={420}>
+    <Dialog open onOpenChange={(open) => !open && close()} title="Link a device" hideTitle width={460}>
       <motion.div key={step.kind} {...fade} className="flex flex-col items-center gap-4 text-center">
         {step.kind === "loading" && <Spinner />}
         {step.kind === "refused" && <p className="text-sm">{step.message}</p>}
@@ -125,7 +125,7 @@ export function LinkDeviceDialog({ onClose }: { onClose: () => void }) {
             </p>
             <QrCode value={step.code} label="The link code, to scan on your new device" />
             <div className="w-full text-left">
-              <CopyField value={step.code} label="Copy the link code" />
+              <CopyLine value={step.code} label="Copy the link code" fieldLabel="The link code" />
             </div>
             <StatusLine>
               {isUnreachable ? UNREACHABLE : 'On your new device, choose "I already use shyspace".'}

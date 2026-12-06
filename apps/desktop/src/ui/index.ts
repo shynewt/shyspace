@@ -8,7 +8,7 @@ export { CheckCodeChoice } from "./CheckCodeChoice";
 export { ConfirmDialog } from "./ConfirmDialog";
 export { ContextMenu } from "./ContextMenu";
 export { CopyButton } from "./CopyButton";
-export { CopyField } from "./CopyField";
+export { CopyField, CopyLine } from "./CopyField";
 export { CountBadge } from "./CountBadge";
 export { cx } from "./cx";
 export { DayDivider } from "./DayDivider";

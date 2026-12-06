@@ -93,7 +93,8 @@ The app is for desktop windows, full screen (1280 to 2560 px wide) and split scr
 | `Switch` | an on/off setting with its `label` beside it (the label toggles it too) |
 | `CopyButton` | copies a value; its icon turns into a check for 1.5 s and a polite live region says "Copied" (the one micro-animation for copying, also inside `CopyField`) |
 | `CopyField` | codes and commands with a copy button |
-| `QrCode` | a code to scan with another device, black on white with a quiet margin in both themes so cameras read it; `label` names it for screen readers |
+| `CopyLine` | a long code people copy rather than read (a link code): one truncated, selectable line in a read-only field named by `fieldLabel`, beside its copy button; the field stays out of the tab order, since the button is how the keyboard takes the code |
+| `QrCode` | a code to scan with another device, black on white with a quiet margin in both themes so cameras read it; every square takes the same whole number of device pixels, at least 3, and the code at least 280 px, shrinking only to fit a narrow or short window; `label` names it for screen readers |
 | `CheckCode` | a short number to compare between two devices, large and in groups; screen readers hear the groups apart ("482, 917") |
 | `CheckCodeChoice` | the number to tap among decoys, plus "None of these"; three large buttons in a named group, never focused for you, so the person has to look |
 | `StatusLine` | how something stands, in one still line with an optional small icon (a link waiting, a device only reading); announced politely, never animated |
