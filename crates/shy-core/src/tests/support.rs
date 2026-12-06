@@ -732,6 +732,36 @@ pub fn allow_epoch_key_writes(member: &Workspace) {
     member.state().store.execute_for_test("DROP TRIGGER failing");
 }
 
+/// The first row an MLS merge writes: the group's state, back to having no
+/// commit staged. Neither staging a commit nor reading one writes it.
+pub const MERGES_FIRST_WRITE: &str =
+    "NEW.data_type = 'group_state' AND CAST(NEW.group_data AS TEXT) = '\"Operational\"'";
+/// The first row written when merging a commit that removes this device:
+/// the group's state, now inactive.
+pub const REMOVALS_FIRST_WRITE: &str =
+    "NEW.data_type = 'group_state' AND CAST(NEW.group_data AS TEXT) = '\"Inactive\"'";
+/// A row an MLS merge writes partway, after the new epoch's tree and
+/// context: the epoch's secrets.
+pub const A_WRITE_PARTWAY_THROUGH_A_MERGE: &str = "NEW.data_type = 'group_epoch_secrets'";
+
+/// Makes `member`'s MLS store refuse the group rows `which` matches, as a
+/// full disk would.
+pub fn fail_mls_writes(member: &Workspace, which: &str) {
+    member.state().mls.execute_for_test(&format!(
+        "CREATE TRIGGER failing_inserts BEFORE INSERT ON openmls_group_data WHEN {which}
+             BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;
+         CREATE TRIGGER failing_updates BEFORE UPDATE ON openmls_group_data WHEN {which}
+             BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;"
+    ));
+}
+
+pub fn allow_mls_writes(member: &Workspace) {
+    member
+        .state()
+        .mls
+        .execute_for_test("DROP TRIGGER failing_inserts; DROP TRIGGER failing_updates;");
+}
+
 /// What `voucher` tells a new device of its person's about the workspace.
 pub fn device_link(voucher: &Workspace) -> DeviceLink {
     let config = &voucher.inner.config;

@@ -134,19 +134,15 @@ pub(crate) struct State {
 }
 
 impl State {
-    /// After a crash, finishes a staged commit only if it was signed and
-    /// saved (so it can reach the bucket); otherwise forgets it.
+    /// After a crash, forgets a staged commit that wasn't signed and saved,
+    /// as it can never reach the bucket. A saved one, whose epoch is still
+    /// to be settled, is merged by [`Self::record_epoch`].
     fn recover_staged_commit(&mut self) -> Result<()> {
-        if !self.mls.has_pending_commit() {
+        if !self.mls.has_pending_commit() || self.unsettled_commit()? == Some(self.mls.epoch()?) {
             return Ok(());
         }
-        if self.store.has_commit_record(self.mls.epoch()?)? {
-            self.mls.merge_pending_commit()?;
-        } else {
-            self.mls.discard_pending_commit()?;
-            drop_unsealed_deliveries(&self.store)?;
-        }
-        Ok(())
+        self.mls.discard_pending_commit()?;
+        drop_unsealed_deliveries(&self.store)
     }
 
     /// Saves a commit just before MLS applies it, and marks its epoch as not
@@ -184,12 +180,20 @@ impl State {
     /// any op it writes under that key applies. It runs at start, before
     /// every commit is followed, and through
     /// [`Self::finish_unsettled_epoch`], also when this device was removed
-    /// by the commit. The views' share of the freezing is left for
-    /// [`Store::finish_view_work`].
-    pub fn record_epoch(&self, config: &WorkspaceConfig) -> Result<()> {
+    /// by the commit. A commit the admin saved whose merge failed, still
+    /// staged, is merged first. The views' share of the freezing is left
+    /// for [`Store::finish_view_work`].
+    pub fn record_epoch(&mut self, config: &WorkspaceConfig) -> Result<()> {
         let Some(from_epoch) = self.unsettled_commit()? else {
             return self.record_members();
         };
+        if self.mls.has_pending_commit() && self.mls.epoch()? == from_epoch {
+            // The admin's merge failed (a full disk) and left its saved
+            // commit staged: finish it, never drop it. A recovery snapshot
+            // taken meanwhile holds the epoch before it, so it goes stale.
+            Workspace::mark_recovery_snapshot_stale(&self.store)?;
+            self.mls.merge_pending_commit()?;
+        }
         if !self.has_unsettled_epoch()? {
             // MLS refused the commit, or we stopped before it applied.
             return self.store.delete_meta(UNSETTLED_COMMIT_META);
@@ -225,11 +229,11 @@ impl State {
         })
     }
 
-    /// [`Self::record_epoch`] for a commit whose settling failed after it
-    /// merged (a full disk). Every sync pass and every admin change runs it
+    /// [`Self::record_epoch`] for a commit whose merge or settling failed
+    /// (a full disk). Every sync pass and every admin change runs it
     /// first, so nothing waits for the next commit or a restart, and no
     /// change decides from a device map that misses the last commit.
-    pub fn finish_unsettled_epoch(&self, config: &WorkspaceConfig) -> Result<()> {
+    pub fn finish_unsettled_epoch(&mut self, config: &WorkspaceConfig) -> Result<()> {
         if self.unsettled_commit()?.is_none() {
             return Ok(());
         }

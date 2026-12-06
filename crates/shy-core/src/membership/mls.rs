@@ -50,35 +50,51 @@ impl Codec for JsonCodec {
     }
 }
 
-struct Provider {
-    crypto: RustCrypto,
-    storage: SqliteStorageProvider<JsonCodec, Connection>,
+/// What openmls works through: our crypto, and storage on a connection
+/// lent for one call, so a merge can run inside a transaction on it.
+struct Provider<'a> {
+    crypto: &'a RustCrypto,
+    storage: SqliteStorageProvider<JsonCodec, &'a Connection>,
 }
 
-impl OpenMlsProvider for Provider {
+impl<'a> OpenMlsProvider for Provider<'a> {
     type CryptoProvider = RustCrypto;
     type RandProvider = RustCrypto;
-    type StorageProvider = SqliteStorageProvider<JsonCodec, Connection>;
+    type StorageProvider = SqliteStorageProvider<JsonCodec, &'a Connection>;
 
     fn storage(&self) -> &Self::StorageProvider {
         &self.storage
     }
 
     fn crypto(&self) -> &Self::CryptoProvider {
-        &self.crypto
+        self.crypto
     }
 
     fn rand(&self) -> &Self::RandProvider {
-        &self.crypto
+        self.crypto
+    }
+}
+
+fn provider_over<'a>(crypto: &'a RustCrypto, connection: &'a Connection) -> Provider<'a> {
+    Provider {
+        crypto,
+        storage: SqliteStorageProvider::new(connection),
     }
 }
 
 pub struct Mls {
-    provider: Provider,
+    crypto: RustCrypto,
+    connection: Connection,
     signer: SignatureKeyPair,
     identity: PublicKey,
     group: Option<MlsGroup>,
+    /// A failed change left the group in memory unlike the one stored, and
+    /// it couldn't be read back: the group is dropped and every call that
+    /// needs it refuses, until the app opens the store again.
+    is_damaged: bool,
 }
+
+const DAMAGED: &str = "the MLS group couldn't be read back after a failed change; restart the app";
 
 pub struct CommitOutcome {
     pub removed_self: bool,
@@ -144,12 +160,12 @@ impl Mls {
         signer_public: Option<&[u8]>,
         group_id: Option<&[u8]>,
     ) -> Result<Self> {
-        let mut storage = SqliteStorageProvider::new(open_encrypted(db_path, db_key)?);
-        storage.run_migrations().context("MLS storage migrations")?;
-        let provider = Provider {
-            crypto: RustCrypto::default(),
-            storage,
-        };
+        let mut connection = open_encrypted(db_path, db_key)?;
+        SqliteStorageProvider::<JsonCodec, &mut Connection>::new(&mut connection)
+            .run_migrations()
+            .context("MLS storage migrations")?;
+        let crypto = RustCrypto::default();
+        let provider = provider_over(&crypto, &connection);
         let signer = match signer_public {
             Some(public) => SignatureKeyPair::read(provider.storage(), public, SIGNATURE_SCHEME)
                 .context("MLS signing key missing from storage")?,
@@ -164,10 +180,12 @@ impl Mls {
             None => None,
         };
         Ok(Self {
-            provider,
+            crypto,
+            connection,
             signer,
             identity: identity.public(),
             group,
+            is_damaged: false,
         })
     }
 
@@ -183,17 +201,19 @@ impl Mls {
     }
 
     fn group(&self) -> Result<&MlsGroup> {
+        ensure!(!self.is_damaged, DAMAGED);
         self.group.as_ref().context("not a member of the workspace group")
     }
 
     pub fn create_group(&mut self, group_id: &[u8]) -> Result<()> {
+        let provider = provider_over(&self.crypto, &self.connection);
         let config = MlsGroupCreateConfig::builder()
             .ciphersuite(CIPHERSUITE)
             .wire_format_policy(PURE_CIPHERTEXT_WIRE_FORMAT_POLICY)
             .use_ratchet_tree_extension(true)
             .build();
         let group = MlsGroup::new_with_group_id(
-            &self.provider,
+            &provider,
             &self.signer,
             &config,
             GroupId::from_slice(group_id),
@@ -206,8 +226,8 @@ impl Mls {
     /// A fresh key package the admin uses to add us. Its private part stays
     /// in our storage until the matching Welcome arrives.
     pub fn key_package(&self) -> Result<Vec<u8>> {
-        let bundle =
-            KeyPackage::builder().build(CIPHERSUITE, &self.provider, &self.signer, self.credential())?;
+        let provider = provider_over(&self.crypto, &self.connection);
+        let bundle = KeyPackage::builder().build(CIPHERSUITE, &provider, &self.signer, self.credential())?;
         Ok(MlsMessageOut::from(bundle.key_package().clone()).to_bytes()?)
     }
 
@@ -221,12 +241,13 @@ impl Mls {
         admin: &PublicKey,
         admin_mls_key: &[u8],
     ) -> Result<()> {
+        let provider = provider_over(&self.crypto, &self.connection);
         let MlsMessageBodyIn::Welcome(welcome) =
             MlsMessageIn::tls_deserialize_exact(welcome_bytes)?.extract()
         else {
             bail!("expected a Welcome message");
         };
-        let staged = StagedWelcome::new_from_welcome(&self.provider, &group_config(), welcome, None)?;
+        let staged = StagedWelcome::new_from_welcome(&provider, &group_config(), welcome, None)?;
         ensure!(
             staged.group_context().group_id().as_slice() == group_id,
             "Welcome is for a different workspace"
@@ -236,12 +257,15 @@ impl Mls {
                 && member.signature_key == admin_mls_key
         });
         ensure!(admin_is_genuine, "Welcome does not come from the invite's admin");
-        self.group = Some(staged.into_group(&self.provider)?);
+        self.group = Some(staged.into_group(&provider)?);
         Ok(())
     }
 
+    /// Whether this device is still in the group. A damaged group counts as
+    /// active, so callers go on to a call that refuses rather than take it
+    /// for a removal.
     pub fn is_active(&self) -> bool {
-        self.group.as_ref().is_some_and(MlsGroup::is_active)
+        self.is_damaged || self.group.as_ref().is_some_and(MlsGroup::is_active)
     }
 
     pub fn epoch(&self) -> Result<u64> {
@@ -249,9 +273,10 @@ impl Mls {
     }
 
     pub fn epoch_key(&self) -> Result<EpochKey> {
-        let secret =
-            self.group()?
-                .export_secret(self.provider.crypto(), CONTENT_KEY_LABEL, &[], EPOCH_KEY_LEN)?;
+        let provider = provider_over(&self.crypto, &self.connection);
+        let secret = self
+            .group()?
+            .export_secret(provider.crypto(), CONTENT_KEY_LABEL, &[], EPOCH_KEY_LEN)?;
         Ok(secret.try_into().expect("exported key has the requested length"))
     }
 
@@ -278,12 +303,13 @@ impl Mls {
         key_package_bytes: &[u8],
         binding: &[u8],
     ) -> Result<(PublicKey, KeyPackage)> {
+        let provider = provider_over(&self.crypto, &self.connection);
         let MlsMessageBodyIn::KeyPackage(key_package) =
             MlsMessageIn::tls_deserialize_exact(key_package_bytes)?.extract()
         else {
             bail!("expected a key package");
         };
-        let key_package = key_package.validate(self.provider.crypto(), ProtocolVersion::Mls10)?;
+        let key_package = key_package.validate(provider.crypto(), ProtocolVersion::Mls10)?;
         let leaf = key_package.leaf_node();
         let joiner = identity_of(leaf.credential())?;
         let binding: [u8; 64] = binding.try_into().context("malformed identity binding")?;
@@ -319,9 +345,10 @@ impl Mls {
         key_package: KeyPackage,
         binding: &[u8],
     ) -> Result<(Vec<u8>, Vec<u8>)> {
+        let provider = provider_over(&self.crypto, &self.connection);
         let group = self.group.as_mut().context("no group")?;
         group.set_aad(binding.to_vec());
-        let added = group.add_members(&self.provider, &self.signer, &[key_package]);
+        let added = group.add_members(&provider, &self.signer, &[key_package]);
         group.set_aad(Vec::new());
         let (commit, welcome, _) = added?;
         Ok((commit.to_bytes()?, welcome.to_bytes()?))
@@ -336,8 +363,9 @@ impl Mls {
         binding: &[u8],
         map_key: &[u8; 32],
     ) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
+        let provider = provider_over(&self.crypto, &self.connection);
         self.store_map_key(map_key)?;
-        let nonce = self.provider.rand().random_vec(CIPHERSUITE.hash_length())?;
+        let nonce = provider.rand().random_vec(CIPHERSUITE.hash_length())?;
         let psk = PreSharedKeyId::external(MAP_KEY_ID.to_vec(), nonce);
         // A commit with no adds or removals exists only to change the keys,
         // which takes the admin's own leaf changing.
@@ -350,16 +378,12 @@ impl Mls {
             .propose_removals(removals)
             .force_self_update(is_forcing_update)
             .add_proposal(Proposal::PreSharedKey(Box::new(PreSharedKeyProposal::new(psk))))
-            .load_psks(self.provider.storage())
+            .load_psks(provider.storage())
             .map_err(anyhow::Error::from)
             .and_then(|builder| {
-                Ok(
-                    builder.build(self.provider.rand(), self.provider.crypto(), &self.signer, |_| {
-                        true
-                    })?,
-                )
+                Ok(builder.build(provider.rand(), provider.crypto(), &self.signer, |_| true)?)
             })
-            .and_then(|built| Ok(built.stage_commit(&self.provider)?));
+            .and_then(|built| Ok(built.stage_commit(&provider)?));
         group.set_aad(Vec::new());
         let bundle = staged?;
         let welcome = bundle
@@ -373,8 +397,9 @@ impl Mls {
     /// processes a commit: a commit made with another value is refused,
     /// using nothing up.
     pub fn store_map_key(&self, map_key: &[u8; 32]) -> Result<()> {
+        let provider = provider_over(&self.crypto, &self.connection);
         // The nonce is chosen per commit and isn't stored; the id is.
-        PreSharedKeyId::external(MAP_KEY_ID.to_vec(), Vec::new()).store(&self.provider, map_key)?;
+        PreSharedKeyId::external(MAP_KEY_ID.to_vec(), Vec::new()).store(&provider, map_key)?;
         Ok(())
     }
 
@@ -385,18 +410,53 @@ impl Mls {
     }
 
     pub fn discard_pending_commit(&mut self) -> Result<()> {
+        let provider = provider_over(&self.crypto, &self.connection);
         let group = self.group.as_mut().context("no group")?;
-        group.clear_pending_commit(self.provider.storage())?;
+        group.clear_pending_commit(provider.storage())?;
         Ok(())
     }
 
     pub fn merge_pending_commit(&mut self) -> Result<bool> {
-        let group = self.group.as_mut().context("no group")?;
-        if group.pending_commit().is_none() {
+        if self.group()?.pending_commit().is_none() {
             return Ok(false);
         }
-        group.merge_pending_commit(&self.provider)?;
+        self.change_atomically(|group, provider| Ok(group.merge_pending_commit(provider)?))?;
         Ok(true)
+    }
+
+    /// Runs `change` on the group in one transaction of the MLS store. On
+    /// any error nothing it wrote is kept and the group is read back:
+    /// openmls updates the group in memory before and between its writes,
+    /// so this keeps memory and storage in step, and the change can be
+    /// tried again. A group that can't be read back is damaged.
+    fn change_atomically<T>(
+        &mut self,
+        change: impl FnOnce(&mut MlsGroup, &Provider<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let group = self.group.as_mut().context("no group")?;
+        let group_id = group.group_id().clone();
+        let transaction = self.connection.transaction()?;
+        let changed = change(group, &provider_over(&self.crypto, &transaction));
+        let committed = changed.and_then(|value| {
+            transaction.commit()?;
+            Ok(value)
+        });
+        if let Err(error) = &committed
+            && let Err(reload_error) = self.reload_group(&group_id)
+        {
+            self.group = None;
+            self.is_damaged = true;
+            return Err(reload_error.context(format!("{DAMAGED}: {error:#}")));
+        }
+        committed
+    }
+
+    fn reload_group(&mut self, group_id: &GroupId) -> Result<()> {
+        let provider = provider_over(&self.crypto, &self.connection);
+        let group = MlsGroup::load(provider.storage(), group_id)?
+            .context("the MLS group is missing from its store")?;
+        self.group = Some(group);
+        Ok(())
     }
 
     pub fn is_member(&self, identity: &PublicKey) -> Result<bool> {
@@ -470,9 +530,10 @@ impl Mls {
         Ok(self.commit_with_map_key(Vec::new(), leaves, binding, map_key)?.0)
     }
 
-    /// A commit's authenticated data, read without decrypting or staging it:
-    /// staging a commit uses it up, so this is checked first. It is in clear
-    /// on the encrypted commit, and MLS refuses the commit if it was changed.
+    /// A commit's authenticated data, read without decrypting or staging it,
+    /// so it is checked before MLS does anything with the commit. It is in
+    /// clear on the encrypted commit, and MLS refuses the commit if it was
+    /// changed.
     pub fn commit_binding(commit_bytes: &[u8]) -> Result<Vec<u8>> {
         let ProtocolMessage::PrivateMessage(message) = decode_protocol_message(commit_bytes)? else {
             bail!("commits are always encrypted");
@@ -486,41 +547,43 @@ impl Mls {
     /// doesn't carry exactly the device map's key.
     pub fn process_commit(&mut self, commit_bytes: &[u8], admin: &PublicKey) -> Result<CommitOutcome> {
         let message = decode_protocol_message(commit_bytes)?;
-        let provider = &self.provider;
-        let group = self.group.as_mut().context("no group")?;
-        let processed = match group.process_message(provider, message) {
-            Err(ProcessMessageError::InvalidCommit(
-                StageCommitError::ConfirmationTagMismatch | StageCommitError::PskError(_),
-            )) => bail!(MapKeyMismatch),
-            processed => processed?,
-        };
-        ensure!(
-            identity_of(processed.credential())? == *admin,
-            "commit not signed by the workspace admin"
-        );
-        let ProcessedMessageContent::StagedCommitMessage(staged) = processed.into_content() else {
-            bail!("expected a commit");
-        };
-        ensure!(
-            carries_only_the_map_key(&staged)?,
-            "the commit's pre-shared keys don't match its wrapper"
-        );
-        let removed_self = staged.self_removed();
-        group.merge_staged_commit(provider, *staged)?;
-        Ok(CommitOutcome { removed_self })
+        self.change_atomically(|group, provider| {
+            let processed = match group.process_message(provider, message) {
+                Err(ProcessMessageError::InvalidCommit(
+                    StageCommitError::ConfirmationTagMismatch | StageCommitError::PskError(_),
+                )) => bail!(MapKeyMismatch),
+                processed => processed?,
+            };
+            ensure!(
+                identity_of(processed.credential())? == *admin,
+                "commit not signed by the workspace admin"
+            );
+            let ProcessedMessageContent::StagedCommitMessage(staged) = processed.into_content() else {
+                bail!("expected a commit");
+            };
+            ensure!(
+                carries_only_the_map_key(&staged)?,
+                "the commit's pre-shared keys don't match its wrapper"
+            );
+            let removed_self = staged.self_removed();
+            group.merge_staged_commit(provider, *staged)?;
+            Ok(CommitOutcome { removed_self })
+        })
     }
 
     /// Encrypts `payload` for the members of the current epoch.
     pub fn seal_for_members(&mut self, payload: &[u8]) -> Result<Vec<u8>> {
+        let provider = provider_over(&self.crypto, &self.connection);
         let group = self.group.as_mut().context("no group")?;
-        let message = group.create_message(&self.provider, &self.signer, payload)?;
+        let message = group.create_message(&provider, &self.signer, payload)?;
         Ok(message.to_bytes()?)
     }
 
     pub fn open_from_admin(&mut self, bytes: &[u8], admin: &PublicKey) -> Result<Vec<u8>> {
+        let provider = provider_over(&self.crypto, &self.connection);
         let message = decode_protocol_message(bytes)?;
         let group = self.group.as_mut().context("no group")?;
-        let processed = group.process_message(&self.provider, message)?;
+        let processed = group.process_message(&provider, message)?;
         ensure!(
             identity_of(processed.credential())? == *admin,
             "message not sent by the workspace admin"
@@ -529,6 +592,14 @@ impl Mls {
             bail!("expected an application message");
         };
         Ok(application.into_bytes())
+    }
+}
+
+#[cfg(test)]
+impl Mls {
+    /// Runs raw SQL on the MLS store, to set up states a test needs.
+    pub(crate) fn execute_for_test(&self, sql: &str) {
+        self.connection.execute_batch(sql).expect("test SQL");
     }
 }
 
@@ -605,6 +676,40 @@ mod tests {
         assert!(outcome.removed_self);
         assert!(!bob.mls.is_active());
         assert_eq!(admin.mls.members().unwrap(), vec![admin.id()]);
+    }
+
+    #[test]
+    fn a_group_that_cant_be_read_back_after_a_failed_merge_refuses_every_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut admin = TestMember::new(dir.path(), "admin");
+        let mut bob = TestMember::new(dir.path(), "bob");
+        admin.mls.create_group(GROUP).unwrap();
+        add(&mut admin, &mut bob);
+        admin.mls.update_keys(&[], &MAP_KEY).unwrap();
+        // The stored tree no longer reads, and the merge fails partway.
+        admin.mls.execute_for_test(
+            "UPDATE openmls_group_data SET group_data = x'00' WHERE data_type = 'tree';
+             CREATE TRIGGER failing_merge BEFORE INSERT ON openmls_group_data
+             WHEN NEW.data_type = 'group_epoch_secrets'
+             BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;",
+        );
+
+        let failed = admin.mls.merge_pending_commit().unwrap_err();
+
+        assert!(
+            format!("{failed:#}").contains("couldn't be read back"),
+            "{failed:#}"
+        );
+        assert!(admin.mls.is_active(), "not taken for a removal");
+        for refused in [
+            admin.mls.epoch().err(),
+            admin.mls.members().err(),
+            admin.mls.merge_pending_commit().err(),
+        ] {
+            let refused = format!("{:#}", refused.expect("refused"));
+            assert!(refused.contains("restart the app"), "{refused}");
+        }
+        assert!(admin.mls.update_keys(&[], &MAP_KEY).is_err());
     }
 
     #[test]

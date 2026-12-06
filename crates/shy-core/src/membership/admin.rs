@@ -208,6 +208,12 @@ fn can_seal_answer(state: &State, joiner: &iroh::PublicKey, epoch: u64) -> Resul
     Ok(state.mls.epoch()? == epoch && state.mls.is_member(joiner)?)
 }
 
+/// Whether an unsealed answer's grant may still be sealed: once its add's
+/// epoch is settled, or once a commit still staged is merged.
+fn may_still_seal_answer(state: &State, joiner: &iroh::PublicKey, epoch: u64) -> Result<bool> {
+    Ok(state.mls.has_pending_commit() || can_seal_answer(state, joiner, epoch)?)
+}
+
 fn devices_in_group(state: &State, person: &iroh::PublicKey) -> Result<Vec<iroh::PublicKey>> {
     let mut devices = Vec::new();
     for member in state.mls.members()? {
@@ -626,8 +632,7 @@ impl Workspace {
         }
         let delivery = Delivery::decode(payload)?;
         let Some(sealed_grant) = delivery.sealed_grant else {
-            if can_seal_answer(&self.state(), &joiner, delivery.epoch)? {
-                // Sealed once the add's epoch is settled.
+            if may_still_seal_answer(&self.state(), &joiner, delivery.epoch)? {
                 return Ok(());
             }
             warn!("no grant sealed for {joiner}; they need a new invite");

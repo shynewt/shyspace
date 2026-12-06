@@ -38,8 +38,8 @@ impl Workspace {
         }
     }
 
-    /// Settles an epoch whose settling failed after its commit merged, then
-    /// seals the grants its commit owes while they still can be.
+    /// Finishes a commit whose merge or settling failed, then seals the
+    /// grants it owes while they still can be.
     pub(crate) fn finish_unsettled_epoch(&self) -> Result<()> {
         let has_accepted = {
             let mut state = self.state();
@@ -58,12 +58,12 @@ impl Workspace {
     /// Applies the admin's commit that moves us on from `epoch`, wherever
     /// its bytes came from: they're checked against the admin's signature.
     ///
-    /// MLS can process a commit only once, so everything that can be checked
-    /// before MLS processes it is; only what MLS itself reveals (who signed
-    /// it, which pre-shared keys it carries) is checked after, and a commit
-    /// refused there is used up. Nothing else sits between MLS processing it
-    /// and merging it. What the commit froze is settled after the merge, by
-    /// [`State::record_epoch`](crate::workspace::State::record_epoch).
+    /// Everything that can be checked before MLS processes it is; only what
+    /// MLS itself reveals (who signed it, which pre-shared keys it carries)
+    /// is checked after. MLS processes and merges it in one transaction, so
+    /// a refusal or a failed write (a full disk) leaves MLS as it was, and
+    /// the commit can be tried again. What the commit froze is settled after
+    /// the merge, by [`State::record_epoch`](crate::workspace::State::record_epoch).
     pub(crate) fn apply_admin_commit(&self, epoch: u64, bytes: &[u8]) -> Result<CommitOutcome> {
         let admin = self.inner.config.admin;
         // An epoch left half settled (a crash, a full disk) is finished first.
@@ -149,9 +149,10 @@ impl Workspace {
     }
 
     /// Checks the commit's authenticated data against the wrapper's lists,
-    /// before MLS sees the commit: staging it would use it up, and the right
-    /// wrapper may come later. Returns this device's digest of the device
-    /// map, the key MLS needs to follow the commit.
+    /// before the commit is saved or MLS sees it: a wrapper whose lists
+    /// don't match is junk, and the right one may come later. Returns this
+    /// device's digest of the device map, the key MLS needs to follow the
+    /// commit.
     fn check_binding(&self, epoch: u64, verified: &commit::VerifiedCommit) -> Result<[u8; 32]> {
         let binding = Mls::commit_binding(&verified.commit)?;
         let state = self.state();

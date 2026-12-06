@@ -7060,6 +7060,216 @@ async fn an_answer_waits_while_its_grant_can_still_be_sealed() {
     assert_eq!(epoch_of(&dave), epoch_of(&admin));
 }
 
+/// `member`'s device as it opens again after a restart.
+async fn restarted(member: Workspace, dir: &std::path::Path, bucket: &Bucket) -> Workspace {
+    drop(member);
+    Workspace::open_with(&data_dir(dir), connector(bucket), Networking::Offline)
+        .await
+        .unwrap()
+}
+
+/// Approves Dave's request while the admin's MLS store refuses `which`
+/// rows; returns the invite's token and Dave's join, still waiting.
+async fn approve_with_a_failed_merge(
+    admin: &Workspace,
+    root: &std::path::Path,
+    bucket: &Bucket,
+    which: &str,
+) -> (String, tokio::task::JoinHandle<anyhow::Result<Workspace>>) {
+    let invite = admin
+        .create_test_invite("Dave", Duration::from_secs(600))
+        .unwrap();
+    let token = invite.token.clone();
+    let joining = start_join(invite, &root.join("dave"), bucket, "Dave", false);
+    wait_for_request(admin, &token).await;
+    let from_epoch = epoch_of(admin);
+    fail_mls_writes(admin, which);
+    assert!(admin.approve_invite(&token).await.is_err());
+    assert_eq!(epoch_of(admin), from_epoch, "the merge failed whole");
+    (token, joining)
+}
+
+/// An MLS merge runs in one transaction: one that fails leaves the commit
+/// staged, with its record saved, and the next pass merges and settles it,
+/// so a restart after that finds it whole.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_whose_merge_failed_lets_the_joiner_in_at_the_next_pass() {
+    let (root, bucket, admin, _bob) = admin_and_bob().await;
+    let (_token, joining) =
+        approve_with_a_failed_merge(&admin, root.path(), &bucket, MERGES_FIRST_WRITE).await;
+    allow_mls_writes(&admin);
+
+    admin.sync().await;
+
+    let dave = joined(joining).await;
+    assert_eq!(epoch_of(&dave), epoch_of(&admin));
+    let epoch = epoch_of(&admin);
+    let admin = restarted(admin, &root.path().join("ada"), &bucket).await;
+    assert_eq!(epoch_of(&admin), epoch);
+    assert!(admin.state().mls.is_member(&dave.me()).unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removal_whose_merge_failed_partway_freezes_the_removed_log_at_the_next_pass() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+    sync_all(&[&admin, &bob, &carol]).await;
+    let from_epoch = epoch_of(&admin);
+    fail_mls_writes(&admin, A_WRITE_PARTWAY_THROUGH_A_MERGE);
+    assert!(admin.remove_member(&carol.my_id()).await.is_err());
+    assert_eq!(epoch_of(&admin), from_epoch, "the merge failed whole");
+    allow_mls_writes(&admin);
+
+    admin.sync().await;
+
+    let is_removed = |admin: &Workspace| {
+        let state = admin.state();
+        !state.mls.is_member(&carol.me()).unwrap()
+            && state.store.frozen_last_seq(&carol.me()).unwrap().is_some()
+    };
+    assert!(is_removed(&admin), "Carol is out, her log frozen");
+    bob.sync().await;
+    assert_eq!(epoch_of(&bob), epoch_of(&admin));
+    let epoch = epoch_of(&admin);
+    let admin = restarted(admin, &root.path().join("ada"), &bucket).await;
+    assert_eq!(epoch_of(&admin), epoch);
+    assert!(is_removed(&admin));
+    let general = channel_id(&admin, "general");
+    admin.send_message(&general, "after a restart", None).unwrap();
+    sync_all(&[&admin, &bob]).await;
+    assert!(
+        bob.messages(&general, None, 50)
+            .unwrap()
+            .iter()
+            .any(|message| message.text == "after a restart")
+    );
+}
+
+/// A member's merge of a followed commit runs in one transaction too: one
+/// that fails, at its first write or partway, leaves the member in the
+/// epoch before, and the next pass follows the commit again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_whose_merge_failed_follows_the_commit_at_the_next_pass() {
+    for which in [MERGES_FIRST_WRITE, A_WRITE_PARTWAY_THROUGH_A_MERGE] {
+        let (root, bucket, admin, bob) = admin_and_bob().await;
+        let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+        sync_all(&[&admin, &bob, &carol]).await;
+        let from_epoch = epoch_of(&bob);
+        admin.remove_member(&carol.my_id()).await.unwrap();
+        fail_mls_writes(&bob, which);
+        bob.sync().await;
+        assert_eq!(epoch_of(&bob), from_epoch, "the merge failed whole: {which}");
+        allow_mls_writes(&bob);
+
+        bob.sync().await;
+
+        assert_eq!(epoch_of(&bob), epoch_of(&admin), "{which}");
+        let bob = restarted(bob, &root.path().join("bob"), &bucket).await;
+        assert_eq!(epoch_of(&bob), epoch_of(&admin), "{which}");
+        let general = channel_id(&admin, "general");
+        admin.send_message(&general, "after a restart", None).unwrap();
+        sync_all(&[&admin, &bob]).await;
+        assert!(
+            bob.messages(&general, None, 50)
+                .unwrap()
+                .iter()
+                .any(|message| message.text == "after a restart"),
+            "{which}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_member_whose_merge_failed_learns_it_at_the_next_pass() {
+    for which in [REMOVALS_FIRST_WRITE, A_WRITE_PARTWAY_THROUGH_A_MERGE] {
+        let (root, bucket, admin, _bob) = admin_and_bob().await;
+        let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+        sync_all(&[&admin, &carol]).await;
+        admin.remove_member(&carol.my_id()).await.unwrap();
+        fail_mls_writes(&carol, which);
+        carol.sync().await;
+        assert!(!carol.status().removed, "the merge failed whole: {which}");
+        allow_mls_writes(&carol);
+
+        carol.sync().await;
+
+        assert!(carol.status().removed, "{which}");
+        let carol = restarted(carol, &root.path().join("carol"), &bucket).await;
+        assert!(!carol.state().mls.is_active(), "{which}");
+    }
+}
+
+/// A recovery kit made while a commit was still staged took a snapshot of
+/// the epoch before it: once the commit merges, a newer snapshot goes up
+/// before the commit does, so the kit still restores.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kit_made_while_a_commit_was_staged_restores_once_it_merged() {
+    let (root, bucket, admin, _bob) = admin_and_bob().await;
+    let (_token, joining) =
+        approve_with_a_failed_merge(&admin, root.path(), &bucket, MERGES_FIRST_WRITE).await;
+    allow_mls_writes(&admin);
+    let kit = admin.recovery_kit().await.unwrap();
+
+    admin.make_slow_duties_due();
+    admin.sync().await;
+
+    let dave = joined(joining).await;
+    let restored = restore_after_a_pass(admin, &kit, &bucket, &root.path().join("ada-new-laptop")).await;
+    assert!(restored.state().mls.is_member(&dave.me()).unwrap());
+}
+
+/// The same, when a restart merges the commit.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kit_made_while_a_commit_was_staged_restores_once_a_restart_merged_it() {
+    let (root, bucket, admin, _bob) = admin_and_bob().await;
+    let (_token, joining) =
+        approve_with_a_failed_merge(&admin, root.path(), &bucket, MERGES_FIRST_WRITE).await;
+    allow_mls_writes(&admin);
+    let kit = admin.recovery_kit().await.unwrap();
+
+    let admin = restarted(admin, &root.path().join("ada"), &bucket).await;
+    admin.make_slow_duties_due();
+    admin.sync().await;
+
+    let dave = joined(joining).await;
+    let restored = restore_after_a_pass(admin, &kit, &bucket, &root.path().join("ada-new-laptop")).await;
+    assert!(restored.state().mls.is_member(&dave.me()).unwrap());
+}
+
+/// A commit staged but never saved is dropped at start, even beside a
+/// record for its epoch left by a saved commit MLS lost: only a commit
+/// whose epoch is still to be settled is merged.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unsaved_staged_commit_beside_a_stale_record_is_dropped_at_start() {
+    let (root, bucket, admin, _bob) = admin_and_bob().await;
+    let (_token, _joining) =
+        approve_with_a_failed_merge(&admin, root.path(), &bucket, MERGES_FIRST_WRITE).await;
+    allow_mls_writes(&admin);
+    // MLS lost the saved commit, so the next pass takes it as refused.
+    admin.state().mls.discard_pending_commit().unwrap();
+    admin.sync().await;
+    admin.state().mls.update_keys(&[], &[0; 32]).unwrap();
+
+    let admin = restarted(admin, &root.path().join("ada"), &bucket).await;
+
+    assert!(!admin.state().mls.has_pending_commit());
+}
+
+/// A pass whose retried merge fails again keeps the answer its add owes.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_waits_while_its_commit_is_still_staged() {
+    let (root, bucket, admin, _bob) = admin_and_bob().await;
+    let (_token, joining) =
+        approve_with_a_failed_merge(&admin, root.path(), &bucket, MERGES_FIRST_WRITE).await;
+    admin.sync().await;
+    allow_mls_writes(&admin);
+
+    admin.sync().await;
+
+    let dave = joined(joining).await;
+    assert_eq!(epoch_of(&dave), epoch_of(&admin));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_welcome_from_anyone_but_the_links_admin_is_refused() {
     let (root, bucket, admin, bob) = admin_and_bob().await;

@@ -18,6 +18,7 @@ pub(super) mod counting_store;
 mod files;
 mod history;
 mod members;
+mod merges;
 mod open_workspaces;
 mod pages;
 mod private_channels;

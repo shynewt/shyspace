@@ -265,10 +265,6 @@ impl Store {
             .optional()?)
     }
 
-    pub fn has_commit_record(&self, from_epoch: u64) -> Result<bool> {
-        self.exists("SELECT 1 FROM commits WHERE from_epoch = ?", [from_epoch])
-    }
-
     pub fn commit_records(&self) -> Result<Vec<(u64, Vec<u8>)>> {
         let mut statement = self
             .db
