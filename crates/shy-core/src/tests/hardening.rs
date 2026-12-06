@@ -9192,13 +9192,47 @@ async fn a_stored_key_that_differs_from_the_groups_stops_a_member_loudly() {
     assert!(error.contains("doesn't match its group"), "{error}");
 }
 
+/// Someone with the bucket keys swaps the key posted for a link code for
+/// their own, to read the new device's request: the new device checks it
+/// against the hash in the code and posts nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_code_whose_posted_key_was_swapped_is_refused() {
+    let (root, bucket, _admin, bob) = admin_and_bob().await;
+    let code = bob.create_test_link_code().await.unwrap();
+    let swapped = crate::membership::link::LinkSecrets::new().unwrap();
+    let swapped_key = crate::membership::handover::Answer::RequestKey(swapped.request_public_key().to_vec());
+    bucket
+        .put_link_slot(&code.token, "answer", swapped_key.encode().unwrap())
+        .await
+        .unwrap();
+    let mailbox = BucketLinkMailbox {
+        bucket: bucket.clone(),
+        token: code.token,
+    };
+
+    let refused = crate::workspace::DeviceLinking::begin_with(
+        data_dir(&root.path().join("phone")),
+        code.clone(),
+        crate::membership::link::Platform::Linux,
+        mailbox,
+    )
+    .await;
+
+    let refused = format!("{:#}", refused.err().expect("refused"));
+    assert!(refused.contains("isn't the one the code names"), "{refused}");
+    assert!(
+        bucket.link_slot(&code.token, "request").await.unwrap().is_none(),
+        "nothing went up"
+    );
+}
+
 /// A confirmation whose hand-over can't go up is kept, says so in a way an
 /// app can tell from a stop, and the next pass finishes it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_confirmed_link_whose_hand_over_cant_go_up_is_kept_and_finished_later() {
     let root = tempfile::tempdir().unwrap();
     let (store, bucket, _admin, bob, _carol) = on_a_flaky_store(root.path()).await;
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
     let mailbox = BucketLinkMailbox {
         bucket: bucket.clone(),
         token: code.token,
@@ -9255,7 +9289,7 @@ async fn the_voucher_refuses_a_new_device_whose_safety_code_starts_like_a_member
         .use_identity_for_test(&phone_key)
         .await
         .unwrap();
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
     let mailbox = BucketLinkMailbox {
         bucket: bucket.clone(),
         token: code.token,
@@ -9293,7 +9327,7 @@ async fn a_refusals_outcome_waits_for_the_snapshot_that_holds_it() {
     let root = tempfile::tempdir().unwrap();
     let (store, bucket, admin, bob, _carol) = on_a_flaky_store(root.path()).await;
     admin.recovery_kit().await.unwrap();
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
     let mailbox = BucketLinkMailbox {
         bucket: bucket.clone(),
         token: code.token,
@@ -9359,7 +9393,7 @@ async fn a_refusal_whose_stop_cant_go_up_stays_refused_until_it_does() {
         .use_identity_for_test(&phone_key)
         .await
         .unwrap();
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
     let mailbox = BucketLinkMailbox {
         bucket: bucket.clone(),
         token: code.token,
@@ -9400,7 +9434,7 @@ async fn a_cancelled_link_on_a_flaky_store(
     bucket: &Bucket,
     bob: &Workspace,
 ) -> (crate::membership::link::LinkCode, iroh::PublicKey) {
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
     let mailbox = BucketLinkMailbox {
         bucket: bucket.clone(),
         token: code.token,
@@ -9475,7 +9509,8 @@ async fn a_refused_codes_stop_goes_up_after_a_new_code_replaces_it() {
         .use_identity_for_test(&phone_key)
         .await
         .unwrap();
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
+    let refused_code_slots = format!("links/{}/", hex::encode(code.token));
     let mailbox = BucketLinkMailbox {
         bucket: bucket.clone(),
         token: code.token,
@@ -9488,9 +9523,9 @@ async fn a_refused_codes_stop_goes_up_after_a_new_code_replaces_it() {
     )
     .await
     .unwrap();
-    *store.refuse_puts_under.lock().unwrap() = Some("links/".to_owned());
+    *store.refuse_puts_under.lock().unwrap() = Some(refused_code_slots);
     assert!(bob.pending_link().await.is_err());
-    bob.create_test_link_code().unwrap();
+    bob.create_test_link_code().await.unwrap();
     *store.refuse_puts_under.lock().unwrap() = None;
 
     bob.pending_link().await.unwrap();
@@ -10199,7 +10234,7 @@ mod other_versions {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_link_code_from_another_version_is_refused_before_anything_is_written() {
         let (root, _bucket, _admin, bob) = admin_and_bob().await;
-        let link_code = bob.create_test_link_code().unwrap().encode().unwrap();
+        let link_code = bob.create_test_link_code().await.unwrap().encode().unwrap();
         for (code, expected) in other_versions_of(&link_code, "shyl", "This isn't a link code") {
             let read = Workspaces::read_link_code(&code).unwrap_err();
             assert!(read.to_string().contains(&expected), "{code}: {read:#}");

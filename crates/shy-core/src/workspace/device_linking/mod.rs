@@ -49,6 +49,7 @@ const NOT_HANDED_OVER_IN_TIME: &str = "Your other device didn't finish the link 
 const SOMEONE_ELSE: &str =
     "Someone else used this code. On your other device, choose \"None of these\". Nothing was shared.";
 const STOPPED_HERE: &str = "You stopped linking this device. Nothing was kept.";
+const CODE_IS_SPENT: &str = "This code doesn't work any more. Show a new one on your other device.";
 
 /// What this device shows once the person's device opened its request.
 #[derive(Debug, Clone, PartialEq)]
@@ -214,7 +215,7 @@ impl<M: JoinMailbox> DeviceLinking<M> {
             mailbox,
         };
         // Nothing went up, so nothing is kept: the same code can be tried again.
-        let posted = match seal_link_request(&begun.code, &begun.request) {
+        let posted = match begun.sealed_request().await {
             Ok(sealed) => begun.mailbox.post_request(sealed).await,
             Err(error) => Err(error),
         };
@@ -358,8 +359,13 @@ impl<M: JoinMailbox> DeviceLinking<M> {
     /// error if it stopped the link. Junk in the answer slot, from someone
     /// with the bucket keys, is ignored.
     pub(crate) async fn check_now(&self) -> Result<Option<CheckOnNewDevice>> {
+        let answer = self.answer_now().await?;
+        self.read_answer(answer)
+    }
+
+    fn read_answer(&self, answer: Option<Answer>) -> Result<Option<CheckOnNewDevice>> {
         let device = &self.request.device;
-        match self.answer_now().await? {
+        match answer {
             Some(Answer::Check(check)) => {
                 match read_check(&self.code, device, &self.request.handover_key, &check) {
                     Ok(CheckReading::Code(code)) => Ok(Some(CheckOnNewDevice::Code(code))),
@@ -385,7 +391,19 @@ impl<M: JoinMailbox> DeviceLinking<M> {
                 warn!("ignoring a stop the person's device didn't sign for this device");
                 Ok(None)
             }
-            None => Ok(None),
+            Some(Answer::RequestKey(_)) | None => Ok(None),
+        }
+    }
+
+    /// The request, sealed to the one-time key the person's device posted
+    /// for the code. Once the code is used, the key is gone from the slot.
+    async fn sealed_request(&self) -> Result<Vec<u8>> {
+        match self.answer_now().await? {
+            Some(Answer::RequestKey(posted_key)) => seal_link_request(&self.code, &posted_key, &self.request),
+            answer => match self.read_answer(answer)? {
+                Some(CheckOnNewDevice::SomeoneElse) => bail!(SOMEONE_ELSE),
+                _ => bail!(CODE_IS_SPENT),
+            },
         }
     }
 

@@ -94,7 +94,7 @@ Everything is under a `<workspace id>/` prefix. Only ciphertext and public ids a
 | `invites/<token>/request` | a joiner's request, sealed to the admin, written through a presigned link |
 | `invites/<token>/answer` | the admin's answer, read through a presigned link |
 | `links/<token>/request` | a new device's link request, sealed to the link code's key, written through a presigned link |
-| `links/<token>/answer` | the voucher's signed check, then the hand-over in its place, read through a presigned link |
+| `links/<token>/answer` | the link code's one-time key (the code holds only its hash), then the voucher's signed check, then the hand-over, each in the last one's place; read through a presigned link |
 | `links/<token>/<device>/welcome`, `links/<token>/<device>/outcome` | the admin's signed welcome for a device it added from a link, or its signed refusal; kept 7 days |
 | `recovery/snapshot` | the admin's recovery snapshot, encrypted with the recovery key |
 | `recovery/outgrown` | a note, encrypted with the recovery key, that a later snapshot outgrew what restore reads; gone once one fits again |

@@ -22,7 +22,7 @@ use crate::{
         keyring::KeyHistory,
         link::{
             ANSWER_LIFETIME_MS, LINK_CODE_LIFETIME_MS, LinkCode, LinkRequest, LinkSecrets, Platform, Token,
-            check_choices, make_check, open_link_request,
+            check_choices, make_check, open_link_request, request_key_hash,
         },
     },
     ops::{Op, now_ms},
@@ -154,6 +154,7 @@ impl Workspace {
             )
             .await?;
         let code = self.link_code(&secrets, links.request_url, links.answer_url)?;
+        self.post_request_key(&secrets).await?;
         let encoded = code.encode()?;
         self.open_link(code, secrets)?;
         Ok(encoded)
@@ -161,12 +162,23 @@ impl Workspace {
 
     /// A link code without presigned links, since in-memory buckets can't sign.
     #[cfg(test)]
-    pub(crate) fn create_test_link_code(&self) -> Result<LinkCode> {
+    pub(crate) async fn create_test_link_code(&self) -> Result<LinkCode> {
         self.ensure_may_link()?;
         let secrets = LinkSecrets::new()?;
         let code = self.link_code(&secrets, String::new(), String::new())?;
+        self.post_request_key(&secrets).await?;
         self.open_link(code.clone(), secrets)?;
         Ok(code)
+    }
+
+    /// Puts the code's one-time key in its answer slot, for the new device:
+    /// the code holds only its hash.
+    async fn post_request_key(&self, secrets: &LinkSecrets) -> Result<()> {
+        let key = Answer::RequestKey(secrets.request_public_key().to_vec()).encode()?;
+        self.bucket()
+            .put_link_slot(&secrets.token(), "answer", key)
+            .await
+            .context("can't put the link code's key in the workspace's storage")
     }
 
     /// Shows `code` from now on; the one it replaces still works until it
@@ -258,7 +270,7 @@ impl Workspace {
             expires_ms: now_ms()? + LINK_CODE_LIFETIME_MS,
             request_url,
             answer_url,
-            request_key: secrets.request_public_key().to_vec(),
+            request_key_hash: request_key_hash(secrets.request_public_key()),
         })
     }
 

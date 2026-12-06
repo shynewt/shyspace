@@ -33,6 +33,20 @@ struct NewDevice {
 
 /// A new device in `dir` asking to be linked through `code`.
 async fn ask_through(code: &LinkCode, dir: &std::path::Path, bucket: &Bucket) -> NewDevice {
+    let posted_key = posted_key(bucket, code).await;
+    ask_with(code, &posted_key, dir, bucket).await
+}
+
+/// The code's one-time key, as a new device reads it before the code is used.
+async fn posted_key(bucket: &Bucket, code: &LinkCode) -> Vec<u8> {
+    let Answer::RequestKey(key) = answer(bucket, code).await else {
+        panic!("the code's key is up until a request opens");
+    };
+    key
+}
+
+/// A new device asking through `code`, sealing to a key it read earlier.
+async fn ask_with(code: &LinkCode, posted_key: &[u8], dir: &std::path::Path, bucket: &Bucket) -> NewDevice {
     let link = DeviceLink {
         workspace_id: code.workspace_id.clone(),
         workspace_name: code.workspace_name.clone(),
@@ -45,7 +59,11 @@ async fn ask_through(code: &LinkCode, dir: &std::path::Path, bucket: &Bucket) ->
         .link_request(code, &device_request, Platform::Linux)
         .unwrap();
     bucket
-        .put_link_slot(&code.token, "request", seal_link_request(code, &request).unwrap())
+        .put_link_slot(
+            &code.token,
+            "request",
+            seal_link_request(code, posted_key, &request).unwrap(),
+        )
         .await
         .unwrap();
     NewDevice {
@@ -73,7 +91,7 @@ async fn code_on(new: &NewDevice, bucket: &Bucket, code: &LinkCode) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_linked_with_a_code_reads_at_once_and_is_added_by_the_admins_app() {
     let (root, bucket, admin, bob) = admin_and_bob().await;
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
     let new = ask_through(&code, &root.path().join("phone"), &bucket).await;
 
     let shown = bob.pending_link().await.unwrap().unwrap();
@@ -119,12 +137,14 @@ async fn a_device_linked_with_a_code_reads_at_once_and_is_added_by_the_admins_ap
 #[tokio::test(flavor = "multi_thread")]
 async fn a_code_answers_one_request_only() {
     let (root, bucket, _admin, bob) = admin_and_bob().await;
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
+    let read_early = posted_key(&bucket, &code).await;
     let first = ask_through(&code, &root.path().join("phone"), &bucket).await;
     let shown = bob.pending_link().await.unwrap().unwrap();
 
-    // Another device puts its request in the slot afterwards.
-    let _second = ask_through(&code, &root.path().join("intruder"), &bucket).await;
+    // Another device, which read the key early, puts its request in the
+    // slot afterwards.
+    let _second = ask_with(&code, &read_early, &root.path().join("intruder"), &bucket).await;
 
     assert_eq!(bob.pending_link().await.unwrap().unwrap(), shown);
     assert!(shown.choices.contains(&code_on(&first, &bucket, &code).await));
@@ -133,7 +153,7 @@ async fn a_code_answers_one_request_only() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_choices_stay_the_same_while_the_check_is_open() {
     let (root, bucket, _admin, bob) = admin_and_bob().await;
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
     let new = ask_through(&code, &root.path().join("phone"), &bucket).await;
 
     let shown = bob.pending_link().await.unwrap().unwrap();
@@ -148,7 +168,7 @@ async fn the_choices_stay_the_same_while_the_check_is_open() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_wrong_pick_ends_the_link_and_spends_the_code() {
     let (root, bucket, _admin, bob) = admin_and_bob().await;
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
     let new = ask_through(&code, &root.path().join("phone"), &bucket).await;
     let shown = bob.pending_link().await.unwrap().unwrap();
     let real = code_on(&new, &bucket, &code).await;
@@ -170,7 +190,7 @@ async fn a_wrong_pick_ends_the_link_and_spends_the_code() {
 #[tokio::test(flavor = "multi_thread")]
 async fn junk_in_the_request_slot_is_ignored_and_the_real_request_still_works() {
     let (root, bucket, _admin, bob) = admin_and_bob().await;
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
     bucket
         .put_link_slot(&code.token, "request", b"junk".to_vec())
         .await
@@ -184,7 +204,7 @@ async fn junk_in_the_request_slot_is_ignored_and_the_real_request_still_works() 
 #[tokio::test(flavor = "multi_thread")]
 async fn none_of_these_ends_the_link_and_spends_the_code() {
     let (root, bucket, _admin, bob) = admin_and_bob().await;
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
     let new = ask_through(&code, &root.path().join("phone"), &bucket).await;
     bob.pending_link().await.unwrap().unwrap();
     let real = code_on(&new, &bucket, &code).await;
@@ -214,7 +234,7 @@ async fn linking_is_refused_before_any_code_when_the_person_has_five_devices() {
     }
     sync_all(&[&admin, &bob]).await;
 
-    let refused = format!("{:#}", bob.create_test_link_code().unwrap_err());
+    let refused = format!("{:#}", bob.create_test_link_code().await.unwrap_err());
 
     assert!(refused.contains("already have 5 devices"), "{refused}");
     assert!(bob.pending_link().await.unwrap().is_none());
@@ -242,7 +262,7 @@ async fn handed_over(
     dir: &std::path::Path,
     bucket: &Bucket,
 ) -> (LinkCode, DeviceLinking<BucketLinkMailbox>) {
-    let code = voucher.create_test_link_code().unwrap();
+    let code = voucher.create_test_link_code().await.unwrap();
     let linking = begin_linking(&code, dir, bucket).await;
     voucher.pending_link().await.unwrap().unwrap();
     let Some(CheckOnNewDevice::Code(shown)) = linking.check_now().await.unwrap() else {
@@ -414,7 +434,7 @@ async fn a_new_device_links_from_its_own_side_and_keeps_what_it_typed_while_read
     admin.send_message(&general, "before the link", None).unwrap();
     sync_all(&[&admin, &bob]).await;
     let dir = root.path().join("phone");
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
     let mut linking = begin_linking(&code, &dir, &bucket).await;
     let cancel = JoinCancel::new();
 
@@ -480,7 +500,7 @@ async fn a_new_device_links_from_its_own_side_and_keeps_what_it_typed_while_read
 async fn a_signed_refusal_wipes_both_stores_on_the_new_device() {
     let (root, bucket, admin, bob) = admin_and_bob().await;
     let dir = root.path().join("phone");
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
     let mut linking = begin_linking(&code, &dir, &bucket).await;
     let cancel = JoinCancel::new();
     bob.pending_link().await.unwrap().unwrap();
@@ -523,7 +543,7 @@ async fn a_signed_refusal_wipes_both_stores_on_the_new_device() {
 async fn an_outcome_the_admin_did_not_sign_wipes_nothing() {
     let (root, bucket, _admin, bob) = admin_and_bob().await;
     let dir = root.path().join("phone");
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
     let mut linking = begin_linking(&code, &dir, &bucket).await;
     let cancel = JoinCancel::new();
     bob.pending_link().await.unwrap().unwrap();
@@ -564,22 +584,12 @@ async fn an_outcome_the_admin_did_not_sign_wipes_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_device_whose_code_someone_else_used_is_told_so() {
     let (root, bucket, _admin, bob) = admin_and_bob().await;
-    let code = bob.create_test_link_code().unwrap();
-    let _first = ask_through(&code, &root.path().join("intruder"), &bucket).await;
+    let code = bob.create_test_link_code().await.unwrap();
+    let linking = begin_linking(&code, &root.path().join("phone"), &bucket).await;
+    // The intruder's request came after this device's, so it is the one in
+    // the slot when the person's device opens it.
+    let _intruder = ask_through(&code, &root.path().join("intruder"), &bucket).await;
     bob.pending_link().await.unwrap().unwrap();
-    let mailbox = BucketLinkMailbox {
-        bucket: bucket.clone(),
-        token: code.token,
-    };
-    // The intruder's request was opened first; this device's comes after.
-    let linking = DeviceLinking::begin_with(
-        data_dir(&root.path().join("phone")),
-        code.clone(),
-        Platform::Linux,
-        mailbox,
-    )
-    .await
-    .unwrap();
 
     assert_eq!(
         linking.check_now().await.unwrap(),
@@ -587,10 +597,32 @@ async fn a_new_device_whose_code_someone_else_used_is_told_so() {
     );
 }
 
+/// A device that starts only once the code was used finds its key gone,
+/// and is told who used it before it keeps anything.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_device_starting_after_someone_else_used_its_code_is_told_so() {
+    let (root, bucket, _admin, bob) = admin_and_bob().await;
+    let dir = root.path().join("phone");
+    let code = bob.create_test_link_code().await.unwrap();
+    let _intruder = ask_through(&code, &root.path().join("intruder"), &bucket).await;
+    bob.pending_link().await.unwrap().unwrap();
+    let mailbox = BucketLinkMailbox {
+        bucket: bucket.clone(),
+        token: code.token,
+    };
+
+    let refused = DeviceLinking::begin_with(data_dir(&dir), code.clone(), Platform::Linux, mailbox).await;
+
+    let refused = format!("{:#}", refused.err().expect("refused"));
+    assert!(refused.contains("Someone else used this code"), "{refused}");
+    assert!(!linking_store_of(&dir).exists());
+    assert_enrollment_gone(&dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn junk_in_the_answer_slot_does_not_end_the_link() {
     let (root, bucket, _admin, bob) = admin_and_bob().await;
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
     let linking = begin_linking(&code, &root.path().join("phone"), &bucket).await;
     bucket
         .put_link_slot(&code.token, "answer", b"junk".to_vec())
@@ -1171,7 +1203,7 @@ async fn a_device_still_linking_can_be_removed_from_another_of_your_devices() {
 async fn the_new_device_is_told_when_the_person_picks_another_number() {
     let (root, bucket, _admin, bob) = admin_and_bob().await;
     let dir = root.path().join("phone");
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
     let mut linking = begin_linking(&code, &dir, &bucket).await;
     let choices = bob.pending_link().await.unwrap().unwrap().choices;
     let Some(CheckOnNewDevice::Code(shown)) = linking.check_now().await.unwrap() else {
@@ -1196,7 +1228,7 @@ async fn the_new_device_is_told_when_the_person_picks_another_number() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_for_another_device_is_ignored() {
     let (root, bucket, _admin, bob) = admin_and_bob().await;
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
     let linking = begin_linking(&code, &root.path().join("phone"), &bucket).await;
     let stranger = iroh::SecretKey::generate().public();
     let stop = crate::membership::handover::SignedStop::sign(&bob.inner.identity, &code, &stranger).unwrap();
@@ -1230,7 +1262,7 @@ async fn links_already_added_do_not_count_twice_before_a_new_code() {
     sync_all(&[&admin, &bob, &other]).await;
 
     assert!(
-        bob.create_test_link_code().is_ok(),
+        bob.create_test_link_code().await.is_ok(),
         "four devices and nothing waiting"
     );
 }
@@ -1263,7 +1295,7 @@ async fn a_refused_link_counts_as_a_try_but_not_as_a_device() {
     assert!(bob.state().store.pending_links().unwrap()[0].is_refused);
 
     assert!(
-        bob.create_test_link_code().is_ok(),
+        bob.create_test_link_code().await.is_ok(),
         "four devices, the refused link not one"
     );
 }
@@ -1284,7 +1316,7 @@ async fn a_link_waiting_for_the_admins_app_counts_as_a_device() {
     sync_all(&[&admin, &bob]).await;
     let (_code, _linking) = handed_over(&bob, &root.path().join("waiting"), &bucket).await;
 
-    let refused = format!("{:#}", bob.create_test_link_code().unwrap_err());
+    let refused = format!("{:#}", bob.create_test_link_code().await.unwrap_err());
 
     assert!(refused.contains("already have 5 devices"), "{refused}");
 }
@@ -1309,7 +1341,7 @@ async fn five_links_today_refuse_a_sixth_code() {
         bob.sync().await;
     }
 
-    let refused = format!("{:#}", bob.create_test_link_code().unwrap_err());
+    let refused = format!("{:#}", bob.create_test_link_code().await.unwrap_err());
 
     assert!(refused.contains("linked several devices today"), "{refused}");
 }
@@ -1487,7 +1519,7 @@ async fn a_linking_store_does_not_open_as_a_members_workspace() {
 #[tokio::test(flavor = "multi_thread")]
 async fn confirming_after_the_answer_link_ran_out_asks_for_nothing() {
     let (root, bucket, _admin, bob) = admin_and_bob().await;
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
     let linking = begin_linking(&code, &root.path().join("phone"), &bucket).await;
     bob.pending_link().await.unwrap().unwrap();
     let Some(CheckOnNewDevice::Code(shown)) = linking.check_now().await.unwrap() else {
@@ -1506,7 +1538,7 @@ async fn confirming_after_the_answer_link_ran_out_asks_for_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_check_that_failed_to_go_up_is_put_up_again() {
     let (root, bucket, _admin, bob) = admin_and_bob().await;
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
     let linking = begin_linking(&code, &root.path().join("phone"), &bucket).await;
     let writable = bob.bucket();
     *bob.inner.bucket.write().unwrap() =
@@ -1614,7 +1646,7 @@ async fn a_new_link_waits_for_the_last_ones_store_to_close() {
     let (_code, linking, reading) = reading_device(&bob, &dir, &bucket).await;
     let kept_by_the_app = reading.clone();
     linking.cancel(Some(reading)).await.unwrap();
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
     let mailbox = BucketLinkMailbox {
         bucket: bucket.clone(),
         token: code.token,
@@ -1660,13 +1692,13 @@ async fn a_new_link_waits_for_the_last_ones_store_to_close() {
 async fn the_delete_armed_for_one_link_leaves_a_newer_one_alone() {
     let (root, bucket, _admin, bob) = admin_and_bob().await;
     let dir = root.path().join("phone");
-    let first = bob.create_test_link_code().unwrap();
+    let first = bob.create_test_link_code().await.unwrap();
     begin_linking(&first, &dir, &bucket)
         .await
         .cancel(None)
         .await
         .unwrap();
-    let second = bob.create_test_link_code().unwrap();
+    let second = bob.create_test_link_code().await.unwrap();
     let linking = begin_linking(&second, &dir, &bucket).await;
 
     data_dir(&dir)
@@ -1683,10 +1715,10 @@ async fn the_delete_armed_for_one_link_leaves_a_newer_one_alone() {
     ));
 }
 
-/// A mailbox whose first fetches fail, as when the storage can't be reached.
+/// A mailbox whose next fetches fail, as when the storage can't be reached.
 struct FlakyMailbox {
     inner: BucketLinkMailbox,
-    failures_left: std::sync::atomic::AtomicUsize,
+    failures_left: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl JoinMailbox for FlakyMailbox {
@@ -1710,18 +1742,20 @@ impl JoinMailbox for FlakyMailbox {
 async fn a_failed_fetch_while_waiting_for_the_check_is_retried() {
     let (root, bucket, _admin, bob) = admin_and_bob().await;
     let dir = root.path().join("phone");
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
     let mailbox = FlakyMailbox {
         inner: BucketLinkMailbox {
             bucket: bucket.clone(),
             token: code.token,
         },
-        failures_left: std::sync::atomic::AtomicUsize::new(1),
+        failures_left: std::sync::Arc::default(),
     };
+    let failures_left = mailbox.failures_left.clone();
     let mut linking = DeviceLinking::begin_with(data_dir(&dir), code, Platform::Linux, mailbox)
         .await
         .unwrap();
     bob.pending_link().await.unwrap().unwrap();
+    failures_left.store(1, std::sync::atomic::Ordering::SeqCst);
 
     let check = linking.wait_for_check(&JoinCancel::new()).await.unwrap();
 
@@ -1842,7 +1876,7 @@ async fn five_refused_tries_today_refuse_a_sixth_code() {
             .all(|link| link.is_refused)
     );
 
-    let refused = format!("{:#}", bob.create_test_link_code().unwrap_err());
+    let refused = format!("{:#}", bob.create_test_link_code().await.unwrap_err());
 
     assert!(refused.contains("linked several devices today"), "{refused}");
 }
@@ -1852,7 +1886,7 @@ async fn five_refused_tries_today_refuse_a_sixth_code() {
 async fn a_linking_store_is_not_created_over() {
     let (root, bucket, _admin, bob) = admin_and_bob().await;
     let dir = root.path().join("phone");
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
     drop(begin_linking(&code, &dir, &bucket).await);
 
     let created = Workspace::create_with(
@@ -1878,7 +1912,7 @@ async fn a_linking_store_is_not_created_over() {
 async fn a_linking_store_is_not_joined_into() {
     let (root, bucket, admin, bob) = admin_and_bob().await;
     let dir = root.path().join("phone");
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
     drop(begin_linking(&code, &dir, &bucket).await);
     let invite = admin
         .create_test_invite("phone", std::time::Duration::from_secs(600))
@@ -1912,10 +1946,10 @@ async fn a_linking_store_is_not_joined_into() {
 async fn a_code_someone_else_used_wipes_the_new_devices_stores() {
     let (root, bucket, _admin, bob) = admin_and_bob().await;
     let dir = root.path().join("phone");
-    let code = bob.create_test_link_code().unwrap();
-    let _first = ask_through(&code, &root.path().join("intruder"), &bucket).await;
-    bob.pending_link().await.unwrap().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
     let mut linking = begin_linking(&code, &dir, &bucket).await;
+    let _intruder = ask_through(&code, &root.path().join("intruder"), &bucket).await;
+    bob.pending_link().await.unwrap().unwrap();
 
     let Err(error) = linking.wait_for_check(&JoinCancel::new()).await else {
         panic!("someone else used the code");
@@ -1933,7 +1967,7 @@ async fn a_code_someone_else_used_wipes_the_new_devices_stores() {
 async fn a_code_that_ran_out_before_the_check_wipes_the_new_devices_stores() {
     let (root, bucket, _admin, bob) = admin_and_bob().await;
     let dir = root.path().join("phone");
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
     let mut linking = begin_linking(&code, &dir, &bucket).await;
     linking.age_code(crate::membership::link::LINK_CODE_LIFETIME_MS);
 
@@ -1952,7 +1986,7 @@ async fn a_code_that_ran_out_before_the_check_wipes_the_new_devices_stores() {
 async fn a_restarted_link_whose_code_ran_out_before_the_check_is_wiped() {
     let (root, bucket, _admin, bob) = admin_and_bob().await;
     let dir = root.path().join("phone");
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
     drop(begin_linking(&code, &dir, &bucket).await);
     let Some(ResumedLink::Waiting(mut linking)) = resume(&dir, &bucket).await.unwrap() else {
         panic!("the link waits for its check");
@@ -1976,7 +2010,7 @@ async fn a_restarted_link_whose_code_ran_out_before_the_check_is_wiped() {
 async fn a_hand_over_that_never_came_in_time_wipes_the_new_devices_stores() {
     let (root, bucket, _admin, bob) = admin_and_bob().await;
     let dir = root.path().join("phone");
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
     let mut linking = begin_linking(&code, &dir, &bucket).await;
     linking.age_code(crate::membership::link::ANSWER_LIFETIME_MS);
 
@@ -2020,7 +2054,7 @@ async fn cancelling_a_wait_wipes_both_stores() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_voucher_can_tell_when_the_device_it_linked_is_added() {
     let (root, bucket, admin, bob) = admin_and_bob().await;
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
     let linking = begin_linking(&code, &root.path().join("phone"), &bucket).await;
     bob.pending_link().await.unwrap().unwrap();
     let Some(CheckOnNewDevice::Code(shown)) = linking.check_now().await.unwrap() else {
@@ -2084,7 +2118,7 @@ async fn a_linked_device_holds_the_admins_history_fold_before_and_after_it_joins
         let _carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
         sync_all(&[&admin, &bob]).await;
         let device = app_on_new_device(root.path(), &bucket);
-        let code = bob.create_test_link_code().unwrap();
+        let code = bob.create_test_link_code().await.unwrap();
         let CheckOnNewDevice::Code(shown) = begin_in_app(&device, &bob, &code).await else {
             panic!("the number to show");
         };
@@ -2109,7 +2143,7 @@ async fn the_app_shows_the_reading_workspace_then_the_real_one_in_its_place() {
     within(async {
         let (root, bucket, admin, bob) = admin_and_bob().await;
         let device = app_on_new_device(root.path(), &bucket);
-        let code = bob.create_test_link_code().unwrap();
+        let code = bob.create_test_link_code().await.unwrap();
 
         let CheckOnNewDevice::Code(shown) = begin_in_app(&device, &bob, &code).await else {
             panic!("the number to show");
@@ -2143,7 +2177,7 @@ async fn stopping_a_link_in_the_app_closes_the_reading_workspace_and_wipes() {
     within(async {
         let (root, bucket, _admin, bob) = admin_and_bob().await;
         let device = app_on_new_device(root.path(), &bucket);
-        let code = bob.create_test_link_code().unwrap();
+        let code = bob.create_test_link_code().await.unwrap();
         let CheckOnNewDevice::Code(shown) = begin_in_app(&device, &bob, &code).await else {
             panic!("the number to show");
         };
@@ -2173,7 +2207,7 @@ async fn stopping_a_link_in_the_app_closes_the_reading_workspace_and_wipes() {
 async fn the_app_picks_a_reading_link_up_after_a_restart() {
     within(async {
         let (root, bucket, admin, bob) = admin_and_bob().await;
-        let code = bob.create_test_link_code().unwrap();
+        let code = bob.create_test_link_code().await.unwrap();
         {
             let device = app_on_new_device(root.path(), &bucket);
             let CheckOnNewDevice::Code(shown) = begin_in_app(&device, &bob, &code).await else {
@@ -2204,7 +2238,7 @@ async fn the_app_picks_a_reading_link_up_after_a_restart() {
 async fn the_rail_lists_a_reading_workspace_as_reading_until_it_joins() {
     within(async {
         let (root, bucket, admin, bob) = admin_and_bob().await;
-        let code = bob.create_test_link_code().unwrap();
+        let code = bob.create_test_link_code().await.unwrap();
         let rail = |device: &crate::workspaces::Workspaces| -> Vec<(String, bool)> {
             device
                 .rail()
@@ -2255,7 +2289,7 @@ async fn the_apps_link_steps_refuse_clearly_out_of_turn() {
         let nothing = device.cancel_link().await.err().unwrap();
         assert!(format!("{nothing:#}").contains("no link to stop"), "{nothing:#}");
 
-        let code = bob.create_test_link_code().unwrap();
+        let code = bob.create_test_link_code().await.unwrap();
         let CheckOnNewDevice::Code(_) = begin_in_app(&device, &bob, &code).await else {
             panic!("the number to show");
         };
@@ -2264,7 +2298,7 @@ async fn the_apps_link_steps_refuse_clearly_out_of_turn() {
             format!("{not_yet:#}").contains("isn't reading yet"),
             "{not_yet:#}"
         );
-        let second = bob.create_test_link_code().unwrap().encode().unwrap();
+        let second = bob.create_test_link_code().await.unwrap().encode().unwrap();
         let busy = device.begin_link(&second, Platform::Linux).await.err().unwrap();
         assert!(format!("{busy:#}").contains("already linking"), "{busy:#}");
         assert!(
@@ -2322,7 +2356,7 @@ async fn early_waits_called_again_after_the_hand_over_touch_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pasted_link_code_is_read_without_contacting_anything() {
     let (_root, _bucket, _admin, bob) = admin_and_bob().await;
-    let mut code = bob.create_test_link_code().unwrap();
+    let mut code = bob.create_test_link_code().await.unwrap();
     let encoded = code.encode().unwrap();
     let wrapped = wrap_as_pasted(&encoded);
 
@@ -2359,7 +2393,7 @@ async fn the_app_takes_a_code_wrapped_across_lines() {
     within(async {
         let (root, bucket, _admin, bob) = admin_and_bob().await;
         let device = app_on_new_device(root.path(), &bucket);
-        let code = bob.create_test_link_code().unwrap();
+        let code = bob.create_test_link_code().await.unwrap();
 
         let check = begin_pasted_in_app(&device, &bob, &wrap_as_pasted(&code.encode().unwrap())).await;
 
@@ -2500,7 +2534,7 @@ async fn the_app_shows_the_joined_workspace_by_the_time_reading_closed_arrives()
     within(async {
         let (root, bucket, admin, bob) = admin_and_bob().await;
         let device = app_on_new_device(root.path(), &bucket);
-        let code = bob.create_test_link_code().unwrap();
+        let code = bob.create_test_link_code().await.unwrap();
         let CheckOnNewDevice::Code(shown) = begin_in_app(&device, &bob, &code).await else {
             panic!("the number to show");
         };
@@ -2548,7 +2582,7 @@ async fn read_through(
     device: &std::sync::Arc<crate::workspaces::Workspaces>,
     voucher: &Workspace,
 ) -> LinkCode {
-    let code = voucher.create_test_link_code().unwrap();
+    let code = voucher.create_test_link_code().await.unwrap();
     let CheckOnNewDevice::Code(shown) = begin_in_app(device, voucher, &code).await else {
         panic!("the number to show");
     };
@@ -2685,7 +2719,7 @@ async fn a_new_link_is_refused_while_one_is_on_disk() {
             drop(device);
         }
         let device = app_on_new_device(root.path(), &bucket);
-        let other = bob.create_test_link_code().unwrap().encode().unwrap();
+        let other = bob.create_test_link_code().await.unwrap().encode().unwrap();
 
         let refused = device.begin_link(&other, Platform::Linux).await.err().unwrap();
 
@@ -2704,7 +2738,7 @@ async fn a_new_link_is_refused_while_one_is_on_disk() {
 async fn a_link_picked_up_while_waiting_shows_its_number_again() {
     within(async {
         let (root, bucket, _admin, bob) = admin_and_bob().await;
-        let code = bob.create_test_link_code().unwrap();
+        let code = bob.create_test_link_code().await.unwrap();
         let shown = {
             let device = app_on_new_device(root.path(), &bucket);
             let CheckOnNewDevice::Code(shown) = begin_in_app(&device, &bob, &code).await else {
@@ -2730,7 +2764,7 @@ async fn a_running_step_is_said_and_can_be_stopped() {
     within(async {
         let (root, bucket, _admin, bob) = admin_and_bob().await;
         let device = app_on_new_device(root.path(), &bucket);
-        let code = bob.create_test_link_code().unwrap();
+        let code = bob.create_test_link_code().await.unwrap();
         begin_in_app(&device, &bob, &code).await;
         let waiting = {
             let device = device.clone();
@@ -2828,7 +2862,7 @@ fn hold_steps(
 async fn a_link_picked_up_with_its_storage_out_of_reach_is_kept() {
     within(async {
         let (root, bucket, _admin, bob) = admin_and_bob().await;
-        let code = bob.create_test_link_code().unwrap();
+        let code = bob.create_test_link_code().await.unwrap();
         let shown = {
             let device = app_on_new_device(root.path(), &bucket);
             let CheckOnNewDevice::Code(shown) = begin_in_app(&device, &bob, &code).await else {
@@ -2865,7 +2899,7 @@ async fn a_link_picked_up_with_its_storage_out_of_reach_is_kept() {
 async fn a_link_picked_up_after_someone_else_used_its_code_is_wiped_and_says_so() {
     within(async {
         let (root, bucket, _admin, bob) = admin_and_bob().await;
-        let code = bob.create_test_link_code().unwrap();
+        let code = bob.create_test_link_code().await.unwrap();
         {
             let device = app_on_new_device(root.path(), &bucket);
             let begun = {
@@ -2900,7 +2934,7 @@ async fn only_the_same_code_joins_a_beginning_link() {
     within(async {
         let (root, bucket, admin, bob) = admin_and_bob().await;
         let device = app_on_new_device(root.path(), &bucket);
-        let code = bob.create_test_link_code().unwrap();
+        let code = bob.create_test_link_code().await.unwrap();
         let begin = |device: std::sync::Arc<crate::workspaces::Workspaces>| {
             let pasted = code.encode().unwrap();
             tokio::spawn(async move { device.begin_link(&pasted, Platform::Linux).await })
@@ -2909,7 +2943,7 @@ async fn only_the_same_code_joins_a_beginning_link() {
         until_requested(&bucket, &code).await;
         let again = begin(device.clone());
 
-        let other = admin.create_test_link_code().unwrap().encode().unwrap();
+        let other = admin.create_test_link_code().await.unwrap().encode().unwrap();
         let busy = device.begin_link(&other, Platform::Linux).await.err().unwrap();
 
         assert!(format!("{busy:#}").contains("busy"), "{busy:#}");
@@ -2930,7 +2964,7 @@ async fn a_step_ending_as_the_link_stops_is_stopped_too() {
         let (root, bucket, admin, bob) = admin_and_bob().await;
         let device = app_on_new_device(root.path(), &bucket);
         let (reached, release) = hold_steps(&device);
-        let code = bob.create_test_link_code().unwrap();
+        let code = bob.create_test_link_code().await.unwrap();
         let begun = {
             let device = device.clone();
             let pasted = code.encode().unwrap();
@@ -2944,7 +2978,7 @@ async fn a_step_ending_as_the_link_stops_is_stopped_too() {
             tokio::spawn(async move { device.cancel_link().await })
         };
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        let other = admin.create_test_link_code().unwrap().encode().unwrap();
+        let other = admin.create_test_link_code().await.unwrap().encode().unwrap();
         let busy = device.begin_link(&other, Platform::Linux).await.err().unwrap();
         assert!(format!("{busy:#}").contains("busy"), "{busy:#}");
         release.add_permits(10);
@@ -3001,7 +3035,7 @@ async fn a_stop_just_after_the_device_was_added_says_it_joined() {
 async fn closing_the_app_during_a_wait_keeps_the_link_for_the_next_start() {
     within(async {
         let (root, bucket, _admin, bob) = admin_and_bob().await;
-        let code = bob.create_test_link_code().unwrap();
+        let code = bob.create_test_link_code().await.unwrap();
         let closed = app_on_new_device(root.path(), &bucket);
         let CheckOnNewDevice::Code(shown) = begin_in_app(&closed, &bob, &code).await else {
             panic!("the number to show");
@@ -3045,7 +3079,7 @@ async fn a_step_that_panics_leaves_a_link_to_pick_up() {
     within(async {
         let (root, bucket, _admin, bob) = admin_and_bob().await;
         let device = app_on_new_device(root.path(), &bucket);
-        let code = bob.create_test_link_code().unwrap();
+        let code = bob.create_test_link_code().await.unwrap();
         let CheckOnNewDevice::Code(shown) = begin_in_app(&device, &bob, &code).await else {
             panic!("the number to show");
         };
@@ -3072,7 +3106,7 @@ async fn a_request_that_could_not_go_up_leaves_nothing_and_the_same_code_works_a
         let (root, bucket, _admin, bob) = admin_and_bob().await;
         let device = app_on_new_device(root.path(), &bucket);
         device.change_test_link_hooks(|hooks| hooks.post_failures = 1);
-        let code = bob.create_test_link_code().unwrap();
+        let code = bob.create_test_link_code().await.unwrap();
 
         let failed = device
             .begin_link(&code.encode().unwrap(), Platform::Linux)
@@ -3117,7 +3151,7 @@ async fn a_link_picked_up_after_a_panic_while_reading_is_listed_once() {
 async fn a_link_picked_up_before_its_request_was_opened_says_so_and_asks_again() {
     within(async {
         let (root, bucket, _admin, bob) = admin_and_bob().await;
-        let code = bob.create_test_link_code().unwrap();
+        let code = bob.create_test_link_code().await.unwrap();
         {
             let device = app_on_new_device(root.path(), &bucket);
             let begun = {
@@ -3155,7 +3189,7 @@ async fn a_stop_meeting_the_app_closing_says_the_link_was_put_aside() {
     within(async {
         let (root, bucket, _admin, bob) = admin_and_bob().await;
         let device = app_on_new_device(root.path(), &bucket);
-        let code = bob.create_test_link_code().unwrap();
+        let code = bob.create_test_link_code().await.unwrap();
         let (reached, _release) = hold_steps(&device);
         let begun = {
             let device = device.clone();
@@ -3188,7 +3222,7 @@ async fn a_stop_meeting_the_app_closing_says_the_link_was_put_aside() {
 async fn the_app_can_tell_whether_a_link_is_in_progress() {
     within(async {
         let (root, bucket, _admin, bob) = admin_and_bob().await;
-        let code = bob.create_test_link_code().unwrap();
+        let code = bob.create_test_link_code().await.unwrap();
         {
             let device = app_on_new_device(root.path(), &bucket);
             assert!(!device.has_link_in_progress().unwrap());
@@ -3233,7 +3267,7 @@ async fn a_reading_device_reads_its_inbox_and_device_notices_without_error() {
 async fn a_code_with_swapped_admin_keys_never_shows_a_number() {
     within(async {
         let (root, bucket, _admin, bob) = admin_and_bob().await;
-        let code = bob.create_test_link_code().unwrap();
+        let code = bob.create_test_link_code().await.unwrap();
         let swapped = LinkCode {
             admin: iroh::SecretKey::generate().public(),
             admin_mls_key: vec![7; 32],
@@ -3248,18 +3282,19 @@ async fn a_code_with_swapped_admin_keys_never_shows_a_number() {
     .await;
 }
 
-/// Someone who saw the code got their request opened first, and the person
-/// tapped a number without looking: the voucher hands over to them. The real
-/// new device must still be told someone else used the code.
+/// Someone who saw the code put their request in after the real device's,
+/// so theirs is the one opened, and the person tapped a number without
+/// looking: the voucher hands over to them. The real new device must still
+/// be told someone else used the code.
 async fn handed_over_to_an_intruder(
     root: &std::path::Path,
     bucket: &Bucket,
     bob: &Workspace,
 ) -> DeviceLinking<BucketLinkMailbox> {
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
+    let real = begin_linking(&code, &root.join("phone"), bucket).await;
     let intruder = ask_through(&code, &root.join("intruder"), bucket).await;
     bob.pending_link().await.unwrap().unwrap();
-    let real = begin_linking(&code, &root.join("phone"), bucket).await;
     let blind_tap = code_on(&intruder, bucket, &code).await;
     bob.confirm_link(&blind_tap).await.unwrap();
     real
@@ -3310,7 +3345,7 @@ async fn a_hand_over_the_voucher_did_not_sign_is_ignored() {
     within(async {
         let (root, bucket, _admin, bob) = admin_and_bob().await;
         let dir = root.path().join("phone");
-        let code = bob.create_test_link_code().unwrap();
+        let code = bob.create_test_link_code().await.unwrap();
         let linking = begin_linking(&code, &dir, &bucket).await;
         bob.pending_link().await.unwrap().unwrap();
         let forged = crate::membership::handover::forged_handover_for_test(&code, &linking.request_device());
@@ -3460,7 +3495,7 @@ async fn a_link_whose_voucher_is_removed_in_the_same_pass_is_refused() {
 async fn a_check_landing_after_a_stop_puts_the_stop_back() {
     within(async {
         let (root, bucket, _admin, bob) = admin_and_bob().await;
-        let code = bob.create_test_link_code().unwrap();
+        let code = bob.create_test_link_code().await.unwrap();
         let linking = begin_linking(&code, &root.path().join("phone"), &bucket).await;
         bob.pending_link().await.unwrap().unwrap();
         let check = bucket
@@ -3487,7 +3522,7 @@ async fn a_check_landing_after_a_stop_puts_the_stop_back() {
 async fn a_confirmation_that_fails_tells_the_new_device_the_link_stopped() {
     within(async {
         let (root, bucket, _admin, bob) = admin_and_bob().await;
-        let code = bob.create_test_link_code().unwrap();
+        let code = bob.create_test_link_code().await.unwrap();
         let linking = begin_linking(&code, &root.path().join("phone"), &bucket).await;
         bob.pending_link().await.unwrap().unwrap();
         let Some(CheckOnNewDevice::Code(shown)) = linking.check_now().await.unwrap() else {
@@ -3511,7 +3546,7 @@ async fn a_voucher_removed_while_confirming_is_not_linked_and_finishing() {
         let (root, bucket, admin, bob) = admin_and_bob().await;
         let laptop = link_device(&admin, &bob, &root.path().join("laptop"), &bucket).await;
         sync_all(&[&admin, &bob, &laptop]).await;
-        let code = laptop.create_test_link_code().unwrap();
+        let code = laptop.create_test_link_code().await.unwrap();
         let linking = begin_linking(&code, &root.path().join("phone"), &bucket).await;
         laptop.pending_link().await.unwrap().unwrap();
         let Some(CheckOnNewDevice::Code(shown)) = linking.check_now().await.unwrap() else {
@@ -3539,8 +3574,8 @@ async fn a_voucher_removed_while_confirming_is_not_linked_and_finishing() {
 async fn the_code_before_a_renewal_still_links_until_it_runs_out() {
     within(async {
         let (root, bucket, _admin, bob) = admin_and_bob().await;
-        let old = bob.create_test_link_code().unwrap();
-        let _renewed = bob.create_test_link_code().unwrap();
+        let old = bob.create_test_link_code().await.unwrap();
+        let _renewed = bob.create_test_link_code().await.unwrap();
         let linking = begin_linking(&old, &root.path().join("phone"), &bucket).await;
 
         bob.pending_link()
@@ -3562,7 +3597,7 @@ async fn the_code_before_a_renewal_still_links_until_it_runs_out() {
 async fn a_code_that_ran_out_says_so_by_type() {
     within(async {
         let (_root, _bucket, _admin, bob) = admin_and_bob().await;
-        bob.create_test_link_code().unwrap();
+        bob.create_test_link_code().await.unwrap();
         bob.age_open_link(crate::membership::link::LINK_CODE_LIFETIME_MS + 1);
 
         let ran_out = bob.pending_link().await.unwrap_err();
@@ -3583,8 +3618,8 @@ async fn a_code_that_ran_out_says_so_by_type() {
 async fn junk_in_the_old_codes_slot_leaves_the_shown_code_working() {
     within(async {
         let (root, bucket, _admin, bob) = admin_and_bob().await;
-        let old = bob.create_test_link_code().unwrap();
-        let shown = bob.create_test_link_code().unwrap();
+        let old = bob.create_test_link_code().await.unwrap();
+        let shown = bob.create_test_link_code().await.unwrap();
         bucket
             .put_link_slot(&old.token, "request", b"junk".to_vec())
             .await
@@ -3611,8 +3646,8 @@ async fn junk_in_the_old_codes_slot_leaves_the_shown_code_working() {
 async fn junk_in_the_shown_codes_slot_leaves_the_old_code_working() {
     within(async {
         let (root, bucket, _admin, bob) = admin_and_bob().await;
-        let old = bob.create_test_link_code().unwrap();
-        let shown = bob.create_test_link_code().unwrap();
+        let old = bob.create_test_link_code().await.unwrap();
+        let shown = bob.create_test_link_code().await.unwrap();
         bucket
             .put_link_slot(&shown.token, "request", b"junk".to_vec())
             .await

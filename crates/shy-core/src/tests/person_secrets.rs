@@ -260,7 +260,7 @@ async fn a_person_whose_first_device_is_gone_reaches_new_channels_and_dms() {
 async fn a_reading_device_before_its_add_gets_no_person_secret() {
     let (root, bucket, _admin, bob) = admin_and_bob().await;
     let device = super::linking::app_on_new_device(root.path(), &bucket);
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
     let crate::workspace::CheckOnNewDevice::Code(shown) =
         super::linking::begin_in_app(&device, &bob, &code).await
     else {

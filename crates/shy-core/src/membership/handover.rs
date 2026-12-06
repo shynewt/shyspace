@@ -47,10 +47,12 @@ pub struct SealedHandover {
     signature: Vec<u8>,
 }
 
-/// What the voucher writes to a code's answer slot: first the check, then
-/// the hand-over in its place.
+/// What the voucher writes to a code's answer slot: first the one-time key
+/// the code names by its hash, then the check, then the hand-over, each in
+/// the last one's place.
 #[derive(Serialize, Deserialize)]
 pub enum Answer {
+    RequestKey(Vec<u8>),
     Check(SignedCheck),
     Handover(SealedHandover),
     /// The person picked another number or "None of these": the link is

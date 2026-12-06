@@ -1035,7 +1035,7 @@ async fn a_device_not_added_yet_is_told_it_can_join_calls_once_added() {
     let (root, bucket, _admin, bob) = admin_and_bob().await;
     let general = channel_id(&bob, "general");
     let device = super::linking::app_on_new_device(root.path(), &bucket);
-    let code = bob.create_test_link_code().unwrap();
+    let code = bob.create_test_link_code().await.unwrap();
     let crate::workspace::CheckOnNewDevice::Code(shown) =
         super::linking::begin_in_app(&device, &bob, &code).await
     else {

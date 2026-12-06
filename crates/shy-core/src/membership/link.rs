@@ -27,6 +27,7 @@ const LINK_CODE: CodeKind = CodeKind {
     unrecognised: "not a shyspace link code",
 };
 const NONCE_CONTEXT: &str = "shyspace link nonce v1";
+const REQUEST_KEY_CONTEXT: &str = "shyspace link request key v1";
 const REQUEST_INFO_DOMAIN: &str = "shyspace link request v1";
 const HANDOVER_KEY_LABEL: &str = "shyspace link handover key v1";
 const CHECK_LABEL: &str = "shyspace link check v1";
@@ -63,6 +64,13 @@ impl LinkSecrets {
     }
 }
 
+/// What a link code holds in place of the voucher's one-time key, which
+/// would make the code too long for a QR code. The voucher posts the key in
+/// the code's answer slot.
+pub fn request_key_hash(key: &[u8]) -> [u8; 32] {
+    blake3::derive_key(REQUEST_KEY_CONTEXT, key)
+}
+
 fn token_of(nonce: &[u8; 32]) -> Token {
     let digest = blake3::derive_key(NONCE_CONTEXT, nonce);
     digest[..16].try_into().expect("a 32-byte digest has 16 bytes")
@@ -83,7 +91,7 @@ pub struct LinkCode {
     pub expires_ms: i64,
     pub request_url: String,
     pub answer_url: String,
-    pub request_key: Vec<u8>,
+    pub request_key_hash: [u8; 32],
 }
 
 /// Never prints the presigned links, so a stray `{:?}` can't hand someone
@@ -121,12 +129,7 @@ impl LinkCode {
             .collect();
         let payload = LINK_CODE.payload(&compact)?;
         let bytes = URL_SAFE_NO_PAD.decode(payload).context("link code is damaged")?;
-        let code: Self = postcard::from_bytes(&bytes).context("link code is damaged")?;
-        ensure!(
-            is_valid_sealing_public_key(&code.request_key),
-            "link code is damaged"
-        );
-        Ok(code)
+        postcard::from_bytes(&bytes).context("link code is damaged")
     }
 
     pub fn is_expired(&self, now_ms: i64) -> bool {
@@ -211,10 +214,16 @@ struct SealedRequest {
     ciphertext: Vec<u8>,
 }
 
-pub fn seal_link_request(code: &LinkCode, request: &LinkRequest) -> Result<Vec<u8>> {
+/// Seals `request` to the one-time key posted for `code`, once the key is
+/// the one the code names: someone with the bucket keys can't swap in theirs.
+pub fn seal_link_request(code: &LinkCode, posted_key: &[u8], request: &LinkRequest) -> Result<Vec<u8>> {
+    ensure!(
+        request_key_hash(posted_key) == code.request_key_hash,
+        "This code's key in storage isn't the one the code names. Show a new code on your other device."
+    );
     let plaintext = Zeroizing::new(postcard::to_stdvec(request)?);
     let sealed = RustCrypto::default()
-        .hpke_seal(HPKE, &code.request_key, &code.request_info()?, &[], &plaintext)
+        .hpke_seal(HPKE, posted_key, &code.request_info()?, &[], &plaintext)
         .map_err(|error| anyhow!("sealing the link request: {error:?}"))?;
     Ok(postcard::to_stdvec(&SealedRequest {
         kem_output: sealed.kem_output.as_slice().to_vec(),
@@ -421,7 +430,7 @@ pub(crate) mod tests {
             expires_ms: 1_000,
             request_url: "https://bucket/request".into(),
             answer_url: "https://bucket/answer".into(),
-            request_key: secrets.request_public_key().to_vec(),
+            request_key_hash: request_key_hash(secrets.request_public_key()),
         };
         Voucher {
             identity,
@@ -478,7 +487,12 @@ pub(crate) mod tests {
     fn both_screens_show_the_same_code_for_the_request_the_voucher_opened() {
         let voucher = voucher();
         let device = new_device(&voucher.code);
-        let sealed = seal_link_request(&voucher.code, &device.request).unwrap();
+        let sealed = seal_link_request(
+            &voucher.code,
+            voucher.secrets.request_public_key(),
+            &device.request,
+        )
+        .unwrap();
 
         let opened = open_link_request(&voucher.code, &voucher.secrets, &sealed).unwrap();
         let (check, on_voucher) =
@@ -509,7 +523,12 @@ pub(crate) mod tests {
     fn a_request_opens_only_for_its_code() {
         let voucher = voucher();
         let device = new_device(&voucher.code);
-        let sealed = seal_link_request(&voucher.code, &device.request).unwrap();
+        let sealed = seal_link_request(
+            &voucher.code,
+            voucher.secrets.request_public_key(),
+            &device.request,
+        )
+        .unwrap();
 
         let other_token = LinkCode {
             token: [9; 16],
@@ -532,11 +551,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_request_is_sealed_only_to_the_key_its_code_names() {
+        let voucher = voucher();
+        let device = new_device(&voucher.code);
+        let swapped = LinkSecrets::new().unwrap();
+
+        assert!(seal_link_request(&voucher.code, swapped.request_public_key(), &device.request).is_err());
+        let sealed = seal_link_request(
+            &voucher.code,
+            voucher.secrets.request_public_key(),
+            &device.request,
+        )
+        .unwrap();
+        assert_eq!(
+            open_link_request(&voucher.code, &voucher.secrets, &sealed).unwrap(),
+            device.request
+        );
+    }
+
+    #[test]
     fn a_request_whose_one_time_key_its_device_did_not_sign_is_refused() {
         let voucher = voucher();
         let mut device = new_device(&voucher.code);
         device.request.handover_key = new_sealing_key_pair().unwrap().public;
-        let sealed = seal_link_request(&voucher.code, &device.request).unwrap();
+        let sealed = seal_link_request(
+            &voucher.code,
+            voucher.secrets.request_public_key(),
+            &device.request,
+        )
+        .unwrap();
 
         assert!(open_link_request(&voucher.code, &voucher.secrets, &sealed).is_err());
     }

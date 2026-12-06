@@ -995,7 +995,7 @@ async fn a_code_counts_links_waiting_on_the_persons_other_devices() {
     let mut laptops = Forger::new(&laptop);
     let _waiting = ask_to_link(&laptop, &mut laptops, &root.path().join("watch"), &bob).await;
 
-    let refused = bob.create_test_link_code().unwrap_err();
+    let refused = bob.create_test_link_code().await.unwrap_err();
 
     assert!(format!("{refused:#}").contains("5 devices"), "{refused:#}");
 }
@@ -1014,7 +1014,7 @@ async fn a_code_counts_the_days_tries_from_the_persons_other_devices() {
             .unwrap();
     }
 
-    let refused = bob.create_test_link_code().unwrap_err();
+    let refused = bob.create_test_link_code().await.unwrap_err();
 
     assert!(format!("{refused:#}").contains("today"), "{refused:#}");
 }
@@ -1108,7 +1108,10 @@ async fn a_link_asked_to_be_removed_stops_counting_before_a_code() {
     sync_all(&[&admin, &bob, &laptop, &phone, &tablet]).await;
     let mut laptops = Forger::new(&laptop);
     let refused = ask_to_link(&laptop, &mut laptops, &root.path().join("watch"), &bob).await;
-    assert!(bob.create_test_link_code().is_err(), "counted while it waits");
+    assert!(
+        bob.create_test_link_code().await.is_err(),
+        "counted while it waits"
+    );
 
     bob.remove_my_device(&crate::views::member_id(&refused.device))
         .await
@@ -1120,7 +1123,7 @@ async fn a_link_asked_to_be_removed_stops_counting_before_a_code() {
             .iter()
             .any(|device| device.id == crate::views::member_id(&refused.device))
     );
-    assert!(bob.create_test_link_code().is_ok());
+    assert!(bob.create_test_link_code().await.is_ok());
 }
 
 /// The group rejecting a device's key package is the device's fault: the
