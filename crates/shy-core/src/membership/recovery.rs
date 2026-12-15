@@ -44,6 +44,9 @@ const UPLOADED_GENERATION_META: &str = "recovery_uploaded_generation";
 const OVERSIZED_GENERATION_META: &str = "recovery_oversized_generation";
 /// How large the last snapshot was, uploaded or not.
 const SNAPSHOT_BYTES_META: &str = "recovery_snapshot_bytes";
+/// The epoch of the last snapshot uploaded, or of the note saying it
+/// outgrew the kit: commits leaving earlier epochs may be in the bucket.
+const SNAPSHOT_EPOCH_META: &str = "recovery_snapshot_epoch";
 
 const SNAPSHOT_KEY_CONTEXT: &str = "shyspace recovery snapshot v2";
 const OUTGROWN_KEY_CONTEXT: &str = "shyspace recovery outgrown v1";
@@ -308,16 +311,35 @@ impl Workspace {
             };
             let note = seal_outgrown(&recovery_key, &self.inner.config.workspace_id, &outgrown)?;
             self.bucket().put_recovery_outgrown(note).await?;
-            return self
-                .state()
-                .store
-                .set_meta(OVERSIZED_GENERATION_META, &generation_taken.to_be_bytes());
+            return self.record_snapshot_taken(OVERSIZED_GENERATION_META, generation_taken, epoch);
         }
         self.bucket().put_recovery_snapshot(sealed).await?;
         self.bucket().delete_recovery_outgrown().await?;
-        self.state()
-            .store
-            .set_meta(UPLOADED_GENERATION_META, &generation_taken.to_be_bytes())
+        self.record_snapshot_taken(UPLOADED_GENERATION_META, generation_taken, epoch)
+    }
+
+    fn record_snapshot_taken(&self, generation_meta: &str, generation_taken: u64, epoch: u64) -> Result<()> {
+        self.state().store.atomically(|store| {
+            store.set_meta(SNAPSHOT_EPOCH_META, &epoch.to_be_bytes())?;
+            store.set_meta(generation_meta, &generation_taken.to_be_bytes())
+        })
+    }
+
+    /// The commits that may be in the bucket, by the epoch they leave:
+    /// those before the epoch the last recovery snapshot covers (uploaded,
+    /// or too large and noted as outgrown), or all of them (`None`) on a
+    /// device with no recovery kit.
+    pub(crate) fn commits_the_snapshot_covers(store: &crate::storage::Store) -> Result<Option<u64>> {
+        if store.meta(RECOVERY_KEY_META)?.is_none() {
+            return Ok(None);
+        }
+        let Some(bytes) = store.meta(SNAPSHOT_EPOCH_META)? else {
+            return Ok(Some(0));
+        };
+        let bytes: [u8; 8] = bytes
+            .try_into()
+            .map_err(|_| anyhow!("the stored recovery snapshot epoch is corrupt"))?;
+        Ok(Some(u64::from_be_bytes(bytes)))
     }
 
     fn take_snapshot(&self, epoch: u64) -> Result<Snapshot> {

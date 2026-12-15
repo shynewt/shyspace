@@ -199,7 +199,7 @@ pub fn start_cancellable_join(
     )
 }
 
-fn start_join_with(
+pub fn start_join_with(
     invite: Invite,
     dir: &Path,
     bucket: &Bucket,

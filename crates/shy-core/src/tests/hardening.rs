@@ -7435,6 +7435,163 @@ async fn approve_with_a_failed_merge(
     (token, joining)
 }
 
+/// Makes the admin's removal of `carol` fail partway (a full disk), at the
+/// merge or, after it, at the settle, then lets writes through again.
+async fn remove_with_a_late_finish(admin: &Workspace, carol: &Workspace, is_merge_failing: bool) {
+    match is_merge_failing {
+        true => fail_mls_writes(admin, MERGES_FIRST_WRITE),
+        false => fail_epoch_key_writes(admin),
+    }
+    assert!(admin.remove_member(&carol.my_id()).await.is_err());
+    match is_merge_failing {
+        true => allow_mls_writes(admin),
+        false => allow_epoch_key_writes(admin),
+    }
+}
+
+/// A commit finished at a later pass goes up at that pass, even a quick
+/// one, not at the next slow pass ten minutes on, so members follow it at
+/// once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_finished_at_a_later_pass_goes_up_at_that_pass() {
+    for is_merge_failing in [false, true] {
+        let (root, bucket, admin, bob) = admin_and_bob().await;
+        let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+        sync_all(&[&admin, &bob, &carol]).await;
+        // Starts the interval of the slow duties, which put back missing
+        // commits.
+        admin.check().await;
+        remove_with_a_late_finish(&admin, &carol, is_merge_failing).await;
+
+        admin.check().await;
+        bob.sync().await;
+
+        assert_eq!(
+            epoch_of(&bob),
+            epoch_of(&admin),
+            "merge failing: {is_merge_failing}"
+        );
+        assert!(!bob.state().mls.is_member(&carol.me()).unwrap());
+    }
+}
+
+/// A commit finished late by the admin's next change goes up with that
+/// change's own commit, so members can follow both.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_finished_by_the_next_change_goes_up_with_it() {
+    for is_merge_failing in [false, true] {
+        let (root, bucket, admin, bob) = admin_and_bob().await;
+        let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+        sync_all(&[&admin, &bob, &carol]).await;
+        remove_with_a_late_finish(&admin, &carol, is_merge_failing).await;
+
+        let (_phone, phone) = begin_link(&bob, &root.path().join("phone")).await;
+        admin
+            .add_device(&phone.key_package, &phone.binding, &vouch(&bob, &phone))
+            .await
+            .unwrap();
+        bob.sync().await;
+
+        assert_eq!(
+            epoch_of(&bob),
+            epoch_of(&admin),
+            "merge failing: {is_merge_failing}"
+        );
+        assert!(!bob.state().mls.is_member(&carol.me()).unwrap());
+        assert!(bob.state().mls.is_member(&phone.device).unwrap());
+    }
+}
+
+/// A commit finished at a later pass never goes up before the recovery
+/// snapshot that covers it, not even at a slow pass, and goes up at the
+/// first pass whose snapshot does: a restore from an older snapshot would
+/// split the group.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_finished_late_waits_for_the_snapshot_that_covers_it() {
+    for is_merge_failing in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let (store, bucket, admin, _bob, carol) = on_a_flaky_store(root.path()).await;
+        admin.recovery_kit().await.unwrap();
+        admin.check().await;
+        let from_epoch = epoch_of(&admin);
+        remove_with_a_late_finish(&admin, &carol, is_merge_failing).await;
+        *store.refuse_puts_under.lock().unwrap() = Some("recovery/".to_owned());
+
+        admin.check().await;
+        admin.make_slow_duties_due();
+        admin.check().await;
+        assert!(
+            bucket.commit(from_epoch).await.unwrap().is_none(),
+            "merge failing: {is_merge_failing}"
+        );
+
+        *store.refuse_puts_under.lock().unwrap() = None;
+        admin.check().await;
+        assert!(
+            bucket.commit(from_epoch).await.unwrap().is_some(),
+            "merge failing: {is_merge_failing}"
+        );
+    }
+}
+
+/// Re-uploading commits puts up only those the last recovery snapshot
+/// covers, whatever finished since: an epoch finished outside the sync
+/// lock, after a pass refreshed the snapshot and before it re-uploads
+/// commits, waits for the next snapshot, and goes up at the next quick
+/// pass.
+#[tokio::test(flavor = "multi_thread")]
+async fn commits_go_back_up_only_as_far_as_the_snapshot_covers() {
+    let root = tempfile::tempdir().unwrap();
+    let (_store, bucket, admin, _bob, carol) = on_a_flaky_store(root.path()).await;
+    admin.recovery_kit().await.unwrap();
+    // Starts the interval of the slow duties, so the last pass is a quick
+    // one.
+    admin.check().await;
+    let from_epoch = epoch_of(&admin);
+    remove_with_a_late_finish(&admin, &carol, false).await;
+
+    admin.finish_unsettled_epoch().unwrap();
+    admin.republish_commits().await.unwrap();
+    assert!(bucket.commit(from_epoch).await.unwrap().is_none());
+
+    admin.check().await;
+    assert!(bucket.commit(from_epoch).await.unwrap().is_some());
+}
+
+/// A change that went through isn't reported as failed because putting
+/// back an earlier commit finished late failed: the next pass does that.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_succeeds_when_a_late_commit_cant_go_up_with_it() {
+    let root = tempfile::tempdir().unwrap();
+    let (store, bucket, admin, bob, carol) = on_a_flaky_store(root.path()).await;
+    let invite = admin
+        .create_test_invite("Dave", Duration::from_secs(600))
+        .unwrap();
+    let token = invite.token.clone();
+    let joining = start_join_with(
+        invite,
+        &root.path().join("dave"),
+        &bucket,
+        "Dave",
+        false,
+        crate::JoinCancel::new(),
+        Networking::Offline.into(),
+    );
+    wait_for_request(&admin, &token).await;
+    let from_epoch = epoch_of(&admin);
+    remove_with_a_late_finish(&admin, &carol, false).await;
+    *store.fail_next_list_under.lock().unwrap() = Some("mls/commit".to_owned());
+
+    admin.approve_invite(&token).await.unwrap();
+
+    let dave = joining.await.unwrap().unwrap();
+    assert!(admin.current_members().unwrap().contains(&dave.me()));
+    assert!(bucket.commit(from_epoch).await.unwrap().is_none());
+    admin.check().await;
+    bob.sync().await;
+    assert_eq!(epoch_of(&bob), epoch_of(&admin));
+}
+
 /// A removal whose merge or settle failed (a full disk) says it finishes
 /// later, and the pass that finishes it tells the screens the members
 /// changed.

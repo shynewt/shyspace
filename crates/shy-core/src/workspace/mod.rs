@@ -361,6 +361,10 @@ pub(crate) struct Inner {
     pub last_slow_duties: Mutex<Option<tokio::time::Instant>>,
     /// The version of each commit slot we last found right.
     pub verified_commits: Mutex<std::collections::HashMap<u64, String>>,
+    /// Whether one of the admin's commits whose merge or settle failed was
+    /// finished since, too late for its own change to upload it. In memory
+    /// only: a restart's first sweep puts back every missing commit.
+    pub has_late_commit: std::sync::atomic::AtomicBool,
     /// What we held of each unfinished removed member's log when we last
     /// read it, so a check reads again only once something new came.
     pub removal_reads: Mutex<std::collections::HashMap<PublicKey, u64>>,

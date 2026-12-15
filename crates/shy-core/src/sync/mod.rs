@@ -515,8 +515,9 @@ impl Workspace {
             // commit must never be in the bucket before the snapshot that
             // covers it), and fork proofs before reading, so ops proved
             // forked never apply.
-            let repaired = match is_slow_due && has_snapshot {
-                true => self.republish_commits().await,
+            let repaired = match has_snapshot {
+                true if is_slow_due => self.republish_commits().await,
+                true => self.publish_late_commits().await,
                 false => Ok(()),
             };
             let shared_forks = match is_slow_due {

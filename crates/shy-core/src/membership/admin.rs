@@ -986,6 +986,12 @@ impl Workspace {
         }
         self.bucket().put_commit(from_epoch, signed).await?;
         self.nudge_peers().await;
+        // Taking the lock for this commit may have finished an earlier one,
+        // which the snapshot just refreshed covers too. Failing here doesn't
+        // undo this change: the next pass tries again.
+        if let Err(error) = self.publish_late_commits().await {
+            warn!("an earlier commit finished late goes up at the next pass: {error:#}");
+        }
         Ok(())
     }
 }

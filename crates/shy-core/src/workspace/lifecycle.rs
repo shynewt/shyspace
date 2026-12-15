@@ -692,6 +692,7 @@ impl Workspace {
                 page_sent: Mutex::default(),
                 last_slow_duties: Mutex::new(None),
                 verified_commits: Mutex::new(std::collections::HashMap::new()),
+                has_late_commit: std::sync::atomic::AtomicBool::new(false),
                 removal_reads: Mutex::new(std::collections::HashMap::new()),
                 seen_heads: Mutex::new(std::collections::HashMap::new()),
                 confirmed_head_seq: Default::default(),

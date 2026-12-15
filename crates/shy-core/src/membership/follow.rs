@@ -1,5 +1,7 @@
 //! Members apply the admin's commits, in epoch order, as they appear.
 
+use std::sync::atomic::Ordering;
+
 use anyhow::{Context, Result, ensure};
 use tracing::warn;
 
@@ -52,6 +54,9 @@ impl Workspace {
             (is_finished, sealed)
         };
         if is_finished {
+            if self.is_admin() {
+                self.inner.has_late_commit.store(true, Ordering::SeqCst);
+            }
             self.emit(Change::Members);
         }
         if sealed? {
@@ -178,14 +183,49 @@ impl Workspace {
     /// is written over: anyone with the bucket keys can put an object there
     /// that a plain GET is refused, to keep members from following.
     pub(crate) async fn republish_commits(&self) -> Result<()> {
+        // Before the commits are read, so one finished meanwhile is put up
+        // by a later pass.
+        let had_late_commit = self.inner.has_late_commit.swap(false, Ordering::SeqCst);
+        let republished = self.republish_known_commits().await;
+        let is_still_due = match &republished {
+            Ok(is_holding_back) => *is_holding_back,
+            Err(_) => had_late_commit,
+        };
+        if is_still_due {
+            self.inner.has_late_commit.store(true, Ordering::SeqCst);
+        }
+        republished.map(|_| ())
+    }
+
+    /// Puts up the admin's commits finished too late for their own change
+    /// to upload, and nudges peers to follow them. Only once the recovery
+    /// snapshot that covers them is up.
+    pub(crate) async fn publish_late_commits(&self) -> Result<()> {
+        if !self.inner.has_late_commit.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.republish_commits().await?;
+        self.nudge_peers().await;
+        Ok(())
+    }
+
+    /// Returns whether it held back a commit the last recovery snapshot
+    /// doesn't cover yet.
+    async fn republish_known_commits(&self) -> Result<bool> {
         // Only commits this device has left behind: a saved one that MLS then
         // refused must never be written back over the admin's repair.
-        let records = {
+        // Nor any the last recovery snapshot doesn't cover yet, whatever
+        // finished since it was taken: a restore from it would split the
+        // group.
+        let (records, is_holding_back) = {
             let state = self.state();
             let current = state.mls.epoch()?;
+            let covered = Workspace::commits_the_snapshot_covers(&state.store)?;
             let mut records = state.store.commit_records()?;
-            records.retain(|(from_epoch, _)| *from_epoch < current);
-            records
+            records.retain(|(from_epoch, _)| {
+                *from_epoch < current && covered.is_none_or(|covered| *from_epoch < covered)
+            });
+            (records, covered.is_some_and(|covered| covered < current))
         };
         let listed: std::collections::HashMap<u64, String> =
             self.bucket().listed_commits().await?.into_iter().collect();
@@ -213,7 +253,7 @@ impl Workspace {
                 _ => self.bucket().put_commit(from_epoch, signed).await?,
             }
         }
-        Ok(())
+        Ok(is_holding_back)
     }
 
     fn verified_commits(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<u64, String>> {
