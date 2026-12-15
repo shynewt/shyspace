@@ -176,6 +176,37 @@ async fn a_removed_member_closes_its_network_without_restarting() {
     assert_eq!(bob.status().peers, 0);
 }
 
+/// The admin's connections take a new member at once and drop a removed
+/// one at once, not at the admin's next sync pass, which in the background
+/// can be minutes away.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_admins_connections_follow_membership_without_waiting_for_a_pass() {
+    let root = tempfile::tempdir().unwrap();
+    let bucket = memory_bucket();
+    let admin = Workspace::create_with(
+        &data_dir(&root.path().join("ada")),
+        TEST_WORKSPACE_ID.into(),
+        "Acme",
+        crate::Profile {
+            name: "Ada",
+            is_bot: false,
+        },
+        test_bucket_config(),
+        connector(&bucket),
+        Networking::Online,
+    )
+    .await
+    .unwrap();
+    admin.set_cadence(crate::sync::Cadence::Background);
+    let net = admin.net().expect("the admin opened online");
+
+    let bob = join(&admin, &root.path().join("bob"), &bucket, "Bob", false).await;
+    assert!(net.admits(&bob.me()), "Bob is let in once approved");
+
+    admin.remove_member(&bob.my_id()).await.unwrap();
+    assert!(!net.admits(&bob.me()), "Bob is cut off once removed");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn reopening_keeps_state_and_keys() {
     let root = tempfile::tempdir().unwrap();

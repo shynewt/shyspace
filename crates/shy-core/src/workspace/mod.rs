@@ -524,8 +524,10 @@ impl Workspace {
         self.inner.events.subscribe()
     }
 
+    /// Never called holding the state lock: the hooks read the state.
     pub(crate) fn emit(&self, change: Change) {
         self.on_storage_changed(&change);
+        self.on_members_changed(&change);
         // No subscribers is fine: nobody is looking at the views right now.
         let _ = self.inner.events.send(change);
     }

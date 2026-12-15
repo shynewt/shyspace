@@ -9,7 +9,7 @@ use anyhow::Result;
 use iroh::PublicKey;
 use tracing::warn;
 
-use crate::{ops::now_ms, transport::bucket::PeerAnnouncement, workspace::Workspace};
+use crate::{ops::now_ms, transport::bucket::PeerAnnouncement, views::Change, workspace::Workspace};
 
 /// How often a member online for long re-announces itself.
 pub(crate) const ANNOUNCE_EVERY_MS: i64 = 6 * 60 * 60 * 1000;
@@ -43,6 +43,16 @@ impl Workspace {
             net.set_members(&self.current_members()?);
         }
         Ok(())
+    }
+
+    /// Lets new members in and cuts removed ones off at once, rather than
+    /// at the next pass, which in the background can be minutes away.
+    pub(crate) fn on_members_changed(&self, change: &Change) {
+        if *change == Change::Members
+            && let Err(error) = self.refresh_gossip_members()
+        {
+            warn!("the connections follow the members at the next pass: {error:#}");
+        }
     }
 
     /// Connects to members who seem to be around (see `peers_to_dial`).

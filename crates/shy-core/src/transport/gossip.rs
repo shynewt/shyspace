@@ -270,6 +270,11 @@ impl Net {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn admits(&self, peer: &PublicKey) -> bool {
+        self.members_only.is_member(peer)
+    }
+
     pub fn neighbors(&self) -> usize {
         self.neighbors.load(Ordering::Relaxed)
     }
