@@ -5468,12 +5468,87 @@ mod storage_key_handoff {
     async fn a_member_asking_again_and_again_is_answered_once_a_minute() {
         let provider = Provider::new();
         let (_root, admin, bob, carol) = admin_bob_carol(&provider).await;
+        let request = carol.key_request().unwrap();
 
-        assert!(bob.may_answer_key_request(&carol.me()));
-        assert!(!bob.may_answer_key_request(&carol.me()));
+        assert!(bob.rationed_key_answer(&carol.me(), &request).unwrap().is_some());
+        assert!(bob.rationed_key_answer(&carol.me(), &request).unwrap().is_none());
         assert!(
-            bob.may_answer_key_request(&admin.me()),
+            bob.rationed_key_answer(&admin.me(), &request).unwrap().is_some(),
             "others are still answered"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_members_other_device_shares_their_ration() {
+        let (root, bucket, admin, bob) = admin_and_bob().await;
+        let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
+        let request = bob.key_request().unwrap();
+
+        assert!(admin.rationed_key_answer(&bob.me(), &request).unwrap().is_some());
+        assert!(
+            admin
+                .rationed_key_answer(&phone.me(), &request)
+                .unwrap()
+                .is_none(),
+            "a new device doesn't bring a new ration"
+        );
+    }
+
+    #[test]
+    fn a_member_asking_for_old_commits_again_and_again_is_handed_a_days_worth_at_most() {
+        use crate::sync::{
+            key_handoff::MAX_PAGE_COMMIT_BYTES,
+            key_rations::{ANSWER_EVERY, KeyRations, MAX_COMMIT_BYTES_A_DAY},
+        };
+        let [carol, dave] = [(); 2].map(|()| SecretKey::generate().public());
+        let page_from = |epoch: u64| KeyAnswer::Commits(vec![(epoch, vec![7; MAX_PAGE_COMMIT_BYTES])]);
+        let mut rations = KeyRations::default();
+        let start = tokio::time::Instant::now();
+        let pages_a_day = (MAX_COMMIT_BYTES_A_DAY / MAX_PAGE_COMMIT_BYTES) as u64;
+
+        for epoch in 0..pages_a_day {
+            assert!(rations.may_answer(carol, epoch, start), "page {epoch} follows on");
+            assert!(rations.may_hand_over(carol, &page_from(epoch)));
+        }
+        assert!(
+            !rations.may_answer(carol, pages_a_day, start),
+            "a day's commits were handed over"
+        );
+        assert!(!rations.may_answer(carol, 0, start + ANSWER_EVERY * 60));
+        assert!(rations.may_answer(dave, 0, start), "others keep their own ration");
+        assert!(rations.may_hand_over(dave, &page_from(0)));
+        assert!(
+            !rations.may_answer(dave, 0, start),
+            "asking again from the start isn't the next page"
+        );
+        let late_that_day = start + Duration::from_secs(23 * 60 * 60);
+        let rest_of_the_day = vec![(0, vec![7; MAX_COMMIT_BYTES_A_DAY - MAX_PAGE_COMMIT_BYTES])];
+        assert!(rations.may_answer(dave, 0, late_that_day));
+        assert!(rations.may_hand_over(dave, &KeyAnswer::Commits(rest_of_the_day)));
+        assert!(!rations.may_answer(dave, 0, late_that_day + ANSWER_EVERY));
+
+        let next_day = start + Duration::from_secs(24 * 60 * 60);
+        assert!(rations.may_answer(carol, 0, next_day));
+        assert!(rations.may_hand_over(carol, &page_from(0)));
+        assert!(
+            rations.may_answer(dave, 0, next_day + ANSWER_EVERY),
+            "a day after the first answer, a new day's ration starts"
+        );
+    }
+
+    #[test]
+    fn a_page_that_would_pass_the_days_ration_is_not_handed_over() {
+        use crate::sync::key_rations::{KeyRations, MAX_COMMIT_BYTES_A_DAY};
+        let carol = SecretKey::generate().public();
+        let mut rations = KeyRations::default();
+        let now = tokio::time::Instant::now();
+        let too_much = KeyAnswer::Commits(vec![(0, vec![7; MAX_COMMIT_BYTES_A_DAY + 1])]);
+
+        assert!(rations.may_answer(carol, 0, now));
+        assert!(!rations.may_hand_over(carol, &too_much));
+        assert!(
+            !rations.may_answer(carol, 1, now),
+            "a page refused isn't followed on"
         );
     }
 

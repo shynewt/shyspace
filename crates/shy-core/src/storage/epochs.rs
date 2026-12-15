@@ -281,6 +281,16 @@ impl Store {
         let rows = statement.query_map([first, before], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
+
+    /// The size of each of the admin's commits moving on from `first` up to
+    /// `before`, in order, without reading the commits.
+    pub fn commit_sizes_between(&self, first: u64, before: u64) -> Result<Vec<usize>> {
+        let mut statement = self.db.prepare(
+            "SELECT length(signed) FROM commits WHERE from_epoch >= ? AND from_epoch < ? ORDER BY from_epoch",
+        )?;
+        let rows = statement.query_map([first, before], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
 }
 
 fn to_epoch_key(bytes: Vec<u8>) -> Result<EpochKey> {

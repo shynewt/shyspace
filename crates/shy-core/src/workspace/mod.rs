@@ -367,8 +367,8 @@ pub(crate) struct Inner {
     /// Whom we asked for the storage settings since our key stopped
     /// working; in memory only.
     pub key_round: Mutex<crate::sync::key_handoff::KeyRound>,
-    /// When we last answered each member asking for the storage settings.
-    pub key_answers: Mutex<std::collections::HashMap<PublicKey, tokio::time::Instant>>,
+    /// How much we answered each person asking for the storage settings.
+    pub key_rations: Mutex<crate::sync::key_rations::KeyRations>,
     /// Hashes of join requests the admin refused, so each is logged once.
     pub refused_requests: Mutex<std::collections::HashSet<[u8; 32]>>,
     /// Others' presence, from heartbeats; in memory only.

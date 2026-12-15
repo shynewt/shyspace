@@ -691,7 +691,7 @@ impl Workspace {
                 heard_hints: Mutex::new(std::collections::HashMap::new()),
                 relays: Mutex::new(Default::default()),
                 key_round: Mutex::new(Default::default()),
-                key_answers: Mutex::new(std::collections::HashMap::new()),
+                key_rations: Mutex::default(),
                 refused_requests: Mutex::default(),
                 cadence: Mutex::new(Default::default()),
                 last_dialed_ms: Mutex::new(std::collections::HashMap::new()),

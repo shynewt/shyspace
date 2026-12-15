@@ -16,7 +16,10 @@ use iroh::PublicKey;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 
-use super::receive::{AuthorKey, author_epoch_key};
+use super::{
+    key_rations::KeyRations,
+    receive::{AuthorKey, author_epoch_key},
+};
 use crate::{
     config, crypto,
     membership::follow::CommitOutcome,
@@ -27,18 +30,18 @@ use crate::{
     workspace::Workspace,
 };
 
-/// The most admin commits an answer carries. A device further behind than
-/// this needs a new invite.
+/// The most admin commits a device may lack and still be handed them. A
+/// device further behind needs a new invite.
 pub const MAX_HANDOFF_COMMITS: usize = 64;
-/// The most bytes of commits an answer carries: all 64 for a team of up to
-/// about 215, as an X-Wing commit carries about 1.2 KB per member.
-pub const MAX_HANDOFF_COMMIT_BYTES: usize = 16 * 1024 * 1024;
+/// The most bytes of commits one answer carries, so it reaches a slow link
+/// in time; an asker further behind asks again from where they end. As an
+/// X-Wing commit carries about 1.2 KB per member, one commit fits for a
+/// team of up to about 850.
+pub const MAX_PAGE_COMMIT_BYTES: usize = 1024 * 1024;
 /// Members asked per sync pass, so a pass never waits on everyone.
 const ASKS_PER_PASS: usize = 4;
 /// After asking everyone, how long before asking them all again.
 const ROUND_EVERY: Duration = Duration::from_secs(10 * 60);
-/// How often one member is answered.
-const ANSWER_EVERY: Duration = Duration::from_secs(60);
 
 /// What the asker has: its epoch and when its settings were last changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +58,9 @@ pub enum KeyAnswer {
         commits: Vec<(u64, Vec<u8>)>,
         settings: Envelope,
     },
+    /// The first of the commits the asker lacks, as many as fit in one
+    /// answer; it asks again from where they end.
+    Commits(Vec<(u64, Vec<u8>)>),
     /// Nothing newer than what the asker has, or nothing this member can
     /// hand over (it lacks the commits or the op).
     NothingNewer,
@@ -71,6 +77,7 @@ impl std::fmt::Debug for KeyAnswer {
                 .field("commits", &commits.len())
                 .field("settings_epoch", &settings.epoch)
                 .finish_non_exhaustive(),
+            Self::Commits(commits) => formatter.debug_tuple("Commits").field(&commits.len()).finish(),
             Self::NothingNewer => formatter.write_str("NothingNewer"),
             Self::TooFarBehind => formatter.write_str("TooFarBehind"),
         }
@@ -109,25 +116,57 @@ pub(crate) trait KeyAsker {
 }
 
 impl Workspace {
+    #[cfg(test)]
+    pub(crate) fn key_answer_for(&self, asker: &PublicKey, request: &KeyRequest) -> Result<KeyAnswer> {
+        self.key_answer_within(asker, request, MAX_HANDOFF_COMMITS, MAX_PAGE_COMMIT_BYTES)
+    }
+
     /// The answer for `asker`, a current member whose key stopped working.
     /// Fails for anyone else: membership is read now, not when they
     /// connected, so someone removed since gets nothing.
-    pub(crate) fn key_answer_for(&self, asker: &PublicKey, request: &KeyRequest) -> Result<KeyAnswer> {
-        self.key_answer_within(asker, request, MAX_HANDOFF_COMMITS, MAX_HANDOFF_COMMIT_BYTES)
-    }
-
     pub(crate) fn key_answer_within(
         &self,
         asker: &PublicKey,
         request: &KeyRequest,
         max_commits: usize,
-        max_bytes: usize,
+        max_page_bytes: usize,
     ) -> Result<KeyAnswer> {
         self.ensure_answerable(asker)?;
-        let answer = self.answer_from_store(request, max_commits, max_bytes)?;
+        let answer = self.answer_from_store(request, max_commits, max_page_bytes)?;
         // Again: a commit removing the asker may have applied meanwhile.
         self.ensure_answerable(asker)?;
         Ok(answer)
+    }
+
+    /// The answer for `asker`, if their person's ration allows one now
+    /// (see `key_rations.rs`); `None` when it doesn't.
+    pub(crate) fn rationed_key_answer(
+        &self,
+        asker: &PublicKey,
+        request: &KeyRequest,
+    ) -> Result<Option<KeyAnswer>> {
+        self.rationed_key_answer_within(asker, request, MAX_PAGE_COMMIT_BYTES)
+    }
+
+    pub(crate) fn rationed_key_answer_within(
+        &self,
+        asker: &PublicKey,
+        request: &KeyRequest,
+        max_page_bytes: usize,
+    ) -> Result<Option<KeyAnswer>> {
+        self.ensure_answerable(asker)?;
+        let person = self.state().store.person_of(asker)?;
+        if !self
+            .key_rations()
+            .may_answer(person, request.epoch, tokio::time::Instant::now())
+        {
+            return Ok(None);
+        }
+        let answer = self.key_answer_within(asker, request, MAX_HANDOFF_COMMITS, max_page_bytes)?;
+        Ok(self
+            .key_rations()
+            .may_hand_over(person, &answer)
+            .then_some(answer))
     }
 
     fn ensure_answerable(&self, asker: &PublicKey) -> Result<()> {
@@ -142,7 +181,7 @@ impl Workspace {
         &self,
         request: &KeyRequest,
         max_commits: usize,
-        max_bytes: usize,
+        max_page_bytes: usize,
     ) -> Result<KeyAnswer> {
         let state = self.state();
         let lamport = config::bucket_lamport(&state.store)?;
@@ -156,46 +195,43 @@ impl Workspace {
         if needed > max_commits as u64 {
             return Ok(KeyAnswer::TooFarBehind);
         }
-        let commits = state
-            .store
-            .commit_records_between(request.epoch, settings.epoch)?;
-        if commits.len() as u64 != needed {
+        let sizes = state.store.commit_sizes_between(request.epoch, settings.epoch)?;
+        if sizes.len() as u64 != needed {
             return Ok(KeyAnswer::NothingNewer);
         }
-        if commits.iter().map(|(_, bytes)| bytes.len()).sum::<usize>() > max_bytes {
+        let mut page_bytes = 0;
+        let fitting = sizes
+            .iter()
+            .take_while(|size| {
+                page_bytes += **size;
+                page_bytes <= max_page_bytes
+            })
+            .count();
+        if fitting == 0 && needed > 0 {
             return Ok(KeyAnswer::TooFarBehind);
         }
-        Ok(KeyAnswer::Settings { commits, settings })
+        let commits = state
+            .store
+            .commit_records_between(request.epoch, request.epoch + fitting as u64)?;
+        match fitting as u64 == needed {
+            true => Ok(KeyAnswer::Settings { commits, settings }),
+            false => Ok(KeyAnswer::Commits(commits)),
+        }
     }
 
     /// Takes what a member handed over: the admin's commits first, each
     /// checked as if read from the bucket, then their settings op, applied
     /// only if newer than ours. Returns whether the settings changed.
     pub(crate) fn take_key_answer(&self, answer: KeyAnswer) -> Result<bool> {
-        let KeyAnswer::Settings {
-            mut commits,
-            settings,
-        } = answer
-        else {
+        let KeyAnswer::Settings { commits, settings } = answer else {
             return Ok(false);
         };
         ensure!(
             settings.author == self.inner.config.admin,
             "storage settings from someone other than the admin"
         );
-        commits.sort_by_key(|(from_epoch, _)| *from_epoch);
-        for (from_epoch, bytes) in commits {
-            let epoch = self.state().mls.epoch()?;
-            if from_epoch < epoch {
-                continue;
-            }
-            ensure!(
-                from_epoch == epoch,
-                "a commit is missing before epoch {from_epoch}"
-            );
-            if self.apply_admin_commit(from_epoch, &bytes)? == CommitOutcome::RemovedSelf {
-                return Ok(false);
-            }
+        if self.take_handed_commits(commits)? == CommitOutcome::RemovedSelf {
+            return Ok(false);
         }
         let verified = {
             let state = self.state();
@@ -223,6 +259,57 @@ impl Workspace {
         Ok(is_changed)
     }
 
+    /// Applies the admin's commits a member handed over, in order, each
+    /// checked as if read from the bucket; stops at one removing us.
+    fn take_handed_commits(&self, mut commits: Vec<(u64, Vec<u8>)>) -> Result<CommitOutcome> {
+        commits.sort_by_key(|(from_epoch, _)| *from_epoch);
+        for (from_epoch, bytes) in commits {
+            let epoch = self.state().mls.epoch()?;
+            if from_epoch < epoch {
+                continue;
+            }
+            ensure!(
+                from_epoch == epoch,
+                "a commit is missing before epoch {from_epoch}"
+            );
+            if self.apply_admin_commit(from_epoch, &bytes)? == CommitOutcome::RemovedSelf {
+                return Ok(CommitOutcome::RemovedSelf);
+            }
+        }
+        Ok(CommitOutcome::MovedOn)
+    }
+
+    /// Asks `member` for the settings, taking each page of commits it hands
+    /// over and asking again from where the page ends, for at most the
+    /// commits an answer may lead through. The member counts as answered
+    /// once it answers at all; a commit removing us ends the asking with
+    /// nothing to take.
+    async fn ask_past_pages(&self, asker: &impl KeyAsker, member: PublicKey) -> Result<KeyAnswer> {
+        let first_epoch = self.state().mls.epoch()?;
+        loop {
+            let request = self.key_request()?;
+            ensure!(
+                request.epoch.saturating_sub(first_epoch) <= MAX_HANDOFF_COMMITS as u64,
+                "pages of commits past what an answer may lead through"
+            );
+            let answer = asker.ask(member, request).await?;
+            self.key_round().answered.insert(member);
+            let KeyAnswer::Commits(commits) = answer else {
+                return Ok(answer);
+            };
+            let taken = self
+                .take_handed_commits(commits)
+                .inspect_err(|error| warn!("ignoring commits from {}: {error:#}", member_id(&member)))?;
+            if taken == CommitOutcome::RemovedSelf {
+                return Ok(KeyAnswer::NothingNewer);
+            }
+            ensure!(
+                self.state().mls.epoch()? > request.epoch,
+                "a page of commits that moves us nowhere"
+            );
+        }
+    }
+
     /// When the bucket refuses our key, asks members who haven't been asked
     /// this round for the current settings, until one works.
     pub(crate) async fn recover_storage_key(&self, asker: &impl KeyAsker) -> Result<KeyState> {
@@ -236,12 +323,8 @@ impl Workspace {
                 break;
             };
             asked_this_pass.insert(member);
-            let request = self.key_request()?;
-            let answer = match asker.ask(member, request).await {
-                Ok(answer) => {
-                    self.key_round().answered.insert(member);
-                    answer
-                }
+            let answer = match self.ask_past_pages(asker, member).await {
+                Ok(answer) => answer,
                 Err(error) => {
                     debug!(
                         "{} couldn't hand over the storage settings: {error:#}",
@@ -336,14 +419,10 @@ impl Workspace {
     /// Answers a member's request off the async threads, as it reads the
     /// store.
     pub(crate) fn answer_key_request(&self, asked: KeyRequestIn) {
-        if !self.may_answer_key_request(&asked.from) {
-            let _ = asked.reply.send(None);
-            return;
-        }
         let workspace = self.clone();
         self.inner.runtime.spawn_blocking(move || {
-            let answer = match workspace.key_answer_for(&asked.from, &asked.request) {
-                Ok(answer) => Some(answer),
+            let answer = match workspace.rationed_key_answer(&asked.from, &asked.request) {
+                Ok(answer) => answer,
                 Err(error) => {
                     debug!(
                         "not handing the storage settings to {}: {error:#}",
@@ -356,21 +435,11 @@ impl Workspace {
         });
     }
 
-    /// Whether `asker` may be answered now: once a minute per member, so
-    /// nobody can keep us reading our store for them.
-    pub(crate) fn may_answer_key_request(&self, asker: &PublicKey) -> bool {
-        let mut answers = self
-            .inner
-            .key_answers
+    fn key_rations(&self) -> std::sync::MutexGuard<'_, KeyRations> {
+        self.inner
+            .key_rations
             .lock()
-            .expect("key answers lock poisoned by an earlier panic");
-        let now = tokio::time::Instant::now();
-        answers.retain(|_, last| now.duration_since(*last) < ANSWER_EVERY);
-        if answers.contains_key(asker) {
-            return false;
-        }
-        answers.insert(*asker, now);
-        true
+            .expect("key rations lock poisoned by an earlier panic")
     }
 
     fn key_round(&self) -> std::sync::MutexGuard<'_, KeyRound> {

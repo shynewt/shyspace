@@ -16,21 +16,22 @@ use iroh::{
     protocol::{AcceptError, ProtocolHandler},
 };
 use tokio::sync::{mpsc, oneshot};
-use tracing::warn;
+use tracing::{debug, warn};
 
 use super::gossip::Incoming;
 use crate::{
     ops::MAX_OP_BYTES,
-    sync::key_handoff::{KeyAnswer, KeyRequest, MAX_HANDOFF_COMMIT_BYTES, MAX_HANDOFF_COMMITS},
+    sync::key_handoff::{KeyAnswer, KeyRequest, MAX_HANDOFF_COMMITS, MAX_PAGE_COMMIT_BYTES},
 };
 
-pub const KEY_HANDOFF_ALPN: &[u8] = b"shyspace/storage-key/1";
+pub const KEY_HANDOFF_ALPN: &[u8] = b"shyspace/storage-key/2";
 /// Two numbers; anything longer is refused unread.
 const MAX_REQUEST_BYTES: usize = 32;
 /// The commits and the settings op an answer may carry, with room for
 /// their framing.
-const MAX_ANSWER_BYTES: usize = MAX_HANDOFF_COMMIT_BYTES + MAX_OP_BYTES + MAX_HANDOFF_COMMITS * 16 + 1024;
-/// How long an asker waits for the whole answer.
+const MAX_ANSWER_BYTES: usize = MAX_PAGE_COMMIT_BYTES + MAX_OP_BYTES + MAX_HANDOFF_COMMITS * 16 + 1024;
+/// How long an asker waits for the whole answer, and the answering device
+/// for it to be read: a page of commits takes 16 s at 64 KiB/s.
 const ASK_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a request may take to arrive, and the workspace to answer it.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
@@ -96,26 +97,24 @@ impl KeyHandoff {
         })
     }
 
-    /// Reads the request, has the workspace decide, and sends its answer.
-    async fn answer(
-        &self,
-        from: PublicKey,
-        send: &mut SendStream,
-        receive: &mut RecvStream,
-    ) -> Result<Option<KeyAnswer>> {
+    /// Reads the request and has the workspace decide on its answer.
+    async fn answer_for(&self, from: PublicKey, receive: &mut RecvStream) -> Result<Option<KeyAnswer>> {
         let bytes = receive.read_to_end(MAX_REQUEST_BYTES).await?;
         let request: KeyRequest = postcard::from_bytes(&bytes)?;
         let (reply, answer) = oneshot::channel();
         self.incoming
             .try_send(Incoming::KeyRequest(KeyRequestIn { from, request, reply }))
             .context("the workspace is busy")?;
-        let Some(answer) = answer.await? else {
-            return Ok(None);
-        };
-        send.write_all(&postcard::to_stdvec(&answer)?).await?;
-        send.finish()?;
-        Ok(Some(answer))
+        Ok(answer.await?)
     }
+}
+
+/// Sends `answer` and waits until the asker has read it and closed.
+async fn send_answer(connection: &Connection, send: &mut SendStream, answer: &KeyAnswer) -> Result<()> {
+    send.write_all(&postcard::to_stdvec(answer)?).await?;
+    send.finish()?;
+    connection.closed().await;
+    Ok(())
 }
 
 impl ProtocolHandler for KeyHandoff {
@@ -130,11 +129,15 @@ impl ProtocolHandler for KeyHandoff {
             connection.close(REFUSED, b"no request");
             return Ok(());
         };
-        let answering = self.answer(connection.remote_id(), &mut send, &mut receive);
+        let answering = self.answer_for(connection.remote_id(), &mut receive);
         let reason: &[u8] = match tokio::time::timeout_at(deadline, answering).await {
-            Ok(Ok(Some(_))) => {
-                // Let the answer reach the asker before closing.
-                let _ = tokio::time::timeout(ANSWER_TIMEOUT, connection.closed()).await;
+            Ok(Ok(Some(answer))) => {
+                let sending = send_answer(&connection, &mut send, &answer);
+                match tokio::time::timeout(ASK_TIMEOUT, sending).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => warn!("couldn't send the storage settings: {error:#}"),
+                    Err(_) => debug!("the asker didn't read the storage settings in time"),
+                }
                 connection.close(ANSWERED, b"answered");
                 return Ok(());
             }

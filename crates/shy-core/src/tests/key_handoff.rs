@@ -13,7 +13,7 @@ use super::{
 use crate::{
     Workspace,
     sync::key_handoff::{
-        KeyAnswer, KeyAsker, KeyRequest, KeyState, MAX_HANDOFF_COMMIT_BYTES, MAX_HANDOFF_COMMITS,
+        KeyAnswer, KeyAsker, KeyRequest, KeyState, MAX_HANDOFF_COMMITS, MAX_PAGE_COMMIT_BYTES,
     },
     views::PresenceState,
 };
@@ -56,7 +56,26 @@ impl KeyAsker for Peers<'_> {
             .iter()
             .find(|peer| peer.me() == member)
             .context("not online")?;
-        peer.key_answer_within(&self.asker, &request, self.max_commits, MAX_HANDOFF_COMMIT_BYTES)
+        peer.key_answer_within(&self.asker, &request, self.max_commits, MAX_PAGE_COMMIT_BYTES)
+    }
+}
+
+/// The one member `asker` can reach, answering as its app would, rationed,
+/// with pages of at most `max_page_bytes`.
+struct RationedPeer<'a> {
+    asker: PublicKey,
+    peer: &'a Workspace,
+    max_page_bytes: usize,
+    times_asked: Mutex<usize>,
+}
+
+impl KeyAsker for RationedPeer<'_> {
+    async fn ask(&self, member: PublicKey, request: KeyRequest) -> Result<KeyAnswer> {
+        anyhow::ensure!(member == self.peer.me(), "not online");
+        *self.times_asked.lock().unwrap() += 1;
+        self.peer
+            .rationed_key_answer_within(&self.asker, &request, self.max_page_bytes)?
+            .context("not answered")
     }
 }
 
@@ -306,6 +325,66 @@ async fn a_member_too_far_behind_is_told_so_instead_of_handed_everything() {
         bob.key_answer_for(&dave.me(), &request).unwrap(),
         KeyAnswer::Settings { commits, .. } if commits.len() == 2
     ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_behind_by_more_than_one_answer_carries_gets_the_commits_page_by_page() {
+    let provider = Provider::new();
+    let (root, admin, bob, carol) = admin_bob_carol(&provider).await;
+    let dave = dave(root.path(), &admin, &provider).await;
+    let erin = join_connected(
+        &admin,
+        &root.path().join("erin"),
+        &provider.bucket(),
+        provider.connector(),
+        "Erin",
+    )
+    .await;
+    sync_all(&[&admin, &bob, &carol, &dave, &erin]).await;
+    let epoch = request_of(&dave).epoch;
+
+    admin.remove_member(&carol.my_id()).await.unwrap();
+    admin.remove_member(&erin.my_id()).await.unwrap();
+    change_key(&admin, "second").await;
+    sync_all(&[&admin, &bob]).await;
+    provider.delete_key(FIRST_KEY);
+    let commit_sizes = bob.state().store.commit_sizes_between(epoch, epoch + 2).unwrap();
+    let one_commit_a_page = RationedPeer {
+        asker: dave.me(),
+        peer: &bob,
+        max_page_bytes: *commit_sizes.iter().max().unwrap(),
+        times_asked: Mutex::default(),
+    };
+
+    let state = dave.recover_storage_key(&one_commit_a_page).await.unwrap();
+
+    assert_eq!(state, KeyState::Recovered);
+    assert_eq!(
+        *one_commit_a_page.times_asked.lock().unwrap(),
+        2,
+        "a page with the first commit, then the second with the settings"
+    );
+    assert_eq!(key_in_use(&dave), "second");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_handing_over_pages_that_move_nothing_is_asked_once() {
+    let provider = Provider::new();
+    let (_root, admin, bob, carol) = admin_bob_carol(&provider).await;
+    change_key(&admin, "second").await;
+    provider.delete_key(FIRST_KEY);
+    let peers = Peers {
+        lies: vec![
+            (bob.me(), KeyAnswer::Commits(Vec::new())),
+            (admin.me(), KeyAnswer::NothingNewer),
+        ],
+        ..Peers::new(&carol, &[])
+    };
+
+    let state = carol.recover_storage_key(&peers).await.unwrap();
+
+    assert_eq!(state, KeyState::Refused);
+    assert_eq!(peers.times_asked(&bob), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
