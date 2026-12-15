@@ -6076,6 +6076,34 @@ async fn an_admin_whose_settle_failed_commits_again_without_a_restart() {
     assert!(!active.contains(&carol.my_id()), "Carol's removal went out");
 }
 
+/// A commit staged but never saved (a full disk) never reaches the bucket,
+/// and the admin's next change replaces it, without a restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admin_whose_commit_wasnt_saved_commits_again_without_a_restart() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+    sync_all(&[&admin, &bob, &carol]).await;
+    let from_epoch = epoch_of(&admin);
+    admin.state().store.execute_for_test(
+        "CREATE TRIGGER failing BEFORE INSERT ON commits BEGIN SELECT RAISE(ABORT, 'the disk is full'); END",
+    );
+    let refused = admin.remove_member(&carol.my_id()).await.unwrap_err();
+    assert!(format!("{refused:#}").contains("the disk is full"), "{refused:#}");
+    admin.state().store.execute_for_test("DROP TRIGGER failing");
+
+    let (_phone, phone) = begin_link(&bob, &root.path().join("phone")).await;
+    admin
+        .add_device(&phone.key_package, &phone.binding, &vouch(&bob, &phone))
+        .await
+        .unwrap();
+    admin.remove_member(&carol.my_id()).await.unwrap();
+    bob.sync().await;
+
+    assert_eq!(epoch_of(&admin), from_epoch + 2);
+    assert_eq!(epoch_of(&bob), epoch_of(&admin));
+    assert!(!bob.state().mls.is_member(&carol.me()).unwrap());
+}
+
 /// The next change decides from the settled device map: a phone whose link
 /// left its epoch half settled counts as its person's, so removing the
 /// person removes the phone too.
