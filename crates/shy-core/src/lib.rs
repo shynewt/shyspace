@@ -12,6 +12,7 @@ pub mod links;
 mod markdown;
 pub mod membership;
 pub mod mentions;
+pub mod notices;
 pub mod ops;
 pub mod pages;
 pub mod private;

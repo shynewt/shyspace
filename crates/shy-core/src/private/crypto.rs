@@ -330,7 +330,7 @@ pub fn is_key_pair(public: &[u8], secret: &[u8]) -> bool {
     hpke_open(PROBE_INFO, &pair, &probe).is_ok_and(|opened| opened.as_slice() == b"probe")
 }
 
-fn hpke_seal(info: &[u8], recipient_public: &[u8], plaintext: &[u8]) -> Result<Wrap> {
+pub(crate) fn hpke_seal(info: &[u8], recipient_public: &[u8], plaintext: &[u8]) -> Result<Wrap> {
     ensure!(
         is_valid_sealing_public_key(recipient_public),
         "malformed sealing key"
@@ -344,7 +344,7 @@ fn hpke_seal(info: &[u8], recipient_public: &[u8], plaintext: &[u8]) -> Result<W
     })
 }
 
-fn hpke_open(info: &[u8], own: &SealingKeyPair, wrap: &Wrap) -> Result<Zeroizing<Vec<u8>>> {
+pub(crate) fn hpke_open(info: &[u8], own: &SealingKeyPair, wrap: &Wrap) -> Result<Zeroizing<Vec<u8>>> {
     let ciphertext = HpkeCiphertext {
         kem_output: wrap.kem_output.clone().into(),
         ciphertext: wrap.ciphertext.clone().into(),
