@@ -48,10 +48,10 @@ pub async fn huddle_ringing(state: State<'_, AppState>) -> CommandResult<Option<
 /// Stops the ring in `workspace_id`'s workspace.
 #[tauri::command]
 pub async fn decline_huddle(state: State<'_, AppState>, workspace_id: String) -> CommandResult<()> {
-    if let Some(workspace) = state.workspaces.find(&workspace_id) {
-        workspace.decline_huddle();
+    match state.workspaces.find(&workspace_id) {
+        Some(workspace) => workspace.decline_huddle().map_err(failed),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 #[tauri::command]

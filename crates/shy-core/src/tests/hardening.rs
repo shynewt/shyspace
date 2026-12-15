@@ -5772,6 +5772,116 @@ mod huddle_audience {
     }
 }
 
+mod huddle_declines {
+    //! Only the person's own devices can stop their ring, and only for the
+    //! call they declined.
+
+    use crate::{
+        huddle::decline::Decline,
+        tests::huddles::{TwoDevices, ada_and_bobs_dm, bob_on_two_devices, carry},
+        workspace::Via,
+    };
+
+    /// Someone else, the caller included, can't silence a person's other
+    /// devices: not with a decline of their own, not by passing on the
+    /// person's, and not by relabelling theirs as the person's device.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn nobody_else_can_silence_a_persons_ring() {
+        let devices = bob_on_two_devices().await;
+        let TwoDevices {
+            ada,
+            bob,
+            bob_media,
+            phone,
+            ..
+        } = &devices;
+        let dm = ada_and_bobs_dm(&devices).await;
+        ada.join_huddle(&dm, false).unwrap();
+        carry(ada, &[bob, phone], Via::Direct(ada.me()));
+        phone.decline_huddle().unwrap();
+        let (_, genuine) = phone.take_sent_declines().remove(0);
+        let workspace_id = ada.workspace_id();
+
+        let adas_own = Decline::sign(&ada.inner.identity, workspace_id, genuine.body.call.clone()).unwrap();
+        let error = bob.receive_decline(&adas_own, ada.me()).unwrap_err();
+        assert!(error.to_string().contains("isn't this person's"), "{error:#}");
+        let error = bob.receive_decline(&genuine, ada.me()).unwrap_err();
+        assert!(error.to_string().contains("another device"), "{error:#}");
+        let mut relabelled = adas_own;
+        relabelled.body.device = phone.me();
+        let error = bob.receive_decline(&relabelled, phone.me()).unwrap_err();
+        assert!(error.to_string().contains("signature"), "{error:#}");
+        assert_eq!(bob_media.rings_playing(), 1, "Bob's laptop still rings");
+
+        bob.receive_decline(&genuine, phone.me()).unwrap();
+        assert_eq!(bob_media.rings_playing(), 0, "his phone's own decline stops it");
+    }
+
+    /// A decline names the call it declined, so one kept from an earlier
+    /// call can't silence the caller's next one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_old_decline_cant_silence_a_later_call() {
+        let devices = bob_on_two_devices().await;
+        let TwoDevices {
+            ada,
+            bob,
+            bob_media,
+            phone,
+            ..
+        } = &devices;
+        let dm = ada_and_bobs_dm(&devices).await;
+        ada.join_huddle(&dm, false).unwrap();
+        carry(ada, &[bob, phone], Via::Direct(ada.me()));
+        phone.decline_huddle().unwrap();
+        let (_, earlier) = phone.take_sent_declines().remove(0);
+        bob.receive_decline(&earlier, phone.me()).unwrap();
+        ada.leave_huddle().unwrap();
+        carry(ada, &[bob, phone], Via::Direct(ada.me()));
+
+        ada.join_huddle(&dm, false).unwrap();
+        carry(ada, &[bob, phone], Via::Direct(ada.me()));
+        assert_eq!(bob_media.rings_playing(), 1, "the call back rings");
+        bob.receive_decline(&earlier, phone.me()).unwrap();
+
+        assert_eq!(
+            bob_media.rings_playing(),
+            1,
+            "the earlier decline changes nothing"
+        );
+    }
+
+    /// A device taken from the person stops counting as theirs: its decline
+    /// can't silence their ring, and their declines no longer go to it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_removed_device_neither_silences_nor_hears_a_decline() {
+        let devices = bob_on_two_devices().await;
+        let TwoDevices {
+            ada,
+            bob,
+            bob_media,
+            phone,
+            ..
+        } = &devices;
+        let dm = ada_and_bobs_dm(&devices).await;
+        ada.join_huddle(&dm, false).unwrap();
+        carry(ada, &[bob, phone], Via::Direct(ada.me()));
+        phone.decline_huddle().unwrap();
+        let (_, from_the_phone) = phone.take_sent_declines().remove(0);
+
+        ada.remove_devices(&[phone.my_device_id()]).await.unwrap();
+        bob.sync().await;
+
+        let error = bob.receive_decline(&from_the_phone, phone.me()).unwrap_err();
+        assert!(error.to_string().contains("isn't this person's"), "{error:#}");
+        assert_eq!(bob_media.rings_playing(), 1, "Bob's laptop still rings");
+        bob.decline_huddle().unwrap();
+        assert!(
+            bob.take_sent_declines().is_empty(),
+            "nothing goes to the removed phone"
+        );
+    }
+}
+
 /// A store that says an object is small doesn't get to send more than the
 /// limit: the cap holds while the body is read.
 #[tokio::test(flavor = "multi_thread")]

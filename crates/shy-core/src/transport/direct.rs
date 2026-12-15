@@ -20,7 +20,10 @@ use tokio::sync::mpsc;
 use tracing::warn;
 
 use super::gossip::Incoming;
-use crate::huddle::beacon::{Beacon, MAX_BEACON_BYTES};
+use crate::huddle::{
+    beacon::{Beacon, MAX_BEACON_BYTES},
+    decline::Decline,
+};
 
 pub const DIRECT_ALPN: &[u8] = b"shyspace/direct/1";
 /// A message larger than this is refused unread.
@@ -41,6 +44,8 @@ const REFUSED: VarInt = VarInt::from_u32(2);
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum DirectMessage {
     Huddle(Beacon),
+    /// To the sender's own other devices only.
+    Declined(Decline),
 }
 
 /// Hands each arriving message to the workspace, with the sending device.

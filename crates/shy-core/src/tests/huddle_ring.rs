@@ -51,7 +51,7 @@ async fn declining_stops_the_ring_and_says_so() {
     call(&ada, &bob, &dm);
     let mut changes = bob.workspace.subscribe();
 
-    bob.workspace.decline_huddle();
+    bob.workspace.decline_huddle().unwrap();
 
     assert_eq!(bob.media.rings_playing(), 0);
     let mut stopped = Vec::new();
@@ -169,7 +169,7 @@ async fn a_ring_says_who_is_calling_while_it_lasts() {
     let incoming = bob.workspace.huddle_ringing().expect("ringing");
     assert_eq!((incoming.channel, incoming.member), (dm, ada.workspace.my_id()));
 
-    bob.workspace.decline_huddle();
+    bob.workspace.decline_huddle().unwrap();
     assert_eq!(bob.workspace.huddle_ringing(), None);
 }
 

@@ -125,6 +125,14 @@ impl Workspace {
                             warn!("ignoring a direct huddle beacon: {error:#}");
                         }
                     }
+                    Incoming::Direct {
+                        from,
+                        message: DirectMessage::Declined(decline),
+                    } => {
+                        if let Err(error) = receiver.receive_decline(&decline, from) {
+                            warn!("ignoring a call decline: {error:#}");
+                        }
+                    }
                     Incoming::KeyRequest(asked) => receiver.answer_key_request(asked),
                     Incoming::Message(Wire::Presence(heartbeat)) => {
                         match receiver.receive_heartbeat(&heartbeat) {

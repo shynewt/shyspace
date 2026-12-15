@@ -703,18 +703,18 @@ async fn a_device_list_change_during_a_call_reloads_the_pickers() {
 }
 
 /// Ada and Bob, Bob also on a linked phone, each with fake media.
-struct TwoDevices {
+pub(super) struct TwoDevices {
     _root: tempfile::TempDir,
-    ada: Workspace,
-    ada_media: FakeMedia,
-    bob: Workspace,
-    bob_media: FakeMedia,
-    phone: Workspace,
-    phone_media: FakeMedia,
-    general: String,
+    pub(super) ada: Workspace,
+    pub(super) ada_media: FakeMedia,
+    pub(super) bob: Workspace,
+    pub(super) bob_media: FakeMedia,
+    pub(super) phone: Workspace,
+    pub(super) phone_media: FakeMedia,
+    pub(super) general: String,
 }
 
-async fn bob_on_two_devices() -> TwoDevices {
+pub(super) async fn bob_on_two_devices() -> TwoDevices {
     let root = tempfile::tempdir().unwrap();
     let bucket = memory_bucket();
     let ada_media = FakeMedia::default();
@@ -851,7 +851,7 @@ async fn a_person_in_a_huddle_on_two_devices_shows_once() {
 }
 
 /// A DM between Ada and Bob, known to all three devices.
-async fn ada_and_bobs_dm(devices: &TwoDevices) -> String {
+pub(super) async fn ada_and_bobs_dm(devices: &TwoDevices) -> String {
     let dm = devices.ada.open_dm(&[devices.bob.my_id()]).unwrap();
     sync_all(&[&devices.ada, &devices.bob, &devices.phone]).await;
     dm
@@ -880,6 +880,82 @@ async fn a_dm_call_rings_on_every_device_of_the_person_until_one_answers() {
     carry(phone, &[ada, bob], Via::Direct(phone.me()));
     assert_eq!(phone_media.rings_playing(), 0, "answering stops the ring");
     assert_eq!(bob_media.rings_playing(), 0, "and the ring on his other device");
+    let peers = ada.my_huddle().unwrap().peers;
+    assert_eq!(
+        peers.iter().map(|peer| peer.member.clone()).collect::<Vec<_>>(),
+        [bob.my_id()]
+    );
+}
+
+/// Hands the declines `from` sent to those of `to` they went to.
+pub(super) fn carry_declines(from: &Workspace, to: &[&Workspace]) {
+    for (device, decline) in from.take_sent_declines() {
+        for member in to.iter().filter(|member| member.me() == device) {
+            member.receive_decline(&decline, from.me()).unwrap();
+        }
+    }
+}
+
+/// Declining on one device stops the ring on the person's other devices at
+/// once, as answering does; the caller isn't told.
+#[tokio::test(flavor = "multi_thread")]
+async fn declining_on_one_device_stops_the_ring_on_the_others() {
+    let devices = bob_on_two_devices().await;
+    let TwoDevices {
+        ada,
+        bob,
+        bob_media,
+        phone,
+        phone_media,
+        ..
+    } = &devices;
+    let dm = ada_and_bobs_dm(&devices).await;
+    ada.join_huddle(&dm, false).unwrap();
+    carry(ada, &[bob, phone], Via::Direct(ada.me()));
+    let mut bob_changes = bob.subscribe();
+
+    phone.decline_huddle().unwrap();
+    let declines = phone.take_sent_declines();
+    let recipients: Vec<_> = declines.iter().map(|(device, _)| *device).collect();
+    assert_eq!(recipients, [bob.me()], "only Bob's other device is told");
+    for (_, decline) in &declines {
+        bob.receive_decline(decline, phone.me()).unwrap();
+    }
+
+    assert_eq!((phone_media.rings_playing(), bob_media.rings_playing()), (0, 0));
+    assert_eq!(bob.huddle_ringing(), None);
+    let mut stopped = Vec::new();
+    while let Ok(change) = bob_changes.try_recv() {
+        if let Change::HuddleRingStopped { channel } = change {
+            stopped.push(channel);
+        }
+    }
+    assert_eq!(stopped, [dm]);
+}
+
+/// A decline from one device that crosses an answer on another leaves the
+/// answering device in the call.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_decline_after_answering_on_another_device_changes_nothing() {
+    let devices = bob_on_two_devices().await;
+    let TwoDevices {
+        ada,
+        bob,
+        phone,
+        phone_media,
+        ..
+    } = &devices;
+    let dm = ada_and_bobs_dm(&devices).await;
+    ada.join_huddle(&dm, false).unwrap();
+    carry(ada, &[bob, phone], Via::Direct(ada.me()));
+
+    bob.join_huddle(&dm, false).unwrap();
+    phone.decline_huddle().unwrap();
+    carry_declines(phone, &[bob]);
+    carry(bob, &[ada, phone], Via::Direct(bob.me()));
+
+    assert_eq!(bob.my_huddle().map(|mine| mine.channel), Some(dm));
+    assert_eq!(phone_media.rings_playing(), 0);
     let peers = ada.my_huddle().unwrap().peers;
     assert_eq!(
         peers.iter().map(|peer| peer.member.clone()).collect::<Vec<_>>(),

@@ -1,21 +1,24 @@
 //! The ring for an incoming DM huddle on this device: it starts with the
-//! call and stops when this member answers or declines, when the caller
-//! leaves, or when nobody answers in time. One ring at a time.
+//! call and stops when this member answers or declines on any of their
+//! devices, when the caller leaves, or when nobody answers in time. One ring
+//! at a time.
 
+use anyhow::{Result, ensure};
 use iroh::PublicKey;
 
-use super::Workspace;
+use super::{Workspace, huddles::send_to_each};
 use crate::{
     huddle::{
+        decline::Decline,
         media::Ringing,
-        ring::{IncomingHuddle, RING_MS, ring_ends, rings},
+        ring::{Call, IncomingHuddle, RING_MS, ring_ends, rings},
     },
+    transport::direct::DirectMessage,
     views::{self, Change, member_id},
 };
 
 pub(crate) struct Ring {
-    channel: String,
-    caller: PublicKey,
+    call: Call,
     /// The person the calling device belongs to, as the ring names them.
     caller_person: PublicKey,
     /// This person's devices as the ring started: one of them joining
@@ -29,7 +32,7 @@ pub(crate) struct Ring {
 impl Ring {
     fn view(&self) -> views::IncomingHuddle {
         views::IncomingHuddle {
-            channel: self.channel.clone(),
+            channel: self.call.channel.clone(),
             member: member_id(&self.caller_person),
             member_name: self.caller_name.clone(),
         }
@@ -37,12 +40,11 @@ impl Ring {
 }
 
 impl Workspace {
-    /// Rings for `caller`'s new huddle in `channel`, if `incoming` should.
-    /// A ring already sounding is replaced.
+    /// Rings for `call`, if `incoming` should. A ring already sounding is
+    /// replaced.
     pub(super) fn ring_for(
         &self,
-        channel: &str,
-        caller: &PublicKey,
+        call: Call,
         caller_person: &PublicKey,
         caller_name: &str,
         answerers: Vec<PublicKey>,
@@ -59,8 +61,7 @@ impl Workspace {
             let mut huddles = self.huddles();
             let started_ms = huddles.now();
             let ring = Ring {
-                channel: channel.to_owned(),
-                caller: *caller,
+                call,
                 caller_person: *caller_person,
                 answerers,
                 caller_name: caller_name.to_owned(),
@@ -86,9 +87,85 @@ impl Workspace {
         self.huddles().ringing.as_ref().map(Ring::view)
     }
 
-    /// Stops the ring: this member doesn't want to take the call.
-    pub fn decline_huddle(&self) {
-        self.stop_ring();
+    /// Stops the ring: this member doesn't want to take the call. Their
+    /// other devices are told to stop ringing too; one that's offline rings
+    /// on until the ring times out.
+    pub fn decline_huddle(&self) -> Result<()> {
+        let Some(ring) = self.huddles().ringing.take() else {
+            return Ok(());
+        };
+        let call = ring.call.clone();
+        self.end_ring(ring);
+        self.send_decline(call)
+    }
+
+    /// Sends a signed decline of `call` straight to this person's other
+    /// current devices, and to nobody else.
+    fn send_decline(&self, call: Call) -> Result<()> {
+        let decline = Decline::sign(&self.inner.identity, &self.inner.config.workspace_id, call)?;
+        let me = self.me();
+        let members = self.current_members()?;
+        let mut devices = self
+            .state()
+            .store
+            .current_devices_of(&self.my_person(), &members)?;
+        devices.retain(|device| *device != me);
+        let mut huddles = self.huddles();
+        #[cfg(test)]
+        huddles
+            .sent_declines
+            .extend(devices.iter().map(|device| (*device, decline.clone())));
+        if self.net().is_none() {
+            return Ok(());
+        }
+        let workspace = self.clone();
+        let send = self.inner.runtime.spawn(async move {
+            send_to_each(&workspace, DirectMessage::Declined(decline), devices).await;
+        });
+        huddles.sending.retain(|send| !send.is_finished());
+        huddles.sending.push(send);
+        Ok(())
+    }
+
+    /// Takes a decline sent straight from `from`, after every check: it
+    /// stops the ring if `from` is another of this person's current devices
+    /// and the call it declined is the one ringing. A decline of another
+    /// call, or one that arrives after the ring stopped, changes nothing.
+    pub fn receive_decline(&self, decline: &Decline, from: PublicKey) -> Result<()> {
+        let body = &decline.body;
+        ensure!(
+            from == body.device,
+            "a decline sent by another device than it names"
+        );
+        decline.verify(&self.inner.config.workspace_id)?;
+        let members = self.current_members()?;
+        let my_devices = self
+            .state()
+            .store
+            .current_devices_of(&self.my_person(), &members)?;
+        ensure!(
+            my_devices.contains(&body.device),
+            "a decline from a device that isn't this person's"
+        );
+        let declined = {
+            let mut huddles = self.huddles();
+            let is_declined = huddles
+                .ringing
+                .as_ref()
+                .is_some_and(|ring| ring.call == body.call);
+            if is_declined { huddles.ringing.take() } else { None }
+        };
+        if let Some(ring) = declined {
+            self.end_ring(ring);
+        }
+        Ok(())
+    }
+
+    /// The declines this device sent since the last call, with the device
+    /// each went to.
+    #[cfg(test)]
+    pub(crate) fn take_sent_declines(&self) -> Vec<(PublicKey, Decline)> {
+        std::mem::take(&mut self.huddles().sent_declines)
     }
 
     pub(super) fn stop_ring(&self) {
@@ -106,10 +183,14 @@ impl Workspace {
             let now = huddles.now();
             let is_over = huddles.ringing.as_ref().is_some_and(|ring| {
                 let is_unanswered = now.saturating_sub(ring.started_ms) >= RING_MS;
-                let has_changed = changed.contains(&ring.channel);
+                let has_changed = changed.contains(&ring.call.channel);
                 is_unanswered
                     || (has_changed
-                        && ring_ends(&ring.caller, &ring.answerers, &huddles.roster(&ring.channel)))
+                        && ring_ends(
+                            &ring.call.caller,
+                            &ring.answerers,
+                            &huddles.roster(&ring.call.channel),
+                        ))
             });
             if is_over { huddles.ringing.take() } else { None }
         };
@@ -120,7 +201,7 @@ impl Workspace {
 
     /// Silences `ring` outside the huddle lock, and says so.
     fn end_ring(&self, ring: Ring) {
-        let channel = ring.channel.clone();
+        let channel = ring.call.channel.clone();
         drop(ring);
         self.emit(Change::HuddleRingStopped { channel });
     }

@@ -19,7 +19,7 @@ use crate::{
         beacon::{Beacon, BeaconBody, BeaconState, MEDIA_WIRE, Reach, SessionId, media_path_name},
         book::{EXPIRY_MS, HuddleBook, Participant, REFRESH_MS},
         media::{AudioDevice, Cue, DeviceChoice, Link, MediaCall, MediaEvent, MicState, OutputState},
-        ring::{CallerAlerts, CueLimit, IncomingHuddle},
+        ring::{Call, CallerAlerts, CueLimit, IncomingHuddle},
         rules::{MAX_PARTICIPANTS, Visibility, hearing_set, huddle_members},
     },
     ops::now_ms,
@@ -57,11 +57,14 @@ pub(crate) struct HuddleState {
     mine: Option<MySession>,
     /// The origin of the monotonic clock rosters expire by.
     started: Instant,
-    /// Beacon sends still on their way, so closing can wait for them.
-    sending: Vec<tokio::task::JoinHandle<()>>,
+    /// Beacon and decline sends still on their way, so closing can wait for them.
+    pub(super) sending: Vec<tokio::task::JoinHandle<()>>,
     /// Every beacon this device sent, for tests to carry between members.
     #[cfg(test)]
     sent: Vec<Beacon>,
+    /// Every decline this device sent, with the device it went to.
+    #[cfg(test)]
+    pub(super) sent_declines: Vec<(PublicKey, crate::huddle::decline::Decline)>,
     pub(super) ringing: Option<Ring>,
     cue_limit: CueLimit,
     caller_alerts: CallerAlerts,
@@ -76,6 +79,8 @@ impl Default for HuddleState {
             sending: Vec::new(),
             #[cfg(test)]
             sent: Vec::new(),
+            #[cfg(test)]
+            sent_declines: Vec::new(),
             ringing: None,
             cue_limit: CueLimit::default(),
             caller_alerts: CallerAlerts::default(),
@@ -657,7 +662,7 @@ impl Workspace {
         self.after_roster_change(received?.channels)?;
         self.note_if_answered_elsewhere(&body.channel, &body.member, &allowed)?;
         if is_start {
-            self.ring_if_wanted(&body.channel, &body.member, body.seq == 0)?;
+            self.ring_if_wanted(&body.channel, &body.member, body.session, body.seq == 0)?;
         }
         Ok(())
     }
@@ -685,7 +690,13 @@ impl Workspace {
     /// aren't already in, and the DM may alert them; and rings, if it's new
     /// and they aren't in a huddle. A huddle one of their own devices began
     /// does neither, and the limit on alerts counts the caller's person.
-    fn ring_if_wanted(&self, channel: &str, starter: &PublicKey, is_first_beacon: bool) -> Result<()> {
+    fn ring_if_wanted(
+        &self,
+        channel: &str,
+        starter: &PublicKey,
+        session: SessionId,
+        is_first_beacon: bool,
+    ) -> Result<()> {
         if private_kind(channel) != Some(PrivateKind::Dm) {
             return Ok(());
         }
@@ -734,8 +745,11 @@ impl Workspace {
         });
         let am_in_a_huddle = self.huddles().is_in_a_huddle();
         self.ring_for(
-            channel,
-            starter,
+            Call {
+                channel: channel.to_owned(),
+                caller: *starter,
+                session,
+            },
             &starter_person,
             &member_name,
             my_devices,
@@ -934,27 +948,7 @@ impl Workspace {
                 }
                 return;
             }
-            let message = DirectMessage::Huddle(beacon);
-            let mut sends = tokio::task::JoinSet::new();
-            for member in recipients {
-                let (workspace, message) = (workspace.clone(), message.clone());
-                sends.spawn(async move {
-                    let Some(net) = workspace.net() else {
-                        return Ok(());
-                    };
-                    net.send_direct(member, &message).await
-                });
-            }
-            while let Some(sent) = sends.join_next().await {
-                match sent {
-                    Ok(Ok(())) => {}
-                    // Offline members are expected; they catch up on their next refresh.
-                    Ok(Err(error)) => {
-                        tracing::debug!("couldn't reach a member with a huddle beacon: {error:#}")
-                    }
-                    Err(error) => warn!("a huddle beacon send failed: {error}"),
-                }
-            }
+            send_to_each(&workspace, DirectMessage::Huddle(beacon), recipients).await;
         });
         huddles.sending.retain(|send| !send.is_finished());
         huddles.sending.push(send);
@@ -1126,6 +1120,30 @@ fn joined() -> BeaconState {
         camera: false,
         screen: false,
         reach: Reach::Direct,
+    }
+}
+
+/// Sends `message` straight to each of `devices` at once. A device that's
+/// offline misses it, and nothing here sends it again, so what's sent this
+/// way must be safe to miss (beacons are refreshed, and a ring stops by
+/// itself).
+pub(super) async fn send_to_each(workspace: &Workspace, message: DirectMessage, devices: Vec<PublicKey>) {
+    let mut sends = tokio::task::JoinSet::new();
+    for device in devices {
+        let (workspace, message) = (workspace.clone(), message.clone());
+        sends.spawn(async move {
+            let Some(net) = workspace.net() else {
+                return Ok(());
+            };
+            net.send_direct(device, &message).await
+        });
+    }
+    while let Some(sent) = sends.join_next().await {
+        match sent {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::debug!("couldn't reach a device with a huddle message: {error:#}"),
+            Err(error) => warn!("a huddle message send failed: {error}"),
+        }
     }
 }
 

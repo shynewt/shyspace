@@ -4,13 +4,23 @@
 use std::collections::HashMap;
 
 use iroh::PublicKey;
+use serde::{Deserialize, Serialize};
 
-use super::{book::Participant, media::Cue};
+use super::{beacon::SessionId, book::Participant, media::Cue};
 
 /// How long a ring lasts if nobody answers.
 pub const RING_MS: u64 = 30 * 1000;
 /// Others coming and going within this make one sound, not a burst.
 pub const CUE_GAP_MS: u64 = 2 * 1000;
+
+/// One call that rings: the calling device's join of a DM's huddle. Each
+/// join has a fresh random session, so a call back is another call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Call {
+    pub channel: String,
+    pub caller: PublicKey,
+    pub session: SessionId,
+}
 
 /// What's known when someone else starts a huddle.
 #[derive(Debug, Clone, Copy)]

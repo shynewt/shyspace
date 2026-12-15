@@ -5,6 +5,7 @@
 
 pub mod beacon;
 pub mod book;
+pub mod decline;
 pub mod media;
 pub mod ring;
 pub mod rules;
