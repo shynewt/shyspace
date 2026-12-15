@@ -17,6 +17,8 @@ memory-bucket = []
 [dependencies]
 aead-stream = { version = "0.6", features = ["alloc"] }
 anyhow = "1.0.104"
+# ML-DSA-65 for hybrid signatures; already built through rustls.
+aws-lc-rs = { version = "1.18", default-features = false, features = ["aws-lc-sys"] }
 base64 = "0.22"
 blake3 = "1.8"
 bytes = "1.12.2"
@@ -64,6 +66,8 @@ apple-native-keyring-store = { version = "1", features = ["protected"] }
 
 [dev-dependencies]
 async-trait = "0.1"
+# A second ML-DSA implementation, only to cross-check aws-lc-rs in tests.
+ml-dsa = "0.1"
 rusqlite = { version = "0.37", features = ["hooks"] }
 # Counts yrs's work in tests; the feature stays out of every other build.
 yrs = { version = "=0.28.1", features = ["cost-counters"] }

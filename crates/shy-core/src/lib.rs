@@ -17,6 +17,7 @@ pub mod pages;
 pub mod private;
 pub mod profile;
 pub mod search;
+pub mod signing;
 pub mod storage;
 pub mod sync;
 pub mod transport;
