@@ -1323,7 +1323,7 @@ async fn objects_posing_as_later_segments_cannot_hide_someones_history() {
     bucket
         .put_raw(
             &format!("{bob_segments}/{highest}-{highest}"),
-            postcard::to_stdvec(&copied).unwrap(),
+            crate::transport::bucket::encode_segment(&copied).unwrap(),
         )
         .await
         .unwrap();
@@ -1368,7 +1368,7 @@ async fn forged_segment_headers_cannot_move_where_reading_resumes() {
         bucket
             .put_raw(
                 &format!("ops/{}/{seq:020}-{seq:020}", bob.my_id()),
-                postcard::to_stdvec(&forged).unwrap(),
+                crate::transport::bucket::encode_segment(&forged).unwrap(),
             )
             .await
             .unwrap();
@@ -1417,6 +1417,80 @@ async fn junk_after_someones_last_segment_is_fetched_once_a_run() {
     assert!(pass.gets < junk_count, "{pass}");
 }
 
+/// Anyone with the bucket keys can put a segment that claims a newer format
+/// under a well-formed name. The claim isn't signed, so it is only a hint:
+/// such segments are fetched once a run, like junk, and can't keep the
+/// author's next upload from being read.
+#[tokio::test(flavor = "multi_thread")]
+async fn segments_claiming_a_newer_format_are_fetched_once_and_hide_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let (store, bucket) = super::capacity::counting_store::counting_bucket();
+    let admin = create_admin(&root.path().join("ada"), &bucket).await;
+    let bob = join(&admin, &root.path().join("bob"), &bucket, "Bob", false).await;
+    let general = channel_id(&admin, "general");
+    sync_all(&[&admin, &bob]).await;
+    let next = bob.state().store.next_seq(&bob.me()).unwrap();
+    let planted_count = 20;
+    for number in 0..planted_count {
+        let seq = next + number;
+        let bytes =
+            postcard::to_stdvec(&(crate::transport::bucket::SEGMENT_FORMAT + 1, "a later layout")).unwrap();
+        let name = segment_name_for(&bob.me(), seq, seq, &[9; 16], &bytes);
+        bucket.put_raw(&name, bytes).await.unwrap();
+    }
+    admin.sync().await;
+
+    let before = store.requests();
+    admin.sync().await;
+    let pass = store.requests().since(&before);
+    bob.send_message(&general, "after the planted ones", None)
+        .unwrap();
+    bob.sync().await;
+    admin.sync().await;
+
+    assert!(pass.gets < planted_count, "{pass}");
+    let texts: Vec<String> = admin
+        .messages(&general, None, 50)
+        .unwrap()
+        .into_iter()
+        .map(|message| message.text)
+        .collect();
+    assert!(texts.contains(&"after the planted ones".to_string()), "{texts:?}");
+}
+
+/// A restore reads the admin's own log back, so its sequence numbers go on
+/// from there. A segment of that log claiming a newer format may hold ops
+/// this version can't read, so the restore stops and asks for an update,
+/// rather than pass it over and write under the same numbers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_stops_at_a_newer_segment_in_its_own_log() {
+    let (root, bucket, admin, _bob) = admin_and_bob().await;
+    let kit = admin.recovery_kit().await.unwrap();
+    let general = channel_id(&admin, "general");
+    admin
+        .send_message(&general, "uploaded by a newer version", None)
+        .unwrap();
+    let envelopes = admin.state().store.unpushed(&admin.me()).unwrap();
+    let bytes = postcard::to_stdvec(&(crate::transport::bucket::SEGMENT_FORMAT + 1, &envelopes)).unwrap();
+    let (first, last) = (envelopes.first().unwrap().seq, envelopes.last().unwrap().seq);
+    let name = segment_name_for(&admin.me(), first, last, &[3; 16], &bytes);
+    bucket.put_raw(&name, bytes).await.unwrap();
+    drop(admin);
+
+    let restored_dir = data_dir(&root.path().join("restored"));
+    let restored =
+        Workspace::restore_with(&restored_dir, &kit, connector(&bucket), Networking::Offline).await;
+
+    let Err(refused) = restored else {
+        panic!("the restore stops at the newer segment");
+    };
+    assert!(
+        format!("{refused:#}").contains("update shyspace, then restore"),
+        "{refused:#}"
+    );
+    assert!(!restored_dir.path.exists(), "nothing left behind");
+}
+
 /// A segment named with a hash of its bytes is read; one whose bytes don't
 /// match that hash is ignored, ops and all.
 #[tokio::test(flavor = "multi_thread")]
@@ -1439,7 +1513,7 @@ async fn a_segment_named_by_its_hash_must_match_it() {
 
     bob.send_message(&general, "tampered", None).unwrap();
     let envelopes = bob.state().store.unpushed(&bob.me()).unwrap();
-    let bytes = postcard::to_stdvec(&envelopes).unwrap();
+    let bytes = crate::transport::bucket::encode_segment(&envelopes).unwrap();
     let tampered = named(b"other bytes");
     bucket.put_raw(&tampered, bytes.clone()).await.unwrap();
     admin.sync().await;
@@ -1480,7 +1554,7 @@ async fn a_copy_of_ops_received_live_cannot_hide_the_authors_next_upload() {
         bucket
             .put_raw(
                 &format!("ops/{}/{seq:020}-{seq:020}", bob.my_id()),
-                postcard::to_stdvec(&vec![last]).unwrap(),
+                crate::transport::bucket::encode_segment(&[last]).unwrap(),
             )
             .await
             .unwrap();
@@ -1555,7 +1629,7 @@ async fn a_copy_from_inside_a_read_segment_cannot_hold_reading_back() {
     bucket
         .put_raw(
             &format!("ops/{}/{seq:020}-{seq:020}", bob.my_id()),
-            postcard::to_stdvec(&vec![middle]).unwrap(),
+            crate::transport::bucket::encode_segment(&[middle]).unwrap(),
         )
         .await
         .unwrap();
@@ -1596,7 +1670,7 @@ async fn copies_uploaded_before_the_authors_own_upload_cannot_hide_its_last_ops(
                 bucket
                     .put_raw(
                         &format!("ops/{}/{seq:020}-{seq:020}", bob.my_id()),
-                        postcard::to_stdvec(&vec![envelope.clone()]).unwrap(),
+                        crate::transport::bucket::encode_segment(std::slice::from_ref(envelope)).unwrap(),
                     )
                     .await
                     .unwrap();
@@ -1631,7 +1705,7 @@ async fn a_removal_freezes_at_the_true_last_op_despite_copies_uploaded_ahead() {
         bucket
             .put_raw(
                 &format!("ops/{}/{seq:020}-{seq:020}", bob.my_id()),
-                postcard::to_stdvec(&vec![envelope.clone()]).unwrap(),
+                crate::transport::bucket::encode_segment(std::slice::from_ref(envelope)).unwrap(),
             )
             .await
             .unwrap();
@@ -4367,7 +4441,7 @@ async fn names_planted_as_wide_packs_hide_nothing_and_hold_up_little() {
         bob.push().await.unwrap();
     }
     let start = bob.state().store.envelopes_between(&bob.me(), 1, 8).unwrap();
-    let genuine_but_short = postcard::to_stdvec(&start).unwrap();
+    let genuine_but_short = crate::transport::bucket::encode_segment(&start).unwrap();
     let mut planted = HashMap::new();
     for number in 0..10u8 {
         let nonce = [number; 16];
@@ -5006,7 +5080,7 @@ async fn junk_with_real_headers_read_in_a_sweep_doesnt_stop_a_relay() {
 
     let mut junk = live_only.clone();
     junk.ciphertext = vec![7; live_only.ciphertext.len()];
-    let bytes = postcard::to_stdvec(&vec![junk]).unwrap();
+    let bytes = crate::transport::bucket::encode_segment(&[junk]).unwrap();
     let name = segment_name_for(&bob.me(), live_only.seq, live_only.seq, &[9; 16], &bytes);
     bucket.put_raw(&name, bytes).await.unwrap();
     carol.sync().await;

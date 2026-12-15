@@ -8,8 +8,8 @@ use super::receive::SegmentRead;
 use crate::{
     ops::{Envelope, now_ms},
     transport::bucket::{
-        FetchedSegment, ListedObject, MAX_OBJECT_SIZE, SegmentName, listing_after, parse_segment_name,
-        segment_hash, split_into_segments,
+        FetchedSegment, ListedObject, MAX_OBJECT_SIZE, SegmentName, encode_segment, listing_after,
+        parse_segment_name, segment_hash, split_into_segments,
     },
     views::member_id,
     workspace::Workspace,
@@ -49,6 +49,24 @@ impl std::error::Error for Unfetched {}
 pub(super) fn is_unfetched(error: &anyhow::Error) -> bool {
     error.is::<Unfetched>()
 }
+
+#[derive(Debug)]
+struct NewerOwnSegment {
+    key: String,
+}
+
+impl std::fmt::Display for NewerOwnSegment {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{} says a newer version of shyspace wrote it; update shyspace, then restore",
+            self.key
+        )
+    }
+}
+
+impl std::error::Error for NewerOwnSegment {}
+
 /// How often a sweep reads every author past what we hold, at most.
 const SWEEP_EVERY_MS: i64 = 60 * 60 * 1000;
 const LAST_SWEEP_META: &str = "last_sweep_ms";
@@ -64,12 +82,16 @@ pub(super) struct SegmentsRead {
     /// Objects that couldn't be downloaded, with the last seq their names
     /// claim.
     pub unfetched: Vec<(String, u64)>,
+    /// Segments of our own log that claim a newer format, met while a
+    /// restore reads it back, with the last seq their names claim.
+    pub newer: Vec<(String, u64)>,
 }
 
 impl SegmentsRead {
     pub(super) fn absorb(&mut self, other: SegmentsRead) {
         self.matching.extend(other.matching);
         self.unfetched.extend(other.unfetched);
+        self.newer.extend(other.newer);
         if let Some(error) = other.local_failure {
             self.local_failure.get_or_insert(error);
         }
@@ -259,14 +281,18 @@ impl Workspace {
     }
 
     /// Why a read of `author`'s log isn't complete, if it isn't: an op that
-    /// failed locally, or an object that couldn't be downloaded whose name
-    /// claims ops past what we now hold. Callers count the read as done only
-    /// without one, so it is tried again.
+    /// failed locally, or an object whose name claims ops past what we now
+    /// hold that couldn't be downloaded or, read back after a restore,
+    /// claims a newer format. Callers count the read as done only without
+    /// one, so it is tried again.
     fn incomplete_read(&self, author: &PublicKey, read: SegmentsRead) -> Result<Option<anyhow::Error>> {
         if read.local_failure.is_some() {
             return Ok(read.local_failure);
         }
         let held = self.state().store.last_seq(author)?;
+        if let Some((key, _)) = read.newer.into_iter().find(|(_, last)| *last > held) {
+            return Ok(Some(anyhow::Error::new(NewerOwnSegment { key })));
+        }
         Ok(read
             .unfetched
             .into_iter()
@@ -292,7 +318,7 @@ impl Workspace {
         if u64::try_from(ours.len())? != name.last - name.first + 1 {
             return Ok(false);
         }
-        Ok(segment_hash(&name.nonce, &postcard::to_stdvec(&ours)?) == name.hash)
+        Ok(segment_hash(&name.nonce, &encode_segment(&ours)?) == name.hash)
     }
 
     /// Whether every one of these envelopes is a version in our log, or one
@@ -362,6 +388,12 @@ impl Workspace {
             self.note_unfetched(author, segment.listed, read_all)?;
             return Ok(SegmentRead::default());
         }
+        if segment.is_newer && self.is_reading_back_our_log(author)? {
+            if let Some(name) = parse_segment_name(author, &segment.listed.key) {
+                read_all.newer.push((segment.listed.key, name.last));
+            }
+            return Ok(SegmentRead::default());
+        }
         self.fetch_failures().remove(&segment.listed);
         let mut read = self.receive_segment(author, &segment.listed.key, &segment.envelopes)?;
         let name = parse_segment_name(author, &segment.listed.key);
@@ -398,10 +430,7 @@ impl Workspace {
         listed: ListedObject,
         read_all: &mut SegmentsRead,
     ) -> Result<()> {
-        // A restore continues our log from the bucket, so an object of ours
-        // is never given up while it does: a write could take its seqs.
-        let is_never_given_up = *author == self.me() && self.state().store.is_catching_up()?;
-        if is_never_given_up || !self.is_given_up_after_failing(&listed) {
+        if self.is_reading_back_our_log(author)? || !self.is_given_up_after_failing(&listed) {
             if let Some(name) = parse_segment_name(author, &listed.key) {
                 read_all.unfetched.push((listed.key, name.last));
             }
@@ -412,6 +441,12 @@ impl Workspace {
             skipped.insert(listed);
         }
         Ok(())
+    }
+
+    /// Whether a restore is reading `author`'s log back as ours. Nothing of
+    /// it may be passed over then: a write could take its seqs.
+    fn is_reading_back_our_log(&self, author: &PublicKey) -> Result<bool> {
+        Ok(*author == self.me() && self.state().store.is_catching_up()?)
     }
 
     /// Counts a failed download of `listed`, and says whether it has now

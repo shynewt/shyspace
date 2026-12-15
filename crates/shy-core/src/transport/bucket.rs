@@ -85,6 +85,9 @@ pub struct FetchedSegment {
     pub envelopes: Vec<Envelope>,
     /// The object couldn't be fetched this time, so it may still hold ops.
     pub is_unfetched: bool,
+    /// It claims a newer version of shyspace wrote it, so it may hold ops
+    /// this one can't read.
+    pub is_newer: bool,
 }
 
 impl SegmentFetch {
@@ -116,6 +119,7 @@ impl SegmentFetch {
                     listed,
                     envelopes: Vec::new(),
                     is_unfetched: true,
+                    is_newer: false,
                 }));
             }
         };
@@ -123,13 +127,15 @@ impl SegmentFetch {
             // Name exactly what was read, which may be newer than the listing.
             listed.version = version.clone();
         }
+        let mut is_newer = false;
         let envelopes = match fetched.map(|(bytes, _)| bytes) {
             Some(bytes) if named.is_some_and(|(nonce, hash)| segment_hash(&nonce, &bytes) != hash) => {
                 warn!("skipping segment {path}: its bytes don't match its name");
                 Vec::new()
             }
-            Some(bytes) => postcard::from_bytes(&bytes).unwrap_or_else(|error| {
-                warn!("skipping unreadable segment {path}: {error}");
+            Some(bytes) => decode_segment(&bytes).unwrap_or_else(|error| {
+                is_newer = error.is::<NewerSegment>();
+                warn!("skipping segment {path}: {error:#}");
                 Vec::new()
             }),
             None => Vec::new(),
@@ -138,6 +144,7 @@ impl SegmentFetch {
             listed,
             envelopes,
             is_unfetched: false,
+            is_newer,
         }))
     }
 }
@@ -151,11 +158,43 @@ impl Drop for SegmentFetch {
     }
 }
 
+/// The layout of a segment's bytes, written first so a later layout reads
+/// as newer rather than as junk.
+pub const SEGMENT_FORMAT: u32 = 1;
+
+/// A segment from a newer version of shyspace. Its format number isn't
+/// signed, so it is only a hint: the segment is passed over like junk,
+/// except by a restore reading back its own log.
+#[derive(Debug)]
+pub struct NewerSegment;
+
+impl std::fmt::Display for NewerSegment {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a newer version of shyspace wrote it")
+    }
+}
+
+impl std::error::Error for NewerSegment {}
+
+/// A segment's bytes: its format, then the envelopes.
+pub fn encode_segment(envelopes: &[Envelope]) -> Result<Vec<u8>> {
+    Ok(postcard::to_stdvec(&(SEGMENT_FORMAT, envelopes))?)
+}
+
+fn decode_segment(bytes: &[u8]) -> Result<Vec<Envelope>> {
+    let (format, rest) = postcard::take_from_bytes::<u32>(bytes).context("it is unreadable")?;
+    ensure!(format <= SEGMENT_FORMAT, NewerSegment);
+    ensure!(format == SEGMENT_FORMAT, "it has an unknown format {format}");
+    let (envelopes, rest) = postcard::take_from_bytes(rest).context("it is unreadable")?;
+    ensure!(rest.is_empty(), "it has bytes after its ops");
+    Ok(envelopes)
+}
+
 /// Splits a log's run of envelopes, in order, into segments that each stay
-/// under the size readers accept. A segment holds a count (at most 10 bytes)
-/// and then the envelopes back to back.
+/// under the size readers accept. A segment holds its format (at most 5
+/// bytes), a count (at most 10) and then the envelopes back to back.
 pub fn split_into_segments(envelopes: &[Envelope]) -> Result<Vec<&[Envelope]>> {
-    const COUNT_BYTES: usize = 10;
+    const COUNT_BYTES: usize = 15;
     let limit = usize::try_from(MAX_OBJECT_SIZE)?;
     let mut segments = Vec::new();
     let (mut start, mut size) = (0, COUNT_BYTES);
@@ -602,7 +641,7 @@ impl Bucket {
         let (Some(first), Some(last)) = (envelopes.first(), envelopes.last()) else {
             return Ok(());
         };
-        let bytes = postcard::to_stdvec(envelopes)?;
+        let bytes = encode_segment(envelopes)?;
         let path = segment_path(&first.author, first.seq, last.seq, &nonce, &bytes);
         self.put_new(&path, bytes)
             .await
@@ -1210,7 +1249,7 @@ mod tests {
         );
 
         let nonce = [9; 16];
-        let bytes = postcard::to_stdvec(&envelopes).unwrap();
+        let bytes = encode_segment(&envelopes).unwrap();
         let taken = segment_path(&author, 1, 1, &nonce, &bytes);
         bucket.put(&taken, b"there first".to_vec()).await.unwrap();
         assert!(bucket.put_segment_with_nonce(&envelopes, nonce).await.is_err());
@@ -1444,6 +1483,79 @@ mod tests {
         }
     }
 
+    fn test_envelope(author: PublicKey, seq: u64) -> Envelope {
+        Envelope {
+            format: crate::crypto::OP_FORMAT,
+            author,
+            seq,
+            epoch: 1,
+            nonce: [0; 24],
+            ciphertext: vec![7; 16],
+        }
+    }
+
+    async fn fetch_one(bucket: &Bucket, author: &PublicKey) -> FetchedSegment {
+        let listed = bucket.list_segments(author, None).await.unwrap();
+        bucket
+            .fetch_segments(author, listed)
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_segment_says_its_format_first() {
+        let bucket = Bucket::without_signing(Arc::new(object_store::memory::InMemory::new()));
+        let author = iroh::SecretKey::generate().public();
+        let envelopes = vec![test_envelope(author, 1), test_envelope(author, 2)];
+        bucket.put_segment(&envelopes).await.unwrap();
+
+        let listed = bucket.list_segments(&author, None).await.unwrap();
+        let bytes = bucket
+            .get(&Path::from(listed[0].key.as_str()))
+            .await
+            .unwrap()
+            .unwrap();
+        let (format, _) = postcard::take_from_bytes::<u32>(&bytes).unwrap();
+
+        assert_eq!(format, SEGMENT_FORMAT);
+        assert_eq!(fetch_one(&bucket, &author).await.envelopes, envelopes);
+    }
+
+    /// Its format number isn't signed, so a newer one is only a hint: the
+    /// segment is passed over as read, like junk, and never keeps a read
+    /// from finishing.
+    #[tokio::test]
+    async fn a_segment_in_a_newer_format_is_passed_over_as_read() {
+        let bucket = Bucket::without_signing(Arc::new(object_store::memory::InMemory::new()));
+        let author = iroh::SecretKey::generate().public();
+        let newer = postcard::to_stdvec(&(SEGMENT_FORMAT + 1, vec![test_envelope(author, 1)])).unwrap();
+        let path = segment_path(&author, 1, 1, &[7; 16], &newer);
+        bucket.put(&path, newer).await.unwrap();
+
+        let fetched = fetch_one(&bucket, &author).await;
+
+        assert!(fetched.envelopes.is_empty());
+        assert!(!fetched.is_unfetched);
+        assert!(fetched.is_newer);
+        let error =
+            decode_segment(&postcard::to_stdvec(&(SEGMENT_FORMAT + 1, "later")).unwrap()).unwrap_err();
+        assert!(error.downcast_ref::<NewerSegment>().is_some(), "{error:#}");
+    }
+
+    #[test]
+    fn a_segment_with_bytes_after_its_ops_is_refused() {
+        let author = iroh::SecretKey::generate().public();
+        let mut bytes = encode_segment(&[test_envelope(author, 1)]).unwrap();
+        assert!(decode_segment(&bytes).is_ok());
+        bytes.push(0);
+
+        let refused = decode_segment(&bytes).unwrap_err();
+
+        assert!(refused.to_string().contains("bytes after its ops"), "{refused:#}");
+    }
+
     /// The skip list must name exactly what was read: a fetch reports the
     /// version it got, which may be newer than the listing's.
     #[tokio::test]
@@ -1451,7 +1563,7 @@ mod tests {
         let store = Arc::new(object_store::memory::InMemory::new());
         let bucket = Bucket::without_signing(store.clone());
         let author = iroh::SecretKey::generate().public();
-        let empty = postcard::to_stdvec(&Vec::<Envelope>::new()).unwrap();
+        let empty = encode_segment(&[]).unwrap();
         let path = segment_path(&author, 1, 1, &[7; 16], &empty);
         bucket.put(&path, empty.clone()).await.unwrap();
         let listed = bucket.list_segments(&author, None).await.unwrap();
@@ -1474,7 +1586,7 @@ mod tests {
         let store = Arc::new(SlowStore::default());
         let bucket = Bucket::without_signing(store.clone());
         let author = iroh::SecretKey::generate().public();
-        let empty = postcard::to_stdvec(&Vec::<Envelope>::new()).unwrap();
+        let empty = encode_segment(&[]).unwrap();
         let mut written = Vec::new();
         for segment in 0..20 {
             let path = segment_path(&author, segment * 10 + 1, segment * 10 + 10, &[7; 16], &empty);
@@ -1663,7 +1775,7 @@ mod tests {
 
         assert!(segments.len() > 1);
         for segment in &segments {
-            let size = postcard::to_stdvec(segment).unwrap().len();
+            let size = encode_segment(segment).unwrap().len();
             assert!(size as u64 <= MAX_OBJECT_SIZE, "a segment of {size} bytes");
         }
         let seqs: Vec<u64> = segments.concat().iter().map(|envelope| envelope.seq).collect();
