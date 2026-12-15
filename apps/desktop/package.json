@@ -59,6 +59,7 @@
   },
   "pnpm": {
     "overrides": {
+      "css-what@<8.1.0": "8.1.0",
       "minimatch@>=7.0.0 <11.0.1": "11.0.10"
     },
     "patchedDependencies": {
