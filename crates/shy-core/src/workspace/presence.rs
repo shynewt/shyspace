@@ -20,7 +20,7 @@ const MAX_CLOCK_SKEW_MS: i64 = 2 * 60 * 1000;
 pub(crate) const PRESENCE_TIMEOUT_MS: i64 = 75 * 1000;
 /// Presence changes from one member closer together than this are ignored,
 /// so nobody can make everyone's member list redraw nonstop.
-const MIN_CHANGE_GAP_MS: i64 = 1000;
+pub(crate) const MIN_CHANGE_GAP_MS: i64 = 1000;
 /// Peers reconnecting over and over each ask for a heartbeat; one this soon
 /// after the last, saying the same, is skipped.
 const MIN_SEND_GAP_MS: i64 = 5000;
@@ -225,7 +225,10 @@ impl Workspace {
     /// Accepts a heartbeat signed by a current member within the clock skew.
     /// Returns whether that member's presence changed.
     pub fn receive_heartbeat(&self, heartbeat: &Heartbeat) -> Result<bool> {
-        let now = now_ms()?;
+        self.receive_heartbeat_at(heartbeat, now_ms()?)
+    }
+
+    pub(crate) fn receive_heartbeat_at(&self, heartbeat: &Heartbeat, now: i64) -> Result<bool> {
         ensure!(
             heartbeat.sent_ms.abs_diff(now) <= MAX_CLOCK_SKEW_MS.unsigned_abs(),
             "heartbeat too old or from the future"

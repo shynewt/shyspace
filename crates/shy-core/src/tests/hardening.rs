@@ -29,6 +29,7 @@ use crate::{
     storage::DeviceSource,
     transport::bucket::{Bucket, parse_segment_name, segment_name_for},
     views::PresenceState,
+    workspace::MIN_CHANGE_GAP_MS,
 };
 
 fn rename(lamport: u64, page: &str, title: &str) -> OpBody {
@@ -1623,24 +1624,25 @@ async fn statuses_cannot_hide_or_reorder_text() {
 #[tokio::test(flavor = "multi_thread")]
 async fn rapid_presence_flips_are_ignored() {
     let (_root, _bucket, admin, bob) = admin_and_bob().await;
-    let now = now_ms().unwrap();
+    let heard_at = now_ms().unwrap();
+    let online = bob.heartbeat_at(PresenceState::Online, heard_at).unwrap();
+    assert!(admin.receive_heartbeat_at(&online, heard_at).unwrap());
+
+    let flip = bob.heartbeat_at(PresenceState::Away, heard_at + 1).unwrap();
+    let just_inside = heard_at + MIN_CHANGE_GAP_MS - 1;
     assert!(
-        admin
-            .receive_heartbeat(&bob.heartbeat_at(PresenceState::Online, now - 2).unwrap())
-            .unwrap()
-    );
-    let flip = bob.heartbeat_at(PresenceState::Away, now - 1).unwrap();
-    assert!(
-        !admin.receive_heartbeat(&flip).unwrap(),
+        !admin.receive_heartbeat_at(&flip, just_inside).unwrap(),
         "a flip right after an accepted heartbeat changes nothing"
     );
-    assert_eq!(member_presence(&admin, &bob.my_id()), PresenceState::Online);
+    assert_eq!(admin.presence_of(&bob.me(), just_inside), PresenceState::Online);
 
-    // A real change a moment later still gets through at once.
-    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
-    let back = bob.heartbeat(PresenceState::Away).unwrap();
-    assert!(admin.receive_heartbeat(&back).unwrap());
-    assert_eq!(member_presence(&admin, &bob.my_id()), PresenceState::Away);
+    let back = bob.heartbeat_at(PresenceState::Away, heard_at + 2).unwrap();
+    let just_outside = heard_at + MIN_CHANGE_GAP_MS;
+    assert!(
+        admin.receive_heartbeat_at(&back, just_outside).unwrap(),
+        "a real change once the gap has passed gets through at once"
+    );
+    assert_eq!(admin.presence_of(&bob.me(), just_outside), PresenceState::Away);
 }
 
 #[tokio::test(flavor = "multi_thread")]

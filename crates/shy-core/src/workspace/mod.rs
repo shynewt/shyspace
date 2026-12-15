@@ -38,6 +38,8 @@ pub use lifecycle::{DataDir, JoinCancel};
 pub(crate) use lifecycle::{MLS_FILE, STORE_FILE};
 pub use linking::{LinkCheckShown, LinkCodeRanOut, LinkKeptUnfinished, NewDeviceRefused};
 pub use presence::Heartbeat;
+#[cfg(test)]
+pub(crate) use presence::MIN_CHANGE_GAP_MS;
 pub(crate) use presence::NextBeat;
 pub(crate) use reading::READING_ONLY;
 pub use reading::WorkspaceMode;
