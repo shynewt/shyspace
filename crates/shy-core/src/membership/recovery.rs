@@ -51,6 +51,13 @@ const SNAPSHOT_EPOCH_META: &str = "recovery_snapshot_epoch";
 
 const SNAPSHOT_KEY_CONTEXT: &str = "shyspace recovery snapshot v2";
 const OUTGROWN_KEY_CONTEXT: &str = "shyspace recovery outgrown v1";
+/// The layouts of the snapshot and the outgrown note, written in clear in
+/// front of each and bound into its encryption, so a later layout reads as
+/// newer. Unsealed, the number is only a hint: anyone with the bucket keys
+/// can write one.
+const SNAPSHOT_FORMAT: u8 = 1;
+const OUTGROWN_FORMAT: u8 = 1;
+const NEWER_SNAPSHOT: &str = "this recovery snapshot may have been saved by a newer version of shyspace; update shyspace, then restore";
 
 /// Everything needed to restore the admin on a new device. A secret: it
 /// unlocks the admin role and contains the bucket credentials.
@@ -125,78 +132,110 @@ fn kit_cipher(context: &str, recovery_key: &[u8; 32]) -> XChaCha20Poly1305 {
     XChaCha20Poly1305::new((&*key).into())
 }
 
-fn seal_for_kit(cipher: &XChaCha20Poly1305, workspace_id: &str, plaintext: &[u8]) -> Result<Vec<u8>> {
+/// What a kit opens: the plaintext, or why not.
+enum Opened {
+    Plaintext(Zeroizing<Vec<u8>>),
+    /// Claims a newer format than ours; only a hint, as it is unsealed.
+    Newer,
+    /// Not sealed with this kit for this workspace in our format.
+    Unopened,
+}
+
+/// The format goes first, so it can't collide with the workspace id.
+fn kit_aad(format: u8, workspace_id: &str) -> Vec<u8> {
+    [&[format], workspace_id.as_bytes()].concat()
+}
+
+fn seal_for_kit(
+    cipher: &XChaCha20Poly1305,
+    format: u8,
+    workspace_id: &str,
+    plaintext: &[u8],
+) -> Result<Vec<u8>> {
     let nonce = XNonce::generate();
     let ciphertext = cipher
         .encrypt(
             &nonce,
             Payload {
                 msg: plaintext,
-                aad: workspace_id.as_bytes(),
+                aad: &kit_aad(format, workspace_id),
             },
         )
         .map_err(|_| anyhow!("encrypting for the recovery kit failed"))?;
-    Ok([nonce.as_slice(), &ciphertext].concat())
+    Ok([&[format], nonce.as_slice(), &ciphertext].concat())
 }
 
-/// `None` unless `sealed` was sealed with `cipher` for `workspace_id`.
-fn open_from_kit(
-    cipher: &XChaCha20Poly1305,
-    workspace_id: &str,
-    sealed: &[u8],
-) -> Option<Zeroizing<Vec<u8>>> {
-    let (nonce, ciphertext) = sealed.split_at_checked(24)?;
-    let nonce: [u8; 24] = nonce.try_into().ok()?;
-    cipher
-        .decrypt(
-            &nonce.into(),
-            Payload {
-                msg: ciphertext,
-                aad: workspace_id.as_bytes(),
-            },
-        )
-        .ok()
-        .map(Zeroizing::new)
+fn open_from_kit(cipher: &XChaCha20Poly1305, format: u8, workspace_id: &str, sealed: &[u8]) -> Opened {
+    let Some((&found, rest)) = sealed.split_first() else {
+        return Opened::Unopened;
+    };
+    if found > format {
+        return Opened::Newer;
+    }
+    if found != format {
+        return Opened::Unopened;
+    }
+    let Some((nonce, ciphertext)) = rest.split_at_checked(24) else {
+        return Opened::Unopened;
+    };
+    let Ok(nonce) = <[u8; 24]>::try_from(nonce) else {
+        return Opened::Unopened;
+    };
+    match cipher.decrypt(
+        &nonce.into(),
+        Payload {
+            msg: ciphertext,
+            aad: &kit_aad(format, workspace_id),
+        },
+    ) {
+        Ok(plaintext) => Opened::Plaintext(Zeroizing::new(plaintext)),
+        Err(_) => Opened::Unopened,
+    }
 }
 
 fn seal_snapshot(recovery_key: &[u8; 32], workspace_id: &str, snapshot: &Snapshot) -> Result<Vec<u8>> {
     let plaintext = Zeroizing::new(postcard::to_stdvec(snapshot)?);
     seal_for_kit(
         &kit_cipher(SNAPSHOT_KEY_CONTEXT, recovery_key),
+        SNAPSHOT_FORMAT,
         workspace_id,
         &plaintext,
     )
 }
 
 fn open_snapshot(recovery_key: &[u8; 32], workspace_id: &str, sealed: &[u8]) -> Result<Snapshot> {
-    ensure!(sealed.len() > 24, "the recovery snapshot is damaged");
-    let plaintext = open_from_kit(
-        &kit_cipher(SNAPSHOT_KEY_CONTEXT, recovery_key),
-        workspace_id,
-        sealed,
-    )
-    .context("the recovery snapshot doesn't match this kit")?;
-    Ok(postcard::from_bytes(&plaintext)?)
+    ensure!(sealed.len() > 25, "the recovery snapshot is damaged");
+    let cipher = kit_cipher(SNAPSHOT_KEY_CONTEXT, recovery_key);
+    match open_from_kit(&cipher, SNAPSHOT_FORMAT, workspace_id, sealed) {
+        Opened::Plaintext(plaintext) => Ok(postcard::from_bytes(&plaintext)?),
+        Opened::Newer => bail!(NEWER_SNAPSHOT),
+        Opened::Unopened => bail!("the recovery snapshot doesn't match this kit"),
+    }
 }
 
 fn seal_outgrown(recovery_key: &[u8; 32], workspace_id: &str, outgrown: &Outgrown) -> Result<Vec<u8>> {
     let plaintext = postcard::to_stdvec(outgrown)?;
     seal_for_kit(
         &kit_cipher(OUTGROWN_KEY_CONTEXT, recovery_key),
+        OUTGROWN_FORMAT,
         workspace_id,
         &plaintext,
     )
 }
 
 /// `None` for a note this kit didn't seal: only the kit's holder can write
-/// one, and anyone with the bucket keys can put junk there.
+/// one, and anyone with the bucket keys can put junk there, including a
+/// claim of a newer format.
 fn open_outgrown(recovery_key: &[u8; 32], workspace_id: &str, sealed: &[u8]) -> Option<Outgrown> {
-    let plaintext = open_from_kit(
-        &kit_cipher(OUTGROWN_KEY_CONTEXT, recovery_key),
-        workspace_id,
-        sealed,
-    )?;
-    postcard::from_bytes(&plaintext).ok()
+    let cipher = kit_cipher(OUTGROWN_KEY_CONTEXT, recovery_key);
+    match open_from_kit(&cipher, OUTGROWN_FORMAT, workspace_id, sealed) {
+        Opened::Plaintext(plaintext) => postcard::from_bytes(&plaintext).ok(),
+        Opened::Newer => {
+            warn!("passing over a recovery note that claims a newer format");
+            None
+        }
+        Opened::Unopened => None,
+    }
 }
 
 fn generation(store: &crate::storage::Store, key: &str) -> Result<u64> {
@@ -665,32 +704,81 @@ mod tests {
         assert!(open_snapshot(&[9; 32], "other", &sealed).is_err());
     }
 
-    /// 0.1.5 sealed a workspace's snapshot under this label until a device
-    /// was linked.
-    #[test]
-    fn a_snapshot_sealed_under_the_label_from_before_devices_doesnt_open() {
-        let snapshot = Snapshot {
+    fn test_snapshot() -> Snapshot {
+        Snapshot {
             epoch: 0,
             device_key: [1; 32],
             workspace_json: b"{}".to_vec(),
             store_db: vec![2; 10],
             mls_db: vec![3; 10],
-        };
-        let older =
-            XChaCha20Poly1305::new(&blake3::derive_key("shyspace recovery snapshot v1", &[9; 32]).into());
-        let nonce = XNonce::generate();
-        let plaintext = postcard::to_stdvec(&snapshot).unwrap();
-        let ciphertext = older
-            .encrypt(
-                &nonce,
-                Payload {
-                    msg: &plaintext,
-                    aad: b"ws",
-                },
-            )
-            .unwrap();
-        let sealed = [nonce.as_slice(), &ciphertext].concat();
+        }
+    }
 
-        assert!(open_snapshot(&[9; 32], "ws", &sealed).is_err());
+    #[test]
+    fn a_snapshot_and_its_note_say_their_format_first() {
+        let mut snapshot = seal_snapshot(&[9; 32], "ws", &test_snapshot()).unwrap();
+        let outgrown = Outgrown {
+            epoch: 3,
+            snapshot_bytes: 10,
+        };
+        let mut note = seal_outgrown(&[9; 32], "ws", &outgrown).unwrap();
+        assert_eq!(snapshot[0], SNAPSHOT_FORMAT);
+        assert_eq!(note[0], OUTGROWN_FORMAT);
+        assert_eq!(open_outgrown(&[9; 32], "ws", &note).unwrap().epoch, 3);
+
+        snapshot[0] = SNAPSHOT_FORMAT - 1;
+        note[0] = OUTGROWN_FORMAT - 1;
+
+        let refused = open_snapshot(&[9; 32], "ws", &snapshot).map(|_| ()).unwrap_err();
+        assert!(
+            refused.to_string().contains("doesn't match this kit"),
+            "{refused:#}"
+        );
+        assert!(open_outgrown(&[9; 32], "ws", &note).is_none());
+    }
+
+    /// The format in front is in the clear, so it must be bound into the
+    /// encryption: relabelled, the snapshot doesn't open.
+    #[test]
+    fn the_format_in_front_is_bound_into_the_encryption() {
+        let cipher = kit_cipher(SNAPSHOT_KEY_CONTEXT, &[9; 32]);
+        let mut sealed = seal_for_kit(&cipher, SNAPSHOT_FORMAT + 1, "ws", b"sealed as newer").unwrap();
+        assert!(matches!(
+            open_from_kit(&cipher, SNAPSHOT_FORMAT + 1, "ws", &sealed),
+            Opened::Plaintext(_)
+        ));
+
+        sealed[0] = SNAPSHOT_FORMAT;
+
+        assert!(matches!(
+            open_from_kit(&cipher, SNAPSHOT_FORMAT, "ws", &sealed),
+            Opened::Unopened
+        ));
+    }
+
+    #[test]
+    fn a_snapshot_claiming_a_newer_format_asks_for_an_update() {
+        let mut sealed = seal_snapshot(&[9; 32], "ws", &test_snapshot()).unwrap();
+        sealed[0] = SNAPSHOT_FORMAT + 1;
+
+        let refused = open_snapshot(&[9; 32], "ws", &sealed).map(|_| ()).unwrap_err();
+
+        assert_eq!(refused.to_string(), NEWER_SNAPSHOT);
+    }
+
+    /// 0.1.5 sealed a workspace's snapshot under this label until a device
+    /// was linked.
+    #[test]
+    fn a_snapshot_sealed_under_the_label_from_before_devices_doesnt_open() {
+        let older = kit_cipher("shyspace recovery snapshot v1", &[9; 32]);
+        let plaintext = postcard::to_stdvec(&test_snapshot()).unwrap();
+        let sealed = seal_for_kit(&older, SNAPSHOT_FORMAT, "ws", &plaintext).unwrap();
+
+        let refused = open_snapshot(&[9; 32], "ws", &sealed).map(|_| ()).unwrap_err();
+
+        assert!(
+            refused.to_string().contains("doesn't match this kit"),
+            "{refused:#}"
+        );
     }
 }

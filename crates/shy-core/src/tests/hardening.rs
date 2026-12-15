@@ -2654,6 +2654,62 @@ async fn a_junk_outgrown_note_changes_nothing_at_restore() {
     assert!(restored.is_ok(), "the junk note doesn't block a current snapshot");
 }
 
+/// The format numbers in front of the snapshot and the outgrown note aren't
+/// sealed, so anyone with the bucket keys can claim a newer one. A snapshot
+/// claiming one is refused, saying it may be newer, and leaves nothing
+/// behind, as a damaged one does. A note claiming one is passed over: it
+/// neither passes off a rolled-back snapshot as outgrown nor blocks a
+/// current one.
+#[tokio::test(flavor = "multi_thread")]
+async fn recovery_objects_claiming_a_newer_format_change_nothing_at_restore() {
+    let (root, bucket, admin, _bob) = admin_and_bob().await;
+    let kit = admin.recovery_kit().await.unwrap();
+    let old_snapshot = bucket.recovery_snapshot().await.unwrap().unwrap();
+    let _carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+    let current = bucket.recovery_snapshot().await.unwrap().unwrap();
+    drop(admin);
+    let restore = |name: &str| {
+        let data = data_dir(&root.path().join(name));
+        let bucket = bucket.clone();
+        let kit = kit.clone();
+        async move {
+            let restored =
+                Workspace::restore_with(&data, &kit, connector(&bucket), Networking::Offline).await;
+            (restored, data)
+        }
+    };
+
+    let mut claims_newer = current.to_vec();
+    claims_newer[0] = u8::MAX;
+    bucket.put_recovery_snapshot(claims_newer).await.unwrap();
+    let (refused, data) = restore("newer").await;
+    let Err(refused) = refused else {
+        panic!("a snapshot claiming a newer format is refused");
+    };
+    assert!(
+        format!("{refused:#}").contains("may have been saved by a newer version"),
+        "{refused:#}"
+    );
+    assert!(!data.path.exists(), "nothing left behind");
+
+    bucket.put_recovery_outgrown(vec![u8::MAX; 64]).await.unwrap();
+    bucket.put_recovery_snapshot(old_snapshot.to_vec()).await.unwrap();
+    let (refused, _) = restore("rolled-back").await;
+    let Err(refused) = refused else {
+        panic!("the rolled-back snapshot is refused");
+    };
+    let refused = format!("{refused:#}");
+    assert!(refused.contains("changed after"), "{refused}");
+    assert!(!refused.contains("outgrew"), "{refused}");
+
+    bucket.put_recovery_snapshot(current.to_vec()).await.unwrap();
+    let (restored, _) = restore("restored").await;
+    assert!(
+        restored.is_ok(),
+        "the note claiming a newer format doesn't block a current snapshot"
+    );
+}
+
 /// A removal in an admin's commit freezes the member's log at a sequence
 /// number. One past anything the store holds must not stop members from
 /// following commits: no op has such a number, so it freezes nothing more.
