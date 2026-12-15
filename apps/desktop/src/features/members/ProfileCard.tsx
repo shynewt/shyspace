@@ -147,7 +147,9 @@ export function ProfileCard({
             onCloseAutoFocus={(event) => {
               // Radix skips its own return after a click on the name (that counts as outside), so it's done here.
               event.preventDefault();
-              if (openedBy.current !== "hover" && !isFocusHandedOn.current) opener.current?.focus();
+              // This runs on a timer after the card closes: focus a click or key moved on meanwhile stays there.
+              const isFocusTaken = document.activeElement !== null && document.activeElement !== document.body;
+              if (openedBy.current !== "hover" && !isFocusHandedOn.current && !isFocusTaken) opener.current?.focus();
               isFocusHandedOn.current = false;
             }}
             onInteractOutside={(event) => {

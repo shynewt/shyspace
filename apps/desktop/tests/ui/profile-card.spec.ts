@@ -60,6 +60,19 @@ test("clicking an avatar opens the card, and clicking outside closes it", async 
   await expect(card(page, "Grace")).toHaveCount(0);
 });
 
+test("a click from a card into the message box leaves focus there", async ({ page }) => {
+  await nameButton(page, "Grace").click();
+  await expect(card(page, "Grace")).toBeFocused();
+  // The card starts listening for clicks outside on a zero-delay timer; timers of one delay run in order.
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  const composer = page.getByLabel("Message #general");
+  await composer.click();
+  await expect(card(page, "Grace")).toHaveCount(0);
+  // A closing card hands focus back on a zero-delay timer: let that run before looking.
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  await expect(composer).toBeFocused();
+});
+
 test("a pause on a name opens the card, and moving onto it keeps it open", async ({ page }) => {
   const name = nameButton(page, "Grace");
   await name.hover();
