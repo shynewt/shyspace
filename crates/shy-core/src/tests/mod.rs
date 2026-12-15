@@ -24,6 +24,7 @@ mod member_devices;
 mod mentions;
 mod my_devices;
 mod notes;
+mod notice_registration;
 mod notifications;
 mod owner_log;
 mod page_cursors;

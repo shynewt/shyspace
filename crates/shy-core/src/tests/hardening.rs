@@ -11734,3 +11734,130 @@ async fn a_removed_members_late_ops_never_alert() {
     assert!(!texts_in(&admin, &general).contains(&"after removal".to_string()));
     assert!(admin.pending_alerts().unwrap().alerts.is_empty());
 }
+
+/// Seals `notice` from `author` with `notice_key`, signed for `device` in
+/// `workspace_id`.
+fn notice_sealed(
+    author: &Workspace,
+    workspace_id: &str,
+    device: &iroh::PublicKey,
+    notice_key: &[u8],
+    notice: &crate::notices::format::Notice,
+) -> Vec<u8> {
+    crate::notices::format::seal_notice(
+        &author.inner.identity,
+        crate::notices::format::Recipient { workspace_id, device },
+        notice_key,
+        notice,
+    )
+    .unwrap()
+}
+
+/// A notice opens only on the device, in the workspace and with the key it
+/// was sealed and signed for, so one can't be replayed to someone else.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_opens_only_where_it_was_sent() {
+    use super::notice_registration::{current_notice_public, notice_from, registered};
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    registered(&admin);
+    registered(&bob);
+    let workspace_id = admin.inner.config.workspace_id.clone();
+    let notice = notice_from(&admin);
+    let bob_key = current_notice_public(&bob);
+    let admin_key = current_notice_public(&admin);
+
+    let to_bob = notice_sealed(&admin, &workspace_id, &bob.me(), &bob_key, &notice);
+    assert!(bob.open_notice(&to_bob).is_ok());
+
+    let misdirected = [
+        (
+            "to another device",
+            notice_sealed(&admin, &workspace_id, &admin.me(), &admin_key, &notice),
+        ),
+        (
+            "signed for another device",
+            notice_sealed(&admin, &workspace_id, &admin.me(), &bob_key, &notice),
+        ),
+        (
+            "from another workspace",
+            notice_sealed(&admin, "another", &bob.me(), &bob_key, &notice),
+        ),
+    ];
+    for (name, wire) in misdirected {
+        assert!(bob.open_notice(&wire).is_err(), "{name}");
+    }
+}
+
+/// A notice changed anywhere on its way is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_notice_never_opens() {
+    use super::notice_registration::{current_notice_public, notice_from, registered};
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    registered(&bob);
+    let workspace_id = admin.inner.config.workspace_id.clone();
+    let wire = notice_sealed(
+        &admin,
+        &workspace_id,
+        &bob.me(),
+        &current_notice_public(&bob),
+        &notice_from(&admin),
+    );
+
+    for at in [0, 1, wire.len() / 2, wire.len() - 1] {
+        let mut changed = wire.clone();
+        changed[at] ^= 1;
+        assert!(bob.open_notice(&changed).is_err(), "byte {at}");
+    }
+    assert!(bob.open_notice(&wire[..wire.len() - 1]).is_err(), "cut");
+}
+
+/// A phone shows a notice's preview before it syncs the message, so the
+/// preview comes out on one line with nothing that hides or reorders text,
+/// whatever the sender put in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_preview_cant_hide_or_reorder_text() {
+    use super::notice_registration::{current_notice_public, notice_from, registered};
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    registered(&bob);
+    let workspace_id = admin.inner.config.workspace_id.clone();
+    let notice = crate::notices::format::Notice {
+        preview: "pay\u{202E}gnp.exe\nnow\u{2028}\u{0007}ok \u{2067}left\u{2069} 👩\u{200D}💻".into(),
+        ..notice_from(&admin)
+    };
+    let wire = notice_sealed(
+        &admin,
+        &workspace_id,
+        &bob.me(),
+        &current_notice_public(&bob),
+        &notice,
+    );
+
+    let opened = bob.open_notice(&wire).unwrap();
+
+    assert_eq!(opened.preview, "paygnp.exe now ok left 👩\u{200D}💻");
+}
+
+/// What right-to-left and other scripts need comes through untouched, as
+/// it does in chat: direction marks, the zero-width non-joiner Persian
+/// spelling uses, and variation selectors.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_preview_keeps_what_honest_text_needs() {
+    use super::notice_registration::{current_notice_public, notice_from, registered};
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    registered(&bob);
+    let workspace_id = admin.inner.config.workspace_id.clone();
+    let honest = "می\u{200C}خواهم ساعت ۳ \u{200F}(meeting)\u{200E} \u{061C}x ❤\u{FE0F} 葛\u{E0100}\u{200B}";
+    let notice = crate::notices::format::Notice {
+        preview: honest.into(),
+        ..notice_from(&admin)
+    };
+    let wire = notice_sealed(
+        &admin,
+        &workspace_id,
+        &bob.me(),
+        &current_notice_public(&bob),
+        &notice,
+    );
+
+    assert_eq!(bob.open_notice(&wire).unwrap().preview, honest);
+}

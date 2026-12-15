@@ -29,6 +29,7 @@ const MIGRATIONS: &[&str] = &[
     PERSON_SECRETS,
     PERSON_KEYS,
     PENDING_ALERTS,
+    NOTICE_REGISTRATION,
 ];
 
 /// Which secrets are a person's and which a device's own; each device's
@@ -93,6 +94,19 @@ ALTER TABLE pending_links ADD COLUMN handover BLOB;
 const WORKSPACE_LOOK: &str = r#"
 CREATE TABLE workspace_icon (id INTEGER PRIMARY KEY CHECK (id = 1), blob BLOB, lamport INTEGER NOT NULL);
 CREATE TABLE workspace_look (id INTEGER PRIMARY KEY CHECK (id = 1), look BLOB NOT NULL, lamport INTEGER NOT NULL);
+"#;
+
+/// This device's registration for notices by push in this workspace; this
+/// device only. The endpoint and push keys come from the push service once
+/// it confirms. The previous notice key still opens notices in flight until
+/// `previous_until_ms`. A notice key rotates when the week, shifted by
+/// `rotation_offset_ms`, turns.
+const NOTICE_REGISTRATION: &str = r#"
+CREATE TABLE notice_registration (
+    id INTEGER PRIMARY KEY CHECK (id = 1), vapid_secret BLOB NOT NULL,
+    notice_secret BLOB NOT NULL, notice_public BLOB NOT NULL, notice_made_ms INTEGER NOT NULL,
+    previous_secret BLOB, previous_public BLOB, previous_until_ms INTEGER,
+    endpoint TEXT, push_key BLOB, push_auth BLOB, rotation_offset_ms INTEGER NOT NULL);
 "#;
 
 /// Alerts this device earned and its app hasn't confirmed yet; this device

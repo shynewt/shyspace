@@ -15,6 +15,8 @@ use crate::{
 
 const SIGNATURE_DOMAIN: &str = "shyspace notice v1";
 const SEAL_DOMAIN: &str = "shyspace notice seal v1";
+/// A new format changes both domains above too, so nothing signed or sealed
+/// for one format can be read as another.
 const FORMAT: u8 = 1;
 const LENGTH_PREFIX_LEN: usize = 2;
 /// Every notice is padded to this many bytes before sealing, so its size
@@ -86,10 +88,10 @@ pub fn seal_notice(
     Ok(wire)
 }
 
-/// Opens a notice sealed to `notice_key` for `recipient`, and checks its
-/// shape and its author's signature. Whether the author is a current
-/// device, and whether the message is new, are the caller's to check.
-pub fn open_notice(recipient: Recipient<'_>, notice_key: &SealingKeyPair, wire: &[u8]) -> Result<Notice> {
+/// Opens a notice sealed for `recipient` to any of `notice_keys`, and
+/// checks its shape and its author's signature. Whether the author is a
+/// current device, and whether the message is new, are the caller's to check.
+pub fn open_notice(recipient: Recipient<'_>, notice_keys: &[&SealingKeyPair], wire: &[u8]) -> Result<Notice> {
     ensure!(wire.len() == NOTICE_WIRE_LEN, "a notice of the wrong size");
     ensure!(wire[0] == FORMAT, "a notice in an unknown format");
     let (kem_output, ciphertext) = wire[1..].split_at(WRAP_KEM_OUTPUT_LEN);
@@ -97,8 +99,14 @@ pub fn open_notice(recipient: Recipient<'_>, notice_key: &SealingKeyPair, wire: 
         kem_output: kem_output.to_vec(),
         ciphertext: ciphertext.to_vec(),
     };
-    let padded = hpke_open(&seal_info(recipient, &notice_key.public)?, notice_key, &wrap)
-        .context("opening a notice")?;
+    let mut opened = None;
+    for key in notice_keys {
+        if let Ok(padded) = hpke_open(&seal_info(recipient, &key.public)?, key, &wrap) {
+            opened = Some(padded);
+            break;
+        }
+    }
+    let padded = opened.context("opening a notice: it wasn't sealed to this device's notice keys")?;
     let signed = unpad(&padded)?;
     check_shape(&signed.notice)?;
     let signature: [u8; 64] = signed
@@ -114,7 +122,27 @@ pub fn open_notice(recipient: Recipient<'_>, notice_key: &SealingKeyPair, wire: 
             &Signature::from_bytes(&signature),
         )
         .context("bad notice signature")?;
-    Ok(signed.notice)
+    Ok(Notice {
+        preview: shown_preview(&signed.notice.preview),
+        ..signed.notice
+    })
+}
+
+/// A preview as a phone may show it before syncing the message: on one line,
+/// without the characters that reorder the text after them (overrides,
+/// embeddings, isolates). Everything else stays, as in chat previews:
+/// direction marks and the zero-width non-joiner are part of honest
+/// right-to-left and Persian text.
+fn shown_preview(preview: &str) -> String {
+    preview
+        .chars()
+        .filter_map(|character| match character {
+            '\n' | '\r' | '\u{2028}' | '\u{2029}' => Some(' '),
+            '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => None,
+            _ if character.is_control() => None,
+            _ => Some(character),
+        })
+        .collect()
 }
 
 fn signed_and_padded(author: &SecretKey, recipient: Recipient<'_>, notice: &Notice) -> Result<Vec<u8>> {
@@ -241,7 +269,7 @@ mod tests {
         }
 
         fn open(&self, wire: &[u8]) -> Result<Notice> {
-            open_notice(self.recipient(), &self.notice_key, wire)
+            open_notice(self.recipient(), &[&self.notice_key], wire)
         }
 
         /// Seals `padded` as it stands, to forge what an honest sender won't.
@@ -325,10 +353,22 @@ mod tests {
             },
         ];
         for recipient in elsewhere {
-            let error = open_notice(recipient, &sides.notice_key, &wire).unwrap_err();
+            let error = open_notice(recipient, &[&sides.notice_key], &wire).unwrap_err();
             assert!(format!("{error:#}").contains("opening a notice"), "{error:#}");
         }
-        assert!(open_notice(sides.recipient(), &notice_key_from_seed(4), &wire).is_err());
+        assert!(open_notice(sides.recipient(), &[&notice_key_from_seed(4)], &wire).is_err());
+    }
+
+    #[test]
+    fn a_notice_opens_with_whichever_of_the_keys_it_was_sealed_to() {
+        let sides = sides();
+        let notice = small_notice(&sides.author);
+        let wire = sides.seal(&notice).unwrap();
+        let newer = notice_key_from_seed(4);
+
+        let opened = open_notice(sides.recipient(), &[&newer, &sides.notice_key], &wire).unwrap();
+
+        assert_eq!(opened, notice);
     }
 
     #[test]
