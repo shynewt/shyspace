@@ -3,6 +3,7 @@
 //! ops arriving live over gossip.
 
 pub(crate) mod alerts;
+mod check;
 mod forks;
 mod gaps;
 mod heads;
@@ -48,7 +49,10 @@ use crate::{
 /// Well under the presence timeout, so one lost heartbeat doesn't count.
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(25);
 /// How often commit slots, fork proofs and peers are looked at between sweeps.
-const SLOW_DUTIES_EVERY: Duration = Duration::from_secs(10 * 60);
+const SLOW_DUTIES_EVERY_MS: i64 = 10 * 60 * 1000;
+/// When the slow duties last ran, by this device's clock, kept so a device
+/// that only ever runs short checks still gets to them.
+const SLOW_DUTIES_META: &str = "slow_duties_ms";
 const KEY_REFUSED: &str = "The storage key on this device no longer works. It gets the new one from another member once one is online.";
 const KEY_REFUSED_BY_ADMIN: &str =
     "The workspace admin's device no longer accepts this device. Most likely it was removed.";
@@ -69,6 +73,18 @@ pub(crate) enum NextCheck {
 enum PassKind {
     Sweep,
     Check,
+    /// A check with a deadline, whose slow duties must be done by `duties_by`.
+    BackgroundCheck {
+        duties_by: tokio::time::Instant,
+    },
+}
+
+struct PassOutcome {
+    has_found_new: bool,
+    /// The pass ran and read the bucket, short of objects that couldn't be
+    /// downloaded: one member could plant those for good, and a check that
+    /// starts afresh never gives them up.
+    has_caught_up: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -354,28 +370,58 @@ impl Workspace {
             .expect("sync status lock poisoned by an earlier panic")
     }
 
-    /// Whether commits, fork proofs and peers are due (every 10 minutes);
-    /// if so, starts the next interval.
-    fn take_slow_duties_if_due(&self) -> bool {
-        let mut last = self
-            .inner
-            .last_slow_duties
-            .lock()
-            .expect("slow duties lock poisoned by an earlier panic");
-        let is_due = last.is_none_or(|last| last.elapsed() >= SLOW_DUTIES_EVERY);
-        if is_due {
-            *last = Some(tokio::time::Instant::now());
+    /// Whether commits, fork proofs and peers are due (every 10 minutes).
+    /// A clock that went back, or a time that can't be read, counts as due.
+    fn are_slow_duties_due(&self) -> bool {
+        let last = self.state().store.meta(SLOW_DUTIES_META);
+        let last = match last {
+            Ok(Some(bytes)) => bytes.try_into().ok().map(i64::from_be_bytes),
+            Ok(None) => None,
+            Err(error) => {
+                warn!("couldn't read when the slow duties last ran: {error:#}");
+                None
+            }
+        };
+        match (last, now_ms()) {
+            (Some(last), Ok(now)) => !(last..last.saturating_add(SLOW_DUTIES_EVERY_MS)).contains(&now),
+            _ => true,
         }
-        is_due
+    }
+
+    fn note_slow_duties_started(&self) {
+        let noted =
+            now_ms().and_then(|now| self.state().store.set_meta(SLOW_DUTIES_META, &now.to_be_bytes()));
+        if let Err(error) = noted {
+            warn!("couldn't note that the slow duties started: {error:#}");
+        }
+    }
+
+    /// Commit repair only once the admin's recovery snapshot is up (a
+    /// commit must never be in the bucket before the snapshot that covers
+    /// it), and fork proofs before reading, so ops proved forked never
+    /// apply. Returns what failed.
+    async fn slow_duties(&self, has_snapshot: bool) -> Vec<anyhow::Error> {
+        let mut failures = Vec::new();
+        if self.is_admin()
+            && let Err(error) = self.recheck_old_key_if_unknown().await
+        {
+            failures.push(error);
+        }
+        if has_snapshot && let Err(error) = self.republish_commits().await {
+            failures.push(error);
+        }
+        if let Err(error) = self.share_forks().await {
+            failures.push(error);
+        }
+        failures
     }
 
     #[cfg(test)]
     pub(crate) fn make_slow_duties_due(&self) {
-        *self
-            .inner
-            .last_slow_duties
-            .lock()
-            .expect("slow duties lock poisoned by an earlier panic") = None;
+        self.state()
+            .store
+            .delete_meta(SLOW_DUTIES_META)
+            .expect("test stores accept writes");
     }
 
     /// Runs this workspace live or in the background. Going live checks at once.
@@ -439,7 +485,7 @@ impl Workspace {
     /// A sync pass, then, on the admin's device, acting on device changes:
     /// that makes commits, each taking the sync lock the pass holds.
     async fn pass(&self, kind: PassKind) -> bool {
-        let has_found_new = self.locked_pass(kind).await;
+        let has_found_new = self.locked_pass(kind).await.has_found_new;
         if self.is_admin()
             && !self.status().has_stopped()
             && let Err(error) = self.act_on_device_changes().await
@@ -455,23 +501,30 @@ impl Workspace {
         has_found_new
     }
 
-    async fn locked_pass(&self, kind: PassKind) -> bool {
+    async fn locked_pass(&self, kind: PassKind) -> PassOutcome {
         let _guard = self.inner.sync_lock.lock().await;
         // A pass that waited for the lock while the workspace was closing
         // has nothing left to do.
         if *self.inner.stopped.borrow() {
-            return false;
+            return PassOutcome {
+                has_found_new: false,
+                has_caught_up: false,
+            };
         }
         // Nothing to learn until the workspace opens again, and the status
         // keeps saying why.
         if self.status().likely_removed {
-            return false;
+            return PassOutcome {
+                has_found_new: false,
+                has_caught_up: false,
+            };
         }
         if self.is_reading_only() {
             return self.reading_pass().await;
         }
         let mut errors = Vec::new();
         let mut has_found_new = false;
+        let mut has_caught_up = false;
         let mut is_admin_newer = false;
         if let Err(error) = self.follow_admin_commits().await {
             is_admin_newer = error.downcast_ref::<NewerCommit>().is_some();
@@ -497,7 +550,15 @@ impl Workspace {
             Err(error) => errors.push(error),
         }
         if !self.status().has_stopped() {
-            let is_slow_due = matches!(kind, PassKind::Sweep) || self.take_slow_duties_if_due();
+            let is_slow_due = match kind {
+                PassKind::Sweep => true,
+                PassKind::Check | PassKind::BackgroundCheck { .. } => self.are_slow_duties_due(),
+            };
+            // Noted as they start, so a check cut off while they run still
+            // reaches the pull next time.
+            if is_slow_due {
+                self.note_slow_duties_started();
+            }
             let mut has_snapshot = true;
             if self.is_admin() {
                 if let Err(error) = self.refresh_recovery_snapshot().await {
@@ -507,31 +568,27 @@ impl Workspace {
                 if let Err(error) = self.answer_join_requests().await {
                     errors.push(error);
                 }
-                if is_slow_due && let Err(error) = self.recheck_old_key_if_unknown().await {
-                    errors.push(error);
-                }
             }
-            // Commit repair only once the admin's recovery snapshot is up (a
-            // commit must never be in the bucket before the snapshot that
-            // covers it), and fork proofs before reading, so ops proved
-            // forked never apply.
-            let repaired = match has_snapshot {
-                true if is_slow_due => self.republish_commits().await,
-                true => self.publish_late_commits().await,
-                false => Ok(()),
-            };
-            let shared_forks = match is_slow_due {
-                true => self.share_forks().await,
-                false => Ok(()),
-            };
-            if let Err(error) = repaired {
+            if is_slow_due {
+                let duties = self.slow_duties(has_snapshot);
+                match kind {
+                    PassKind::BackgroundCheck { duties_by } => {
+                        match tokio::time::timeout_at(duties_by, duties).await {
+                            Ok(failures) => errors.extend(failures),
+                            Err(_) => errors.push(anyhow::anyhow!("the slow duties ran out of time")),
+                        }
+                    }
+                    PassKind::Sweep | PassKind::Check => errors.extend(duties.await),
+                }
+            } else if has_snapshot && let Err(error) = self.publish_late_commits().await {
                 errors.push(error);
             }
             let pulled = match kind {
                 PassKind::Sweep => self.pull().await,
-                PassKind::Check => self.check_heads().await,
+                PassKind::Check | PassKind::BackgroundCheck { .. } => self.check_heads().await,
             }
             .map(|found| has_found_new = found);
+            has_caught_up = pulled.as_ref().map_or_else(replicate::is_unfetched, |_| true);
             // What the pull owed the views, done now so private writes wait
             // for this pass only.
             if let Err(error) = self.finish_view_work() {
@@ -546,7 +603,6 @@ impl Workspace {
                 Err(error) => (Err(error), Ok(())),
             };
             for result in [
-                shared_forks,
                 pulled,
                 tended,
                 handed,
@@ -595,12 +651,15 @@ impl Workspace {
             }
         }
         self.emit(Change::Sync);
-        has_found_new
+        PassOutcome {
+            has_found_new,
+            has_caught_up,
+        }
     }
 
     /// What a device that only reads does: pulls what it can and applies
     /// what its keys open, writing nothing anywhere.
-    async fn reading_pass(&self) -> bool {
+    async fn reading_pass(&self) -> PassOutcome {
         let pulled = self.pull().await;
         let applied = self.apply_pending();
         let error = match (&pulled, &applied) {
@@ -615,7 +674,10 @@ impl Workspace {
             status.error = error;
         }
         self.emit(Change::Sync);
-        pulled.unwrap_or(false)
+        PassOutcome {
+            has_caught_up: pulled.is_ok(),
+            has_found_new: pulled.unwrap_or(false),
+        }
     }
 
     /// Returns how soon to try again when the beat was held back.

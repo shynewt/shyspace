@@ -28,6 +28,7 @@ const MIGRATIONS: &[&str] = &[
     PRIVATE_DEVICE_CUTS,
     PERSON_SECRETS,
     PERSON_KEYS,
+    PENDING_ALERTS,
 ];
 
 /// Which secrets are a person's and which a device's own; each device's
@@ -92,6 +93,21 @@ ALTER TABLE pending_links ADD COLUMN handover BLOB;
 const WORKSPACE_LOOK: &str = r#"
 CREATE TABLE workspace_icon (id INTEGER PRIMARY KEY CHECK (id = 1), blob BLOB, lamport INTEGER NOT NULL);
 CREATE TABLE workspace_look (id INTEGER PRIMARY KEY CHECK (id = 1), look BLOB NOT NULL, lamport INTEGER NOT NULL);
+"#;
+
+/// Alerts this device earned and its app hasn't confirmed yet; this device
+/// only. `kind` is 0 for a message (`item` its id, `conversation` its
+/// channel) and 1 for a page mention (`item` and `conversation` the page).
+/// `author` is the person; times are this device's clock, `written_ms` the
+/// author's, never later than `received_ms`.
+const PENDING_ALERTS: &str = r#"
+CREATE TABLE pending_alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, kind INTEGER NOT NULL, conversation TEXT NOT NULL,
+    item TEXT NOT NULL, author BLOB NOT NULL, received_ms INTEGER NOT NULL, written_ms INTEGER NOT NULL,
+    UNIQUE (kind, item, author));
+CREATE INDEX pending_alerts_by_conversation ON pending_alerts (kind, conversation, received_ms);
+CREATE INDEX pending_alerts_by_author ON pending_alerts (author, received_ms);
+CREATE INDEX pending_alerts_by_time ON pending_alerts (received_ms);
 "#;
 
 /// Unread mentions of you in pages, one per page and author; this device only.

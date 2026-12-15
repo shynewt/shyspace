@@ -5,7 +5,7 @@
 //! bound per author and in all, since an update may name any page id.
 
 use anyhow::Result;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use super::Store;
 
@@ -131,6 +131,18 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// `author`'s unread mention of you in `page`: where it is, and its line.
+    pub(crate) fn unread_page_mention(&self, page: &str, author: &[u8]) -> Result<Option<(Vec<u8>, String)>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT position, preview FROM page_mentions WHERE page = ? AND author = ?",
+                params![page, author],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
     }
 
     pub fn forget_page_mention(&self, page: &str, author: &[u8]) -> Result<()> {

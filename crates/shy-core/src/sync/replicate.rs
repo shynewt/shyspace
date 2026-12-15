@@ -46,6 +46,10 @@ impl std::fmt::Display for Unfetched {
 }
 
 impl std::error::Error for Unfetched {}
+
+pub(super) fn is_unfetched(error: &anyhow::Error) -> bool {
+    error.is::<Unfetched>()
+}
 /// How often a sweep reads every author past what we hold, at most.
 const SWEEP_EVERY_MS: i64 = 60 * 60 * 1000;
 const LAST_SWEEP_META: &str = "last_sweep_ms";

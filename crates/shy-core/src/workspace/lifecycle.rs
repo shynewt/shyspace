@@ -689,7 +689,6 @@ impl Workspace {
                 page_alert_times: Mutex::default(),
                 #[cfg(test)]
                 page_sent: Mutex::default(),
-                last_slow_duties: Mutex::new(None),
                 verified_commits: Mutex::new(std::collections::HashMap::new()),
                 has_late_commit: std::sync::atomic::AtomicBool::new(false),
                 removal_reads: Mutex::new(std::collections::HashMap::new()),
@@ -718,6 +717,10 @@ impl Workspace {
                 fail_next_apply: Default::default(),
                 #[cfg(test)]
                 fail_next_park: Default::default(),
+                #[cfg(test)]
+                fail_after_keeping_alert: Default::default(),
+                #[cfg(test)]
+                fail_apply_after_alert: Default::default(),
                 #[cfg(test)]
                 fail_next_device_add: Default::default(),
                 #[cfg(test)]

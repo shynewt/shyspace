@@ -650,6 +650,89 @@ pub enum DeviceNoticeKind {
     Removed,
 }
 
+/// What a saved alert is about, read from what's stored when it's asked
+/// for: a deleted message is gone, an edited one shows its current text.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum AlertSubject {
+    Message {
+        channel: EntityId,
+        channel_name: String,
+        message: EntityId,
+        /// The author's member id (hex) and name ("" until their profile arrives).
+        author: String,
+        author_name: String,
+        /// One line of plain text, mentions shown as @name.
+        preview: String,
+    },
+    PageMention {
+        page: EntityId,
+        page_title: String,
+        author: String,
+        author_name: String,
+        preview: String,
+        /// Where the mention is, to open the page there.
+        position: Vec<u8>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum AlertKind {
+    Message,
+    PageMention,
+}
+
+/// What confirms a conversation's alerts as handled: every one saved for
+/// it up to `through`, so one that arrives after it was read stays.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct AlertReceipt {
+    pub kind: AlertKind,
+    /// The channel, or the page.
+    pub conversation: EntityId,
+    pub through: i64,
+}
+
+/// One conversation's saved alerts, folded: its newest still standing,
+/// and how many more.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct PendingAlert {
+    pub subject: AlertSubject,
+    /// How many more alerts this conversation holds besides the subject.
+    pub more: u32,
+    /// Arrived in the last 10 minutes, written at most 10 minutes before
+    /// that: alert as usual. Otherwise show it quietly.
+    pub is_loud: bool,
+    /// When the newest arrived on this device, by its clock.
+    pub received_ms: i64,
+    pub receipt: AlertReceipt,
+}
+
+/// The alerts this device saved and its app hasn't confirmed, newest
+/// conversation first.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct PendingAlerts {
+    /// At most 20 conversations.
+    pub alerts: Vec<PendingAlert>,
+    /// How many more conversations have alerts.
+    pub more_conversations: u32,
+}
+
+/// What a background check did and what is waiting to alert.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct CheckOutcome {
+    pub alerts: PendingAlerts,
+    /// False when the check ran out of time or couldn't read the bucket:
+    /// the rest waits for the next one.
+    pub is_complete: bool,
+}
+
 /// What changed, so listeners refresh only the affected view.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]

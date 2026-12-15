@@ -7,7 +7,7 @@ use crate::{
     links::app_link,
     ops::{OpBody, now_ms},
     pages::Edit,
-    views::{Change, NotifyLevel, StatusUpdate},
+    views::{AlertSubject, Change, NotifyLevel, StatusUpdate},
     workspace::Workspace,
 };
 
@@ -93,6 +93,67 @@ async fn a_new_mention_in_a_page_alerts_and_waits_in_the_inbox() {
 
     admin.mark_page_mentions_read(&page).unwrap();
     assert!(inbox_previews(&admin).is_empty());
+}
+
+/// A page mention waits as a saved alert, like a message, until the page
+/// is opened.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_mention_waits_as_an_alert_until_the_page_is_opened() {
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    let page = shared_page(&admin, &bob, "# Plan").await;
+
+    bob.edit_page(
+        &page,
+        Edit::Append(&format!("Ask {} about keys", mention_of(&admin))),
+    )
+    .unwrap();
+    sync_all(&[&admin, &bob]).await;
+
+    let alerts = admin.pending_alerts().unwrap();
+    let [alert] = alerts.alerts.as_slice() else {
+        panic!("one alert: {alerts:?}");
+    };
+    let AlertSubject::PageMention {
+        page: alerted_page,
+        page_title,
+        author,
+        preview,
+        ..
+    } = &alert.subject
+    else {
+        panic!("a page mention: {alert:?}");
+    };
+    assert_eq!((alerted_page, page_title.as_str()), (&page, "Plan"));
+    assert_eq!(author, &bob.my_id());
+    assert!(preview.starts_with("Ask @"), "{preview}");
+    assert!(alert.is_loud);
+
+    admin.mark_page_mentions_read(&page).unwrap();
+    assert!(admin.pending_alerts().unwrap().alerts.is_empty());
+}
+
+/// Confirming an alert the app showed leaves one for a mention that came
+/// after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receipt_never_clears_a_page_mention_that_came_after_it() {
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    let page = shared_page(&admin, &bob, "# Plan").await;
+    bob.edit_page(&page, Edit::Append(&format!("Ask {}", mention_of(&admin))))
+        .unwrap();
+    sync_all(&[&admin, &bob]).await;
+    let shown = admin.pending_alerts().unwrap();
+    let receipts: Vec<_> = shown.alerts.iter().map(|alert| alert.receipt.clone()).collect();
+
+    bob.edit_page(
+        &page,
+        Edit::Append(&format!("Also ask {} about keys", mention_of(&admin))),
+    )
+    .unwrap();
+    sync_all(&[&admin, &bob]).await;
+    admin.confirm_alerts(&receipts).unwrap();
+
+    let alerts = admin.pending_alerts().unwrap();
+    assert_eq!(alerts.alerts.len(), 1, "{alerts:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

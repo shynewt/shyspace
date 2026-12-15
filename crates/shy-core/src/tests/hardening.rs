@@ -11431,3 +11431,306 @@ async fn a_newcomer_pins_members_removed_before_it_joined() {
     sync_all(&[&admin, &bob, &dave, &erin]).await;
     assert_eq!(epoch_of(&dave), epoch_of(&admin));
 }
+
+/// One member flooding a conversation keeps at most 20 alerts there, and
+/// someone else's alert in another conversation still stands.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flood_in_one_conversation_keeps_twenty_alerts_and_pushes_out_nobody() {
+    use super::background_check::{Backdated, checked_admin_and_bob, previews};
+    let (root, bucket, admin, bob) = checked_admin_and_bob().await;
+    let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+    let plans = carol.create_channel("plans").unwrap();
+    carol.send_message(&plans, "honest", None).unwrap();
+    sync_all(&[&admin, &carol]).await;
+    let general = channel_id(&admin, "general");
+    let mut flood = Backdated::new(&bob);
+
+    for number in 0..100 {
+        admin
+            .receive(flood.message(&general, &format!("flood {number}"), 60_000))
+            .unwrap();
+    }
+
+    let rows = admin.state().store.pending_alert_rows(now_ms().unwrap()).unwrap();
+    assert_eq!(rows.len(), 21);
+    let alerts = admin.pending_alerts().unwrap();
+    assert!(previews(&alerts).contains(&"honest".to_string()), "{alerts:?}");
+}
+
+/// One member flooding many conversations keeps alerts in only their 10
+/// newest, and loses their own oldest first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flood_across_conversations_pushes_out_the_flooders_own_alerts_first() {
+    use super::background_check::checked_admin_and_bob;
+    let (root, bucket, admin, bob) = checked_admin_and_bob().await;
+    let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+    sync_all(&[&admin, &carol]).await;
+    carol
+        .send_message(&channel_id(&admin, "general"), "honest", None)
+        .unwrap();
+    sync_all(&[&admin, &carol]).await;
+
+    for number in 0..60 {
+        let channel = bob.create_channel(&format!("flood-{number}")).unwrap();
+        bob.send_message(&channel, "flood", None).unwrap();
+    }
+    bob.sync().await;
+    admin.sync().await;
+
+    let rows = admin.state().store.pending_alert_rows(now_ms().unwrap()).unwrap();
+    let conversations: std::collections::HashSet<_> =
+        rows.iter().map(|row| row.conversation.clone()).collect();
+    assert_eq!(conversations.len(), 11, "Bob's 10 newest and Carol's");
+    assert!(
+        conversations.contains(&channel_id(&admin, "general")),
+        "Carol's alert stays"
+    );
+}
+
+/// A flood in a conversation someone else also wrote in pushes out only the
+/// flooder's own alerts there, however early that someone wrote.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flood_in_a_shared_conversation_keeps_the_others_alert() {
+    use super::background_check::{Backdated, checked_admin_and_bob};
+    let (root, bucket, admin, bob) = checked_admin_and_bob().await;
+    let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+    sync_all(&[&admin, &carol]).await;
+    let general = channel_id(&admin, "general");
+    let honest = carol.send_message(&general, "honest", None).unwrap();
+    sync_all(&[&admin, &carol]).await;
+    let mut flood = Backdated::new(&bob);
+
+    for number in 0..100 {
+        admin
+            .receive(flood.message(&general, &format!("flood {number}"), 60_000))
+            .unwrap();
+    }
+
+    let rows = admin.state().store.pending_alert_rows(now_ms().unwrap()).unwrap();
+    assert_eq!(rows.len(), 20);
+    assert!(rows.iter().any(|row| row.item == honest), "Carol's alert stays");
+}
+
+/// When the flooder's oldest alert sits in a conversation they share, going
+/// past their 10 conversations takes only their alerts there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flood_across_conversations_keeps_the_others_alert_where_the_flooder_began() {
+    use super::background_check::checked_admin_and_bob;
+    let (root, bucket, admin, bob) = checked_admin_and_bob().await;
+    let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+    sync_all(&[&admin, &bob, &carol]).await;
+    let general = channel_id(&admin, "general");
+    bob.send_message(&general, "first", None).unwrap();
+    sync_all(&[&admin, &bob]).await;
+    let honest = carol.send_message(&general, "honest", None).unwrap();
+    sync_all(&[&admin, &carol]).await;
+
+    for number in 0..60 {
+        let channel = bob.create_channel(&format!("flood-{number}")).unwrap();
+        bob.send_message(&channel, "flood", None).unwrap();
+    }
+    bob.sync().await;
+    admin.sync().await;
+
+    let rows = admin.state().store.pending_alert_rows(now_ms().unwrap()).unwrap();
+    let conversations: std::collections::HashSet<_> =
+        rows.iter().map(|row| row.conversation.clone()).collect();
+    assert_eq!(conversations.len(), 11, "Bob's 10 newest and Carol's");
+    assert!(rows.iter().any(|row| row.item == honest), "Carol's alert stays");
+}
+
+/// An object a member plants that can never be downloaded doesn't keep a
+/// device's first background check from counting: a phone checks in a
+/// fresh run each time, so it would never give the object up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_planted_unreadable_object_doesnt_hold_off_the_first_check() {
+    let root = tempfile::tempdir().unwrap();
+    let (store, _bucket, admin, bob, _carol) = on_a_flaky_store(root.path()).await;
+    bob.send_message(&channel_id(&admin, "general"), "news", None)
+        .unwrap();
+    bob.sync().await;
+    plant_far_ahead(&store, &bob).await;
+
+    let found = admin.sync_once(Duration::from_secs(20)).await.unwrap();
+
+    assert!(found.is_complete);
+    assert!(admin.state().store.has_checked_in_background().unwrap());
+}
+
+/// A planted object doesn't hide a real failure reading someone else's log
+/// in the same check.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_planted_unreadable_object_doesnt_hide_a_failed_read() {
+    let root = tempfile::tempdir().unwrap();
+    let (store, _bucket, admin, bob, carol) = on_a_flaky_store(root.path()).await;
+    let general = channel_id(&admin, "general");
+    bob.send_message(&general, "news", None).unwrap();
+    carol.send_message(&general, "more news", None).unwrap();
+    sync_all(&[&bob, &carol]).await;
+    plant_far_ahead(&store, &bob).await;
+    *store.fail_next_list_under.lock().unwrap() = Some(format!("ops/{}", carol.my_id()));
+
+    let found = admin.sync_once(Duration::from_secs(20)).await.unwrap();
+
+    assert!(!found.is_complete);
+    assert!(!admin.state().store.has_checked_in_background().unwrap());
+}
+
+/// Keeps a message alert from `author` (a stand-in person id) in
+/// `conversation`, as receiving it would.
+fn earn_alert_from(store: &crate::storage::Store, author: u8, conversation: &str, item: &str) {
+    let now = now_ms().unwrap();
+    store
+        .keep_pending_alert(crate::storage::EarnedAlert {
+            kind: crate::views::AlertKind::Message,
+            conversation,
+            item,
+            author: &[author; 32],
+            received_ms: now,
+            written_ms: now,
+        })
+        .unwrap();
+}
+
+fn alert_conversations_of(store: &crate::storage::Store, author: u8) -> std::collections::HashSet<String> {
+    store
+        .pending_alert_rows(now_ms().unwrap())
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.author == [author; 32])
+        .map(|row| row.conversation)
+        .collect()
+}
+
+/// One person's alerts are spread over at most 10 conversations, so a
+/// flood of one message in each of many new channels keeps only 10.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flood_spread_thin_holds_at_most_ten_conversations() {
+    let (_root, _bucket, admin, _bob) = admin_and_bob().await;
+    let store = &admin.state().store;
+
+    for number in 0..60 {
+        earn_alert_from(store, 9, &format!("flood-{number}"), &format!("f{number}"));
+    }
+
+    let conversations = alert_conversations_of(store, 9);
+    assert_eq!(conversations.len(), 10);
+    assert!(conversations.contains("flood-59"), "the newest stay");
+}
+
+/// With the table nearly full, a flooder holding as many alerts as a busy
+/// colleague loses the tie, so adding one-message conversations pushes out
+/// the flooder's own, never the colleague's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flood_spread_thin_loses_ties_to_a_busy_colleague() {
+    let (_root, _bucket, admin, _bob) = admin_and_bob().await;
+    let store = &admin.state().store;
+    for number in 0..6 {
+        earn_alert_from(store, 1, &format!("colleague-{number}"), &format!("c{number}"));
+    }
+    for filler in 0..39 {
+        let author = 10 + u8::try_from(filler / 5).unwrap();
+        earn_alert_from(store, author, &format!("quiet-{filler}"), &format!("q{filler}"));
+    }
+
+    for number in 0..30 {
+        earn_alert_from(store, 9, &format!("flood-{number}"), &format!("f{number}"));
+    }
+
+    assert_eq!(
+        alert_conversations_of(store, 1).len(),
+        6,
+        "the colleague keeps all"
+    );
+}
+
+/// An author's clock can say anything: a message dated a year ahead is
+/// kept as if written when it arrived, so it neither outlives the week
+/// nor sorts ahead of what arrived after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_future_dated_message_neither_outlives_nor_outranks_others() {
+    use super::background_check::{Backdated, checked_admin_and_bob, previews};
+    let (root, bucket, admin, bob) = checked_admin_and_bob().await;
+    let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+    let plans = carol.create_channel("plans").unwrap();
+    sync_all(&[&admin, &carol]).await;
+    let year_ms = 365 * 24 * 60 * 60 * 1000;
+
+    admin
+        .receive(Backdated::new(&bob).message(&channel_id(&admin, "general"), "from the future", -year_ms))
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    carol.send_message(&plans, "arrived later", None).unwrap();
+    carol.sync().await;
+    admin.sync().await;
+
+    assert_eq!(
+        previews(&admin.pending_alerts().unwrap()),
+        vec!["arrived later", "from the future"]
+    );
+    let now = now_ms().unwrap();
+    let rows = admin.state().store.pending_alert_rows(now).unwrap();
+    assert!(rows.iter().all(|row| row.written_ms <= row.received_ms));
+    let a_week_and_a_day = now + 8 * 24 * 60 * 60 * 1000;
+    assert!(
+        admin
+            .state()
+            .store
+            .pending_alert_rows(a_week_and_a_day)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// A message taken back (a pasted password) never shows in an alert,
+/// whether it was deleted before or after this device saw it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_deleted_after_it_was_written_never_alerts() {
+    use super::background_check::checked_admin_and_bob;
+    let (_root, _bucket, admin, bob) = checked_admin_and_bob().await;
+    let general = channel_id(&admin, "general");
+    let before = bob.send_message(&general, "hunter2", None).unwrap();
+    bob.delete_message(&before).unwrap();
+    bob.sync().await;
+    assert!(
+        admin
+            .sync_once(Duration::from_secs(20))
+            .await
+            .unwrap()
+            .alerts
+            .alerts
+            .is_empty()
+    );
+
+    let after = bob.send_message(&general, "hunter3", None).unwrap();
+    bob.sync().await;
+    admin.sync_once(Duration::from_secs(20)).await.unwrap();
+    bob.delete_message(&after).unwrap();
+    bob.sync().await;
+
+    assert!(
+        admin
+            .sync_once(Duration::from_secs(20))
+            .await
+            .unwrap()
+            .alerts
+            .alerts
+            .is_empty()
+    );
+}
+
+/// Ops a removed member writes past their frozen log never count, so they
+/// never alert.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_members_late_ops_never_alert() {
+    use super::background_check::{Backdated, checked_admin_and_bob};
+    let (_root, _bucket, admin, bob) = checked_admin_and_bob().await;
+    let general = channel_id(&admin, "general");
+    admin.remove_member(&bob.my_id()).await.unwrap();
+
+    let late = Backdated::new(&bob).message(&general, "after removal", 0);
+    let _refused_or_dropped = admin.receive(late);
+
+    assert!(!texts_in(&admin, &general).contains(&"after removal".to_string()));
+    assert!(admin.pending_alerts().unwrap().alerts.is_empty());
+}

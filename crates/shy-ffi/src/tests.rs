@@ -528,3 +528,17 @@ async fn a_workspace_made_here_has_private_access_and_manages_its_private_channe
     assert!(members.is_owner);
     assert_eq!(members.management, Some(Management::Here));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_background_check_finishes_and_reports_what_should_alert() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_in(&dir, &Arc::new(AppKeystore::default()));
+    let acme = create_acme(&app).await;
+
+    let found = acme.sync_once(20_000).await.unwrap();
+
+    assert!(found.is_complete);
+    assert!(found.alerts.alerts.is_empty());
+    acme.confirm_alerts(Vec::new()).await.unwrap();
+    assert_eq!(acme.pending_alerts().await.unwrap(), found.alerts);
+}

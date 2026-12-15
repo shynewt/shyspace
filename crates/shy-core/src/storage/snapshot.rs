@@ -18,8 +18,8 @@ const OP_LOG_TABLES: &[&str] = &[
     "fork_proof_copies",
 ];
 
-/// This device's own state (read positions, alerts, follows, drafts,
-/// Later), which a new device starts without. The sidebar's sections and
+/// This device's own state (read positions, alert levels and saved
+/// alerts, follows, drafts, Later), which a new device starts without. The sidebar's sections and
 /// which channel sits in each are kept together, so they come back as one.
 const PERSONAL_TABLES: &[&str] = &[
     "read_markers",
@@ -28,6 +28,7 @@ const PERSONAL_TABLES: &[&str] = &[
     "drafts",
     "later",
     "page_mentions",
+    "pending_alerts",
     "pending_links",
     "shown_link_codes",
     "device_platforms",

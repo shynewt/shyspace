@@ -10,6 +10,7 @@ use iroh::{PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
+use super::replicate::is_unfetched;
 use crate::{
     transport::heads::{Head, key_tag},
     workspace::Workspace,
@@ -185,8 +186,9 @@ impl Workspace {
     /// past what we hold, and of removed members whose frozen log we haven't
     /// finished.
     /// Repairs gaps, and rewrites our own head if it is missing or behind.
-    /// One failure doesn't stop the rest; the first is returned at the end.
-    /// Returns whether it brought ops gossip had missed.
+    /// One failure doesn't stop the rest; the first is returned at the end,
+    /// ahead of any download that failed. Returns whether it brought ops
+    /// gossip had missed.
     pub(crate) async fn check_heads(&self) -> Result<bool> {
         let me = self.me();
         let everyone: HashSet<PublicKey> = self.state().store.everyone_ever()?.into_iter().collect();
@@ -255,6 +257,8 @@ impl Workspace {
             }
         }
         let mut has_found_new = false;
+        // Kept behind any other failure, which says more about the check.
+        let mut first_unfetched = None;
         for read in to_read {
             let held = self.state().store.last_seq(&read.author)?;
             match self.pull_author(&read.author).await {
@@ -273,12 +277,16 @@ impl Workspace {
                     }
                 }
                 Ok(Some(error)) | Err(error) => {
-                    first_failure.get_or_insert(error);
+                    let first = match is_unfetched(&error) {
+                        true => &mut first_unfetched,
+                        false => &mut first_failure,
+                    };
+                    first.get_or_insert(error);
                 }
             }
             has_found_new |= self.state().store.last_seq(&read.author)? > held;
         }
-        first_failure.map_or(Ok(has_found_new), Err)
+        first_failure.or(first_unfetched).map_or(Ok(has_found_new), Err)
     }
 
     /// Rewrites our head if it was replaced (or is missing) or we uploaded

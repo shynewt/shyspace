@@ -12,14 +12,14 @@ use anyhow::Result;
 use iroh::PublicKey;
 use tracing::warn;
 
-use super::alerts::{ALERT_WINDOW_MS, PREVIEW_CHARS};
+use super::alerts::{ALERT_WINDOW_MS, PREVIEW_CHARS, earning_window_ms};
 use crate::{
     markdown::{LinkNames, preview_text},
     mentions::last_member_mention_at,
     ops::{Op, VerifiedOp, now_ms},
     pages,
-    storage::PageMentionSpot,
-    views::{Change, NotifyLevel},
+    storage::{EarnedAlert, PageMentionSpot},
+    views::{AlertKind, Change, NotifyLevel},
     workspace::{State, Workspace},
 };
 
@@ -70,8 +70,9 @@ impl Workspace {
             return Ok(Vec::new());
         };
         let now = now_ms()?;
-        // The author's time can be anything; saturate rather than overflow.
-        let age = now.saturating_sub(verified.body.timestamp_ms);
+        // The author's time can be anything: a future one counts as now.
+        let mentioned_ms = verified.body.timestamp_ms.min(now);
+        let age = now.saturating_sub(mentioned_ms);
         // Entries, their bounds and alerts go by the person who wrote.
         let author = state.store.person_of(&verified.author)?;
         if author == self.my_person() || age > INBOX_WINDOW_MS || state.store.is_deleted(page)? {
@@ -87,7 +88,6 @@ impl Workspace {
             .chars()
             .take(PREVIEW_CHARS)
             .collect();
-        let mentioned_ms = verified.body.timestamp_ms.min(now);
         let is_newly_unread = state.store.note_page_mention(
             page,
             author.as_bytes(),
@@ -99,8 +99,19 @@ impl Workspace {
         if is_newly_unread {
             changes.push(Change::PageMentions);
         }
+        let is_allowed = self.status_allows_alerts(state, now)?;
+        if is_allowed && age <= earning_window_ms(state)? {
+            state.store.keep_pending_alert(EarnedAlert {
+                kind: AlertKind::PageMention,
+                conversation: page,
+                item: page,
+                author: author.as_bytes(),
+                received_ms: now,
+                written_ms: mentioned_ms,
+            })?;
+        }
         let is_alerting = age <= ALERT_WINDOW_MS
-            && self.status_allows_alerts(state, now)?
+            && is_allowed
             && self
                 .inner
                 .page_alert_times
@@ -158,7 +169,7 @@ impl Workspace {
         Ok(None)
     }
 
-    fn status_allows_alerts(&self, state: &State, now: i64) -> Result<bool> {
+    pub(crate) fn status_allows_alerts(&self, state: &State, now: i64) -> Result<bool> {
         let status = state.store.member_status(self.my_person().as_bytes(), now)?;
         Ok(status.is_none_or(|status| status.alerts != NotifyLevel::Nothing))
     }

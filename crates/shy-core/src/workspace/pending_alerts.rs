@@ -1,0 +1,172 @@
+//! The alerts a phone shows: what this device saved and its app hasn't
+//! confirmed, read from what's stored now and folded per conversation. A
+//! message deleted, undone or read since drops out, and an edited one shows
+//! its current text.
+
+use std::collections::HashMap;
+
+use anyhow::Result;
+
+use super::{State, Workspace};
+use crate::{
+    ops::now_ms,
+    storage::PendingAlertRow,
+    sync::alerts::{ALERT_WINDOW_MS, AlertNames, FollowedThreads},
+    views::{AlertKind, AlertReceipt, AlertSubject, PendingAlert, PendingAlerts},
+};
+
+const MAX_RETURNED_CONVERSATIONS: usize = 20;
+
+/// One conversation's alerts while they're read.
+struct Folding {
+    newest: Option<(AlertSubject, i64)>,
+    more: u32,
+    is_loud: bool,
+    receipt: AlertReceipt,
+}
+
+impl Workspace {
+    /// What is waiting to alert, newest conversation first. The phone shows
+    /// these (never `Change::Alert`) and confirms them with
+    /// [`Workspace::confirm_alerts`]; until then they stay, for at most
+    /// 7 days.
+    pub fn pending_alerts(&self) -> Result<PendingAlerts> {
+        let state = self.state();
+        let now = now_ms()?;
+        let mut alerts = state.store.atomically(|_| self.standing_alerts(&state, now))?;
+        alerts.sort_by_key(|alert| std::cmp::Reverse(alert.received_ms));
+        let more_conversations = alerts.len().saturating_sub(MAX_RETURNED_CONVERSATIONS);
+        alerts.truncate(MAX_RETURNED_CONVERSATIONS);
+        Ok(PendingAlerts {
+            alerts,
+            more_conversations: u32::try_from(more_conversations)?,
+        })
+    }
+
+    /// Forgets the alerts these receipts cover: the app showed them, or
+    /// chose not to.
+    pub fn confirm_alerts(&self, receipts: &[AlertReceipt]) -> Result<()> {
+        let state = self.state();
+        state.store.atomically(|store| {
+            for receipt in receipts {
+                store.confirm_pending_alerts(receipt.kind, &receipt.conversation, receipt.through)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Every conversation with an alert still standing, forgetting those
+    /// that no longer stand.
+    fn standing_alerts(&self, state: &State, now: i64) -> Result<Vec<PendingAlert>> {
+        let names = self.alert_names(state)?;
+        let mut followed = FollowedThreads::default();
+        let mut foldings: Vec<Folding> = Vec::new();
+        let mut by_conversation: HashMap<(AlertKind, String), usize> = HashMap::new();
+        for row in state.store.pending_alert_rows(now)? {
+            let at = *by_conversation
+                .entry((row.kind, row.conversation.clone()))
+                .or_insert_with(|| {
+                    foldings.push(Folding {
+                        newest: None,
+                        more: 0,
+                        is_loud: false,
+                        receipt: AlertReceipt {
+                            kind: row.kind,
+                            conversation: row.conversation.clone(),
+                            through: row.id,
+                        },
+                    });
+                    foldings.len() - 1
+                });
+            let folding = &mut foldings[at];
+            folding.receipt.through = folding.receipt.through.max(row.id);
+            let Some(subject) = self.standing_subject(state, &names, &row, now, &mut followed)? else {
+                state.store.forget_pending_alert(row.id)?;
+                continue;
+            };
+            folding.is_loud |= now.saturating_sub(row.received_ms) <= ALERT_WINDOW_MS
+                && row.received_ms.saturating_sub(row.written_ms) <= ALERT_WINDOW_MS;
+            match folding.newest {
+                None => folding.newest = Some((subject, row.received_ms)),
+                Some(_) => folding.more += 1,
+            }
+        }
+        Ok(foldings
+            .into_iter()
+            .filter_map(|folding| {
+                let (subject, received_ms) = folding.newest?;
+                Some(PendingAlert {
+                    subject,
+                    more: folding.more,
+                    is_loud: folding.is_loud,
+                    received_ms,
+                    receipt: folding.receipt,
+                })
+            })
+            .collect())
+    }
+
+    /// What `row`'s alert shows now, or `None` if it no longer stands.
+    fn standing_subject(
+        &self,
+        state: &State,
+        names: &AlertNames,
+        row: &PendingAlertRow,
+        now: i64,
+        followed: &mut FollowedThreads,
+    ) -> Result<Option<AlertSubject>> {
+        match row.kind {
+            AlertKind::Message => self.standing_message(state, names, row, now, followed),
+            AlertKind::PageMention => self.standing_page_mention(state, names, row, now),
+        }
+    }
+
+    fn standing_message(
+        &self,
+        state: &State,
+        names: &AlertNames,
+        row: &PendingAlertRow,
+        now: i64,
+        followed: &mut FollowedThreads,
+    ) -> Result<Option<AlertSubject>> {
+        let Some(message) = state.store.message(&row.item, &self.my_person())? else {
+            return Ok(None);
+        };
+        // A thread reply is read in its thread, anything else in its channel.
+        let marker = match state.store.thread_root(&message.id)? {
+            Some(root) if root != message.id => root,
+            _ => message.channel.clone(),
+        };
+        if state.store.is_read_past(&marker, &message.id)?
+            || !self.wants_alert(state, &message.channel, &message.id, &message.text, now, followed)?
+        {
+            return Ok(None);
+        }
+        Ok(Some(self.message_subject(state, names, &message)?))
+    }
+
+    fn standing_page_mention(
+        &self,
+        state: &State,
+        names: &AlertNames,
+        row: &PendingAlertRow,
+        now: i64,
+    ) -> Result<Option<AlertSubject>> {
+        let page = &row.item;
+        if state.store.is_deleted(page)? || !self.status_allows_alerts(state, now)? {
+            return Ok(None);
+        }
+        let Some((position, preview)) = state.store.unread_page_mention(page, &row.author)? else {
+            return Ok(None);
+        };
+        let author = hex::encode(&row.author);
+        Ok(Some(AlertSubject::PageMention {
+            page: page.clone(),
+            page_title: names.page_title(page),
+            author_name: names.member_name(&author),
+            author,
+            preview,
+            position,
+        }))
+    }
+}

@@ -1,12 +1,13 @@
 //! One open workspace: its channels and messages, and its changes.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use shy_core::{
     Workspace,
     private::person_secrets::PrivateAccess,
     views::{
-        Change, Channel, DeviceInfo, Inbox, LinkedMessage, Member, Message, MessageCursor, PrivateMembers,
+        AlertReceipt, Change, Channel, CheckOutcome, DeviceInfo, Inbox, LinkedMessage, Member, Message,
+        MessageCursor, PendingAlerts, PrivateMembers,
     },
 };
 use tokio::{sync::broadcast::error::RecvError, task::AbortHandle};
@@ -110,6 +111,27 @@ impl ShyWorkspace {
     pub async fn delete_message(&self, message: String) -> Result<(), ShyError> {
         let workspace = self.inner.clone();
         run_blocking(move || workspace.delete_message(&message)).await
+    }
+
+    /// Syncs once, for at most `deadline_ms`, and returns what is waiting
+    /// to alert: for a background check.
+    pub async fn sync_once(&self, deadline_ms: u64) -> Result<CheckOutcome, ShyError> {
+        let workspace = self.inner.clone();
+        run(async move { workspace.sync_once(Duration::from_millis(deadline_ms)).await }).await
+    }
+
+    /// What is waiting to alert. The phone shows these, never
+    /// `Change::Alert`, and confirms each with `confirm_alerts`.
+    pub async fn pending_alerts(&self) -> Result<PendingAlerts, ShyError> {
+        let workspace = self.inner.clone();
+        run_blocking(move || workspace.pending_alerts()).await
+    }
+
+    /// Forgets the alerts these receipts cover: shown, or not shown on
+    /// purpose (their conversation was open).
+    pub async fn confirm_alerts(&self, receipts: Vec<AlertReceipt>) -> Result<(), ShyError> {
+        let workspace = self.inner.clone();
+        run_blocking(move || workspace.confirm_alerts(&receipts)).await
     }
 
     /// Whether this phone can only read here yet: linked, and waiting for

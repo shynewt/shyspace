@@ -19,6 +19,7 @@ mod look;
 mod my_devices;
 mod page_mentions;
 mod pages_live;
+mod pending_alerts;
 mod presence;
 mod protection;
 mod reading;
@@ -373,9 +374,6 @@ pub(crate) struct Inner {
     /// How often each object among someone's segments or the fork proofs
     /// failed to download this run; one that keeps failing is given up.
     pub fetch_failures: Mutex<std::collections::HashMap<crate::transport::bucket::ListedObject, u32>>,
-    /// When commits, fork proofs and peers were last looked at; they need
-    /// it every 10 minutes, not every check.
-    pub last_slow_duties: Mutex<Option<tokio::time::Instant>>,
     /// The version of each commit slot we last found right.
     pub verified_commits: Mutex<std::collections::HashMap<u64, String>>,
     /// Whether one of the admin's commits whose merge or settle failed was
@@ -425,6 +423,12 @@ pub(crate) struct Inner {
     /// Makes the next apply fail as a full disk would.
     #[cfg(test)]
     pub fail_next_apply: std::sync::atomic::AtomicBool,
+    /// Makes the next alert fail just after its row is written.
+    #[cfg(test)]
+    pub fail_after_keeping_alert: std::sync::atomic::AtomicBool,
+    /// Makes the next apply fail once its alert is kept, before it commits.
+    #[cfg(test)]
+    pub fail_apply_after_alert: std::sync::atomic::AtomicBool,
     /// Makes the next parking of an op fail as a full disk would.
     #[cfg(test)]
     pub fail_next_park: std::sync::atomic::AtomicBool,

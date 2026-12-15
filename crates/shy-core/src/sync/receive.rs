@@ -8,7 +8,7 @@ use tracing::warn;
 use super::forks::SecondLook;
 use crate::{
     crypto::{self, EpochKey, NewerFormat, Unreadable},
-    ops::{Envelope, MAX_PAGE_UPDATE_BYTES, MAX_STORED_NUMBER, Op, RuleViolation, VerifiedOp},
+    ops::{Envelope, MAX_PAGE_UPDATE_BYTES, MAX_STORED_NUMBER, Op, RuleViolation, VerifiedOp, now_ms},
     storage::{Applied, ApplyContext},
     transport::bucket::parse_segment_name,
     views::Change,
@@ -255,7 +255,20 @@ impl Workspace {
             && state.store.person_of(&verified.author)? == self.my_person())
     }
 
+    /// Applies `verified` and keeps the alerts it earns in one transaction,
+    /// so an op rolled back leaves no alert behind.
     fn apply_with_alert(
+        &self,
+        state: &State,
+        envelope: &Envelope,
+        verified: &VerifiedOp,
+    ) -> Result<Vec<Change>> {
+        state
+            .store
+            .atomically(|_| self.apply_with_alert_in_transaction(state, envelope, verified))
+    }
+
+    fn apply_with_alert_in_transaction(
         &self,
         state: &State,
         envelope: &Envelope,
@@ -280,12 +293,21 @@ impl Workspace {
             Err(error) => warn!("couldn't tell whether a sibling announced its key: {error:#}"),
         }
         let mut changes = applied.changes;
+        // Each in a savepoint, so one that fails leaves nothing half kept.
+        // The op still applies without it: a fault in alerting must never
+        // keep a member's op from applying, and so everything after it.
         for readable in &applied.readable {
-            match self.alert_for(state, readable) {
+            let alert = state
+                .store
+                .with_savepoint(|_| self.earn_alert(state, readable, now_ms()?));
+            match alert {
                 Ok(alert) => changes.extend(alert),
                 Err(error) => warn!("couldn't decide whether to alert: {error:#}"),
             }
-            match self.page_mention_for(state, readable) {
+            let mention = state
+                .store
+                .with_savepoint(|_| self.page_mention_for(state, readable));
+            match mention {
                 Ok(more) => changes.extend(more),
                 Err(error) => warn!("couldn't look for a page mention: {error:#}"),
             }
@@ -299,6 +321,14 @@ impl Workspace {
                 Ok(more) => changes.extend(more),
                 Err(error) => warn!("couldn't forget undone page mentions: {error:#}"),
             }
+        }
+        #[cfg(test)]
+        if self
+            .inner
+            .fail_apply_after_alert
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            bail!("a simulated crash before the commit");
         }
         Ok(changes)
     }

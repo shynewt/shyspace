@@ -1,79 +1,195 @@
 //! Deciding which arriving messages alert this member: new ones from someone
 //! else that the channel's level allows (mentions also covers replies in
-//! threads you follow). Catching up on old messages (after a day offline,
-//! say) never alerts.
+//! threads you follow). Each earns a saved alert (`storage/pending_alerts`)
+//! in the transaction that applied it, and a recent one also raises
+//! `Change::Alert`. Until this device finishes a background check only
+//! recent messages earn one, so catching up on history never alerts.
+
+use std::collections::HashMap;
 
 use anyhow::Result;
 
 use crate::{
-    markdown::preview_text,
+    markdown::{LinkNames, preview_text},
     mentions::mentions,
-    ops::{MAX_MESSAGE_CHARS, Op, VerifiedOp, cut_to, now_ms},
-    storage::StoredFile,
-    views::{Change, NotifyLevel},
+    ops::{MAX_MESSAGE_CHARS, Op, VerifiedOp, cut_to},
+    storage::{EarnedAlert, PENDING_ALERT_LIFETIME_MS, StoredFile},
+    views::{AlertKind, AlertSubject, Change, Message, NotifyLevel},
     workspace::{State, Workspace, follows_by_default},
 };
 
-pub(super) const ALERT_WINDOW_MS: i64 = 10 * 60 * 1000;
+pub(crate) const ALERT_WINDOW_MS: i64 = 10 * 60 * 1000;
 pub(crate) const PREVIEW_CHARS: usize = 140;
 
+/// The names alerts show, read once for a batch of them.
+pub(crate) struct AlertNames {
+    channels: HashMap<String, String>,
+    links: LinkNames,
+}
+
+impl AlertNames {
+    pub(crate) fn page_title(&self, page: &str) -> String {
+        self.links.pages.get(page).cloned().unwrap_or_default()
+    }
+
+    pub(crate) fn member_name(&self, member: &str) -> String {
+        self.links.members.get(member).cloned().unwrap_or_default()
+    }
+}
+
+/// Whether this member follows each thread asked about, each read once.
+#[derive(Default)]
+pub(crate) struct FollowedThreads(HashMap<String, bool>);
+
+impl From<AlertSubject> for Change {
+    fn from(subject: AlertSubject) -> Self {
+        match subject {
+            AlertSubject::Message {
+                channel,
+                channel_name,
+                message,
+                author,
+                author_name,
+                preview,
+            } => Change::Alert {
+                channel,
+                channel_name,
+                message,
+                author,
+                author_name,
+                preview,
+            },
+            AlertSubject::PageMention {
+                page,
+                page_title,
+                author,
+                author_name,
+                preview,
+                position,
+            } => Change::PageAlert {
+                page,
+                page_title,
+                preview,
+                author,
+                author_name,
+                position,
+            },
+        }
+    }
+}
+
+/// How old, by its author's clock, a message or page mention arriving now
+/// may be and still earn an alert.
+pub(crate) fn earning_window_ms(state: &State) -> Result<i64> {
+    Ok(match state.store.has_checked_in_background()? {
+        true => PENDING_ALERT_LIFETIME_MS,
+        false => ALERT_WINDOW_MS,
+    })
+}
+
 impl Workspace {
-    /// Call only after `verified` was applied.
-    pub(super) fn alert_for(&self, state: &State, verified: &VerifiedOp) -> Result<Option<Change>> {
+    /// Keeps the alert `verified` earns, if any, and returns the
+    /// `Change::Alert` it raises if it's recent. Call only after it was
+    /// applied, inside its transaction.
+    pub(super) fn earn_alert(
+        &self,
+        state: &State,
+        verified: &VerifiedOp,
+        now: i64,
+    ) -> Result<Option<Change>> {
         let Op::Message {
             id, channel, text, ..
         } = &verified.body.op
         else {
             return Ok(None);
         };
-        // The author's time can be anything; saturate rather than overflow.
         let person = state.store.person_of(&verified.author)?;
-        // Nothing from any of my own devices alerts me.
-        if person == self.my_person()
-            || now_ms()?.saturating_sub(verified.body.timestamp_ms) > ALERT_WINDOW_MS
-        {
+        // The author's time can be anything: a future one counts as now.
+        let written_ms = verified.body.timestamp_ms.min(now);
+        let age = now.saturating_sub(written_ms);
+        // Nothing from any of my own devices alerts me, and old messages
+        // are dropped before the lookups below, so catching up stays cheap.
+        if person == self.my_person() || age > earning_window_ms(state)? {
             return Ok(None);
         }
         // Only what was stored counts, and the scans below stay bounded.
         let text = cut_to(text, MAX_MESSAGE_CHARS);
-        // Your status can quiet things further, never louder than the channel.
-        let my_status = state
-            .store
-            .member_status(self.my_person().as_bytes(), now_ms()?)?;
-        let status_level = my_status.map_or(NotifyLevel::All, |status| status.alerts);
-        let my_id = self.my_id();
-        let is_wanted = match state.store.notify_level(channel)?.stricter(status_level) {
-            NotifyLevel::All => true,
-            NotifyLevel::Mentions => {
-                mentions(text, &self.inner.config.workspace_id, &my_id)
-                    || self.follows_thread_of(state, id)?
-            }
-            NotifyLevel::Nothing => false,
-        };
-        if !is_wanted {
+        if !self.wants_alert(state, channel, id, text, now, &mut FollowedThreads::default())? {
             return Ok(None);
         }
-        let author = hex::encode(person.as_bytes());
-        let channel_name = state
+        state.store.keep_pending_alert(EarnedAlert {
+            kind: AlertKind::Message,
+            conversation: channel,
+            item: id,
+            author: person.as_bytes(),
+            received_ms: now,
+            written_ms,
+        })?;
+        #[cfg(test)]
+        if self
+            .inner
+            .fail_after_keeping_alert
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            anyhow::bail!("a simulated failure after keeping an alert");
+        }
+        if age > ALERT_WINDOW_MS {
+            return Ok(None);
+        }
+        let Some(message) = state.store.message(id, &self.my_person())? else {
+            return Ok(None);
+        };
+        let names = self.alert_names(state)?;
+        Ok(Some(self.message_subject(state, &names, &message)?.into()))
+    }
+
+    /// Whether this member wants to hear about the message `id` in
+    /// `channel` saying `text`, by the channel's level and their status.
+    pub(crate) fn wants_alert(
+        &self,
+        state: &State,
+        channel: &str,
+        id: &str,
+        text: &str,
+        now: i64,
+        followed: &mut FollowedThreads,
+    ) -> Result<bool> {
+        // Your status can quiet things further, never louder than the channel.
+        let my_status = state.store.member_status(self.my_person().as_bytes(), now)?;
+        let status_level = my_status.map_or(NotifyLevel::All, |status| status.alerts);
+        Ok(match state.store.notify_level(channel)?.stricter(status_level) {
+            NotifyLevel::All => true,
+            NotifyLevel::Mentions => {
+                mentions(text, &self.inner.config.workspace_id, &self.my_id())
+                    || self.follows_thread_of(state, id, followed)?
+            }
+            NotifyLevel::Nothing => false,
+        })
+    }
+
+    pub(crate) fn alert_names(&self, state: &State) -> Result<AlertNames> {
+        let channels = state
             .store
             .channels()?
             .into_iter()
-            .find(|candidate| candidate.id == *channel)
-            .map(|candidate| candidate.name)
-            .unwrap_or_default();
-        let author_name = state
-            .store
-            .members(&self.inner.config.admin)?
-            .into_iter()
-            .find(|member| member.id == author)
-            .map(|member| member.name)
-            .unwrap_or_default();
-        let names = state
+            .map(|channel| (channel.id, channel.name))
+            .collect();
+        let links = state
             .store
             .link_names(&self.inner.config.admin, &self.inner.config.workspace_id)?;
-        let text = preview_text(text, &names);
+        Ok(AlertNames { channels, links })
+    }
+
+    /// What an alert about the stored `message` shows.
+    pub(crate) fn message_subject(
+        &self,
+        state: &State,
+        names: &AlertNames,
+        message: &Message,
+    ) -> Result<AlertSubject> {
+        let text = preview_text(cut_to(&message.text, MAX_MESSAGE_CHARS), &names.links);
         // Files go out before their message, so they are here already.
-        let files = state.store.files_of_message(id, channel)?;
+        let files = state.store.files_of_message(&message.id, &message.channel)?;
         let preview: String = match (files.as_slice(), text.is_empty()) {
             ([], _) => text,
             ([file], true) => format!("{} {}", icon_of(&files), file.name),
@@ -83,35 +199,52 @@ impl Workspace {
         .chars()
         .take(PREVIEW_CHARS)
         .collect();
-        Ok(Some(Change::Alert {
-            channel: channel.clone(),
-            channel_name,
-            message: id.clone(),
-            author,
-            author_name,
+        Ok(AlertSubject::Message {
+            channel: message.channel.clone(),
+            channel_name: names.channels.get(&message.channel).cloned().unwrap_or_default(),
+            message: message.id.clone(),
+            author: message.author.clone(),
+            author_name: message.author_name.clone(),
             preview,
-        }))
+        })
     }
 
     /// Whether `message` is a reply in a thread this member follows.
-    fn follows_thread_of(&self, state: &State, message: &str) -> Result<bool> {
+    fn follows_thread_of(
+        &self,
+        state: &State,
+        message: &str,
+        followed: &mut FollowedThreads,
+    ) -> Result<bool> {
         let Some(root) = state.store.thread_root(message)?.filter(|root| root != message) else {
             return Ok(false);
         };
-        if let Some(choice) = state.store.following_choice(&root)? {
+        if let Some(follows) = followed.0.get(&root) {
+            return Ok(*follows);
+        }
+        let follows = self.follows_thread(state, &root)?;
+        followed.0.insert(root, follows);
+        Ok(follows)
+    }
+
+    /// Counts every reply, the one alerting too: it is never this member's,
+    /// and one that mentions them alerts anyway, so it can't change whether
+    /// it alerts.
+    fn follows_thread(&self, state: &State, root: &str) -> Result<bool> {
+        if let Some(choice) = state.store.following_choice(root)? {
             return Ok(choice);
         }
-        let thread = state.store.thread(&root, &self.my_person())?;
+        let thread = state.store.thread(root, &self.my_person())?;
         let Some((first, replies)) = thread.split_first() else {
             return Ok(false);
         };
-        // The new reply itself doesn't make you follow.
-        let others = replies.iter().filter(|reply| reply.id != message);
         Ok(follows_by_default(
             &self.inner.config.workspace_id,
             &self.my_id(),
             (&first.author, &first.text),
-            others.map(|reply| (reply.author.as_str(), reply.text.as_str())),
+            replies
+                .iter()
+                .map(|reply| (reply.author.as_str(), reply.text.as_str())),
         ))
     }
 }
