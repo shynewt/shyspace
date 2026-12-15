@@ -81,6 +81,8 @@ pub struct LinkCode {
     pub workspace_id: String,
     pub workspace_name: String,
     pub admin: PublicKey,
+    /// The hash of the admin's ML-DSA key, which the Welcome's admin must pin.
+    pub admin_key_hash: [u8; 32],
     /// The admin's MLS signature key, so the device can tell the Welcome
     /// is the admin's.
     pub admin_mls_key: Vec<u8>,
@@ -434,6 +436,7 @@ pub(crate) mod tests {
             workspace_id: "acme".into(),
             workspace_name: "Acme".into(),
             admin: SecretKey::generate().public(),
+            admin_key_hash: [4; 32],
             admin_mls_key: vec![1, 2, 3],
             person: identity.public(),
             voucher: identity.public(),

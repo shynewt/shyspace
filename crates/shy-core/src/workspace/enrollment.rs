@@ -23,7 +23,7 @@ use crate::{
         mls::{Mls, identity_binding},
     },
     ops::now_ms,
-    signing::SigningKeys,
+    signing::{Scheme, SignerId, SigningKeys},
     storage::DeviceSource,
     transport::bucket::{BucketConfig, Connector, s3_connector},
 };
@@ -44,11 +44,23 @@ pub struct DeviceLink {
     pub workspace_id: String,
     pub workspace_name: String,
     pub admin: PublicKey,
+    /// The hash of the admin's ML-DSA key, which the Welcome's admin must pin.
+    pub admin_key_hash: [u8; 32],
     /// The admin's MLS signature key, so the device can tell the Welcome
     /// is the admin's.
     pub admin_mls_key: Vec<u8>,
     /// The person the device is to belong to.
     pub person: PublicKey,
+}
+
+impl DeviceLink {
+    fn admin_signer(&self) -> SignerId {
+        SignerId {
+            ed25519: self.admin,
+            scheme: Scheme::Ed25519MlDsa65,
+            key_hash: self.admin_key_hash,
+        }
+    }
 }
 
 /// A device on its way to being linked to a person.
@@ -182,7 +194,7 @@ impl DeviceEnrollment {
         } = self;
         let facts = JoinFacts {
             workspace_id: &link.workspace_id,
-            admin: link.admin,
+            admin: link.admin_signer(),
             admin_mls_key: &link.admin_mls_key,
         };
         let accepted = Accepted {

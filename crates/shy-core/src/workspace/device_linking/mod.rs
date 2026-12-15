@@ -574,6 +574,7 @@ fn link_of(code: &LinkCode) -> DeviceLink {
         workspace_id: code.workspace_id.clone(),
         workspace_name: code.workspace_name.clone(),
         admin: code.admin,
+        admin_key_hash: code.admin_key_hash,
         admin_mls_key: code.admin_mls_key.clone(),
         person: code.person,
     }

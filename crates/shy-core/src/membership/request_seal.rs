@@ -127,6 +127,7 @@ mod tests {
             workspace_id: WORKSPACE.into(),
             workspace_name: "Acme".into(),
             admin: admin.public(),
+            admin_key_hash: [0; 32],
             admin_mls_key: Vec::new(),
             token: token.into(),
             expires_ms: 0,

@@ -26,6 +26,7 @@ use crate::{
         device::{BoundFreeze, DEVICE_RULES, DeviceCertificate, DeviceRecord},
     },
     ops::{Envelope, Op, OpBody, now_ms},
+    signing::Purpose,
     storage::DeviceSource,
     transport::bucket::{Bucket, parse_segment_name, segment_name_for},
     views::PresenceState,
@@ -5022,16 +5023,36 @@ async fn a_forged_decline_is_ignored_and_the_join_goes_on() {
     let joining = start_join(invite, &bob_dir, &bucket, "Bob", false);
     wait_for_request(&admin, &token).await;
 
-    // Anyone with the bucket keys can write the answer slot.
-    let forged = crate::membership::invite::Answer::Rejected {
-        signature: vec![7; 64],
+    // Anyone with the bucket keys can write the answer slot. Someone who
+    // can also forge the admin's Ed25519 signatures signs a decline
+    // Ed25519 alone or with an ML-DSA key of their own, or replays an
+    // admin signature made for another purpose.
+    let declined = crate::membership::invite::declined_bytes(
+        &admin.inner.config.workspace_id,
+        &token,
+        &admin.state().store.requester(&token).unwrap().unwrap(),
+    )
+    .unwrap();
+    let hybrid = |keys: &crate::signing::SigningKeys, purpose| {
+        keys.sign(purpose, &declined).unwrap().to_bytes().unwrap()
     };
-    bucket
-        .put_invite_answer(&token, postcard::to_stdvec(&forged).unwrap())
-        .await
-        .unwrap();
-    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-    assert!(!joining.is_finished(), "a forged decline doesn't end the join");
+    let admins_keys = crate::signing::SigningKeys::derive(&admin.inner.identity).unwrap();
+    let forged_keys = crate::signing::SigningKeys::forged(&admin.inner.identity, &SecretKey::generate());
+    let signatures = [
+        vec![7; 64],
+        admin.inner.identity.sign(&declined).to_bytes().to_vec(),
+        hybrid(&forged_keys, Purpose::InviteDeclined),
+        hybrid(&admins_keys, Purpose::InviteAccepted),
+    ];
+    for signature in signatures {
+        let forged = crate::membership::invite::Answer::Rejected { signature };
+        bucket
+            .put_invite_answer(&token, postcard::to_stdvec(&forged).unwrap())
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        assert!(!joining.is_finished(), "a forged decline doesn't end the join");
+    }
 
     admin.approve_invite(&token).await.unwrap();
     let bob = joining.await.unwrap().unwrap();
@@ -6951,7 +6972,10 @@ async fn a_swapped_digest_in_the_answer_is_refused_before_the_welcome_is_touched
 
     // Someone with the bucket keys copies the real answer, changing one
     // part or dropping the signature, or puts it in the unsigned form
-    // 0.1.5 still sent to older apps.
+    // 0.1.5 still sent to older apps. Someone who can also forge the
+    // admin's Ed25519 signatures signs it Ed25519 alone, or with an ML-DSA
+    // key of their own, or replays an admin signature made for another
+    // purpose.
     let (dave, _, payload) = admin.state().store.deliveries().unwrap().remove(0);
     let delivery = crate::membership::admin::Delivery::decode(&payload).unwrap();
     let sealed_grant = delivery.sealed_grant.unwrap();
@@ -6965,7 +6989,11 @@ async fn a_swapped_digest_in_the_answer_is_refused_before_the_welcome_is_touched
         &sealed_grant,
     )
     .unwrap();
-    let signature = admin.inner.identity.sign(&bytes).to_bytes().to_vec();
+    let admins_keys = crate::signing::SigningKeys::derive(&admin.inner.identity).unwrap();
+    let signed_for =
+        |keys: &crate::signing::SigningKeys, purpose| keys.sign(purpose, &bytes).unwrap().to_bytes().unwrap();
+    let signature = signed_for(&admins_keys, Purpose::InviteAccepted);
+    let forged_keys = crate::signing::SigningKeys::forged(&admin.inner.identity, &SecretKey::generate());
     let accepted = |map_digest: [u8; 32], sealed_grant: Vec<u8>, signature: Vec<u8>| {
         postcard::to_stdvec(&crate::membership::invite::Answer::Accepted {
             welcome: delivery.welcome.clone(),
@@ -6981,6 +7009,26 @@ async fn a_swapped_digest_in_the_answer_is_refused_before_the_welcome_is_touched
         accepted(real_digest, b"junk".to_vec(), signature.clone()),
         accepted(real_digest, sealed_grant.clone(), Vec::new()),
         unsigned_as_in_0_1_5,
+        accepted(
+            real_digest,
+            sealed_grant.clone(),
+            admin.inner.identity.sign(&bytes).to_bytes().to_vec(),
+        ),
+        accepted(
+            real_digest,
+            sealed_grant.clone(),
+            signed_for(&forged_keys, Purpose::InviteAccepted),
+        ),
+        accepted(
+            real_digest,
+            sealed_grant.clone(),
+            signed_for(&admins_keys, Purpose::InviteDeclined),
+        ),
+        accepted(
+            real_digest,
+            sealed_grant.clone(),
+            signed_for(&admins_keys, Purpose::MlsKeyBinding),
+        ),
     ];
     for forged in forgeries {
         bucket.put_invite_answer(&token, forged).await.unwrap();
@@ -6995,6 +7043,113 @@ async fn a_swapped_digest_in_the_answer_is_refused_before_the_welcome_is_touched
         .certificate
         .device;
     assert_eq!(dave.state().store.person_of(&phone).unwrap(), bob.me());
+}
+
+/// An invite whose admin pin isn't the admin's: the admin's real answer is
+/// refused before MLS sees its Welcome, so the joiner's key isn't spent
+/// and it waits on until it stops.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_not_signed_with_the_invites_admin_pin_is_ignored_and_keeps_the_key() {
+    let (root, bucket, admin, _bob) = admin_and_bob().await;
+    let invite = crate::membership::invite::Invite {
+        admin_key_hash: signer_of(&SecretKey::generate()).key_hash,
+        ..admin
+            .create_test_invite("Dave", Duration::from_secs(600))
+            .unwrap()
+    };
+    let token = invite.token.clone();
+    let cancel = crate::JoinCancel::new();
+    let joining = start_cancellable_join(
+        invite,
+        &root.path().join("dave"),
+        &bucket,
+        "Dave",
+        false,
+        cancel.clone(),
+    );
+    wait_for_request(&admin, &token).await;
+
+    admin.approve_invite(&token).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(!joining.is_finished(), "the answer is ignored");
+
+    cancel.cancel();
+    let error = joining.await.unwrap().err().unwrap().to_string();
+    assert!(error.contains("cancelled"), "{error}");
+}
+
+/// Someone with the bucket keys who can forge the admin's Ed25519
+/// signatures, and their MLS ones, answers a join request with a Welcome
+/// into a group of their own under the workspace's id. Signed Ed25519
+/// alone, or with an ML-DSA key of theirs, the answer is ignored before
+/// MLS sees it, and the admin's real answer still lets the joiner in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_welcome_into_a_fake_group_from_an_ed25519_forger_is_ignored() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let invite = admin
+        .create_test_invite("Dave", Duration::from_secs(600))
+        .unwrap();
+    let token = invite.token.clone();
+    let joining = start_join(invite, &root.path().join("dave"), &bucket, "Dave", false);
+    wait_for_request(&admin, &token).await;
+    let pending = admin
+        .state()
+        .store
+        .pending_request(&token, now_ms().unwrap())
+        .unwrap()
+        .unwrap();
+    let request = crate::membership::invite::JoinRequest::decode(&pending.request).unwrap();
+    let workspace_id = admin.inner.config.workspace_id.clone();
+    let welcome = {
+        let state = admin.state();
+        let (_, key_package) = state
+            .mls
+            .verify_key_package(&request.key_package, &request.binding)
+            .unwrap();
+        state
+            .mls
+            .welcome_into_a_fake_group(workspace_id.as_bytes(), key_package)
+            .unwrap()
+    };
+    let (map_digest, sealed_grant) = ([5; 32], b"a grant of the forger's".to_vec());
+    let bytes = crate::membership::invite::accepted_bytes(
+        &workspace_id,
+        &token,
+        &pending.joiner,
+        &map_digest,
+        &welcome,
+        &sealed_grant,
+    )
+    .unwrap();
+    let forged_keys = crate::signing::SigningKeys::forged(&admin.inner.identity, &SecretKey::generate());
+    let signatures = [
+        admin.inner.identity.sign(&bytes).to_bytes().to_vec(),
+        forged_keys
+            .sign(Purpose::InviteAccepted, &bytes)
+            .unwrap()
+            .to_bytes()
+            .unwrap(),
+    ];
+
+    for signature in signatures {
+        let forged = crate::membership::invite::Answer::Accepted {
+            welcome: welcome.clone(),
+            sealed_grant: sealed_grant.clone(),
+            map_digest,
+            signature,
+        };
+        bucket
+            .put_invite_answer(&token, postcard::to_stdvec(&forged).unwrap())
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(!joining.is_finished(), "the forged answer is ignored");
+    }
+
+    admin.approve_invite(&token).await.unwrap();
+    let dave = joining.await.unwrap().unwrap();
+    sync_all(&[&admin, &bob, &dave]).await;
+    assert_eq!(epoch_of(&dave), epoch_of(&admin));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -7870,33 +8025,44 @@ async fn a_device_whose_key_package_uses_the_classical_suite_is_not_added() {
     assert!(!admin.state().mls.is_member(&device.public()).unwrap());
 }
 
+/// A link naming someone else's MLS key as the admin's, or another pin for
+/// the admin's key, makes the admin's Welcome refused before the device
+/// pins anything from it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_welcome_from_anyone_but_the_links_admin_is_refused() {
     let (root, bucket, admin, bob) = admin_and_bob().await;
-    let dir = root.path().join("phone");
-    // The link names someone else's MLS key as the admin's.
     let bobs_mls_key = bob.state().mls.signature_key_of(&bob.me()).unwrap();
-    let link = DeviceLink {
-        admin_mls_key: bobs_mls_key,
-        ..device_link(&bob)
-    };
-    let (enrollment, request) = crate::DeviceEnrollment::begin(data_dir(&dir), link)
-        .await
-        .unwrap();
-    let welcome = admin
-        .add_device(&request.key_package, &request.binding, &vouch(&bob, &request))
-        .await
-        .unwrap();
+    let forged_pin = signer_of(&SecretKey::generate()).key_hash;
+    let links = [
+        DeviceLink {
+            admin_mls_key: bobs_mls_key,
+            ..device_link(&bob)
+        },
+        DeviceLink {
+            admin_key_hash: forged_pin,
+            ..device_link(&bob)
+        },
+    ];
+    for (index, link) in links.into_iter().enumerate() {
+        let dir = root.path().join(format!("phone-{index}"));
+        let (enrollment, request) = crate::DeviceEnrollment::begin(data_dir(&dir), link)
+            .await
+            .unwrap();
+        let welcome = admin
+            .add_device(&request.key_package, &request.binding, &vouch(&bob, &request))
+            .await
+            .unwrap();
 
-    let error = enrollment
-        .finish_with(welcome, connector(&bucket), Networking::Offline)
-        .await
-        .err()
-        .unwrap()
-        .to_string();
+        let error = enrollment
+            .finish_with(welcome, connector(&bucket), Networking::Offline)
+            .await
+            .err()
+            .unwrap()
+            .to_string();
 
-    assert!(error.contains("admin"), "{error}");
-    assert!(!dir.join("shy.db").exists(), "the folder is cleared");
+        assert!(error.contains("admin"), "{error}");
+        assert!(!dir.join("shy.db").exists(), "the folder is cleared");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

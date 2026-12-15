@@ -823,10 +823,17 @@ pub fn allow_mls_writes(member: &Workspace) {
 pub fn device_link(voucher: &Workspace) -> DeviceLink {
     let config = &voucher.inner.config;
     let admin_mls_key = voucher.state().mls.signature_key_of(&config.admin).unwrap();
+    let admin_key_hash = voucher
+        .state()
+        .store
+        .credential_signer(&config.admin)
+        .unwrap()
+        .key_hash;
     DeviceLink {
         workspace_id: config.workspace_id.clone(),
         workspace_name: config.name.clone(),
         admin: config.admin,
+        admin_key_hash,
         admin_mls_key,
         person: voucher.my_person(),
     }

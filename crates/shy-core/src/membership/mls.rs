@@ -328,13 +328,14 @@ impl Mls {
     }
 
     /// Joins from a Welcome, but only if it is for the expected workspace and
-    /// the admin in it uses the MLS key pinned by the invite. That stops a
-    /// forged Welcome from luring us into someone else's group.
+    /// the admin in it uses the MLS key and the signer the invite pins. That
+    /// stops a forged Welcome from luring us into someone else's group, and
+    /// the admin's pin taken from the tree is always the invite's.
     pub fn join(
         &mut self,
         welcome_bytes: &[u8],
         group_id: &[u8],
-        admin: &PublicKey,
+        admin: &SignerId,
         admin_mls_key: &[u8],
     ) -> Result<()> {
         let provider = provider_over(&self.crypto, &self.connection);
@@ -362,7 +363,7 @@ impl Mls {
             "the Welcome names a member twice"
         );
         let admin_is_genuine = staged.members().any(|member| {
-            identity_of(&member.credential).is_ok_and(|id| id == *admin)
+            signer_of(&member.credential).is_ok_and(|signer| signer == *admin)
                 && member.signature_key == admin_mls_key
         });
         ensure!(admin_is_genuine, "Welcome does not come from the invite's admin");
@@ -610,6 +611,30 @@ impl Mls {
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(self.commit_with_map_key(adds, leaves, binding, map_key)?.0)
+    }
+
+    /// A Welcome into a group of nobody but this device and `joiner`, made
+    /// apart from the real one under its id: what someone who can forge this
+    /// device's signatures could hand a newcomer.
+    #[cfg(test)]
+    pub(crate) fn welcome_into_a_fake_group(&self, group_id: &[u8], joiner: KeyPackage) -> Result<Vec<u8>> {
+        let mut connection = Connection::open_in_memory()?;
+        SqliteStorageProvider::<JsonCodec, &mut Connection>::new(&mut connection).run_migrations()?;
+        let provider = provider_over(&self.crypto, &connection);
+        let config = MlsGroupCreateConfig::builder()
+            .ciphersuite(CIPHERSUITE)
+            .wire_format_policy(PURE_CIPHERTEXT_WIRE_FORMAT_POLICY)
+            .use_ratchet_tree_extension(true)
+            .build();
+        let mut group = MlsGroup::new_with_group_id(
+            &provider,
+            &self.signer,
+            &config,
+            GroupId::from_slice(group_id),
+            self.credential(),
+        )?;
+        let (_, welcome, _) = group.add_members(&provider, &self.signer, &[joiner])?;
+        Ok(welcome.to_bytes()?)
     }
 
     /// What a dishonest admin's app could stage: a key-only commit whose
@@ -894,7 +919,10 @@ mod tests {
         admin.mls.merge_pending_commit().unwrap();
         let admin_key = admin.mls.signer_public().to_vec();
         joiner.mls.store_map_key(&MAP_KEY).unwrap();
-        joiner.mls.join(&welcome, GROUP, &admin.id(), &admin_key).unwrap();
+        joiner
+            .mls
+            .join(&welcome, GROUP, &admin.signer(), &admin_key)
+            .unwrap();
         commit
     }
 
@@ -1173,7 +1201,7 @@ mod tests {
 
         let refused = carol_again
             .mls
-            .join(&welcome, GROUP, &admin.id(), &admin_key)
+            .join(&welcome, GROUP, &admin.signer(), &admin_key)
             .unwrap_err();
 
         assert!(
@@ -1223,9 +1251,37 @@ mod tests {
         assert!(
             joiner
                 .mls
-                .join(&welcome, GROUP, &real_admin.id(), &pinned_key)
+                .join(&welcome, GROUP, &real_admin.signer(), &pinned_key)
                 .is_err()
         );
+    }
+
+    /// The admin in the Welcome must pin the ML-DSA key the invite or link
+    /// names, before the joiner pins anything from the tree.
+    #[test]
+    fn rejects_welcome_whose_admin_pins_another_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut admin = TestMember::new(dir.path(), "admin");
+        let mut joiner = TestMember::new(dir.path(), "joiner");
+        let other = TestMember::new(dir.path(), "other");
+        admin.mls.create_group(GROUP).unwrap();
+        let (key_package, binding) = joiner.join_request();
+        let (_, key_package) = admin.mls.verify_key_package(&key_package, &binding).unwrap();
+        let (_, welcome) = admin.mls.add_member(key_package, &[], &MAP_KEY).unwrap();
+        admin.mls.merge_pending_commit().unwrap();
+        let named_elsewhere = SignerId {
+            key_hash: other.signer().key_hash,
+            ..admin.signer()
+        };
+        let admin_key = admin.mls.signer_public().to_vec();
+        joiner.mls.store_map_key(&MAP_KEY).unwrap();
+
+        let refused = joiner
+            .mls
+            .join(&welcome, GROUP, &named_elsewhere, &admin_key)
+            .unwrap_err();
+
+        assert!(format!("{refused:#}").contains("invite's admin"), "{refused:#}");
     }
 
     #[test]
@@ -1281,7 +1337,7 @@ mod tests {
         let admin_key = admin.mls.signer_public().to_vec();
         let refused = joiner
             .mls
-            .join(&welcome, GROUP, &admin.id(), &admin_key)
+            .join(&welcome, GROUP, &admin.signer(), &admin_key)
             .unwrap_err();
         assert!(
             format!("{refused:#}").contains("another cipher suite"),

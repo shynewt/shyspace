@@ -52,7 +52,7 @@ test("the workspace name and bucket settings stop at the lengths a link code's Q
 
 test("joining with an invite opens the workspace once approved", async ({ page }) => {
   await page.getByRole("radio", { name: "Join" }).click();
-  await page.getByLabel("Invite code").fill("shy4_example");
+  await page.getByLabel("Invite code").fill("shy5_example");
   await page.getByLabel("Your name").fill("Grace");
   await page.getByRole("button", { name: /Ask to join/ }).click();
 
@@ -90,17 +90,17 @@ test("an invite from an older version says to ask for a new one", async ({ page 
 test("a join request can be cancelled while waiting, keeping what you typed", async ({ page }) => {
   await page.evaluate(() => window.fake.holdJoins());
   await page.getByRole("radio", { name: "Join" }).click();
-  await page.getByLabel("Invite code").fill("shy4_first");
+  await page.getByLabel("Invite code").fill("shy5_first");
   await page.getByLabel("Your name").fill("Grace");
   await page.getByRole("button", { name: /Ask to join/ }).click();
   await expect(page.getByText("Waiting for the admin…")).toBeVisible();
 
   await page.getByRole("button", { name: "Cancel request" }).click();
 
-  await expect(page.getByLabel("Invite code")).toHaveValue("shy4_first");
+  await expect(page.getByLabel("Invite code")).toHaveValue("shy5_first");
   await expect(page.getByLabel("Your name")).toHaveValue("Grace");
   await expect(page.getByRole("alert")).toHaveCount(0);
-  await page.getByLabel("Invite code").fill("shy4_second");
+  await page.getByLabel("Invite code").fill("shy5_second");
   await page.getByRole("button", { name: /Ask to join/ }).click();
   await page.evaluate(() => window.fake.approveJoin());
   await expect(page.getByRole("button", { name: "general", exact: true })).toBeVisible();

@@ -17,7 +17,7 @@ use super::{
 use crate::{
     config,
     ops::{new_random_id, now_ms},
-    signing::SignerId,
+    signing::{Purpose, SignerId, SigningKeys},
     storage::{OwedWelcome, Store},
     transport::bucket::InviteLinks,
     views::{self, Change, InviteState, parse_member_id, safety_code, shown_safety_code},
@@ -306,6 +306,7 @@ impl Workspace {
             workspace_id: config.workspace_id.clone(),
             workspace_name: config.name.clone(),
             admin: config.admin,
+            admin_key_hash: SigningKeys::derive(&self.inner.identity)?.signer_id().key_hash,
             admin_mls_key: self.state().mls.signer_public().to_vec(),
             token: token.clone(),
             expires_ms,
@@ -408,7 +409,9 @@ impl Workspace {
         };
         self.emit(Change::Invites);
         let bytes = declined_bytes(&self.inner.config.workspace_id, token, &requester)?;
-        let signature = self.inner.identity.sign(&bytes).to_bytes().to_vec();
+        let signature = SigningKeys::derive(&self.inner.identity)?
+            .sign(Purpose::InviteDeclined, &bytes)?
+            .to_bytes()?;
         self.bucket()
             .put_invite_answer(token, postcard::to_stdvec(&Answer::Rejected { signature })?)
             .await?;
@@ -659,7 +662,9 @@ impl Workspace {
             &sealed_grant,
         )?;
         let answer = Answer::Accepted {
-            signature: self.inner.identity.sign(&bytes).to_bytes().to_vec(),
+            signature: SigningKeys::derive(&self.inner.identity)?
+                .sign(Purpose::InviteAccepted, &bytes)?
+                .to_bytes()?,
             welcome: delivery.welcome,
             sealed_grant,
             map_digest: delivery.map_digest,

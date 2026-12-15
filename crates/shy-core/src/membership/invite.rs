@@ -15,11 +15,14 @@ use super::{
     device::{BoundFreeze, DeviceRecord},
     keyring::KeyHistory,
 };
-use crate::{signing::SignerId, transport::bucket::BucketConfig};
+use crate::{
+    signing::{Scheme, SignerId},
+    transport::bucket::BucketConfig,
+};
 
 const INVITE: CodeKind = CodeKind {
     tag: "shy",
-    version: 4,
+    version: 5,
     name: "invite",
     if_older: "Ask for an invite from a workspace set up with this version.",
     unrecognised: "not a shyspace invite code",
@@ -30,6 +33,9 @@ pub struct Invite {
     pub workspace_id: String,
     pub workspace_name: String,
     pub admin: PublicKey,
+    /// The hash of the admin's ML-DSA key: the answer must be signed with
+    /// it, and the Welcome's admin must pin it.
+    pub admin_key_hash: [u8; 32],
     /// The admin's MLS signature key, so a joiner can tell a genuine Welcome
     /// from one forged by someone else with bucket access.
     pub admin_mls_key: Vec<u8>,
@@ -42,6 +48,14 @@ pub struct Invite {
 }
 
 impl Invite {
+    pub fn admin_signer(&self) -> SignerId {
+        SignerId {
+            ed25519: self.admin,
+            scheme: Scheme::Ed25519MlDsa65,
+            key_hash: self.admin_key_hash,
+        }
+    }
+
     pub fn encode(&self) -> Result<String> {
         Ok(format!(
             "{}{}",
@@ -76,10 +90,11 @@ impl JoinRequest {
     }
 }
 
-/// The admin's answer to a join request. Both kinds are signed by the
-/// admin: someone with the bucket keys could otherwise strip or change an
-/// acceptance and spend the joiner's key, or have a joiner throw away the
-/// key the admin is about to approve.
+/// The admin's answer to a join request. Both kinds carry the admin's
+/// hybrid signature, made with the key the invite pins: someone with the
+/// bucket keys could otherwise strip or change an acceptance and spend the
+/// joiner's key, or have a joiner throw away the key the admin is about to
+/// approve.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum Answer {
     /// See [`declined_bytes`].
@@ -211,6 +226,7 @@ mod tests {
             workspace_id: "abc".into(),
             workspace_name: "Team".into(),
             admin: iroh::SecretKey::generate().public(),
+            admin_key_hash: [3; 32],
             admin_mls_key: vec![1; 32],
             token: "t".into(),
             expires_ms: 10,

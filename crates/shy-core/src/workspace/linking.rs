@@ -275,10 +275,12 @@ impl Workspace {
     fn link_code(&self, secrets: &LinkSecrets, request_url: String, answer_url: String) -> Result<LinkCode> {
         let config = &self.inner.config;
         let admin_mls_key = self.state().mls.signature_key_of(&config.admin)?;
+        let admin_key_hash = self.state().store.credential_signer(&config.admin)?.key_hash;
         Ok(LinkCode {
             workspace_id: config.workspace_id.clone(),
             workspace_name: config.name.clone(),
             admin: config.admin,
+            admin_key_hash,
             admin_mls_key,
             person: self.my_person(),
             voucher: self.me(),

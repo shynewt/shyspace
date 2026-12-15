@@ -890,7 +890,7 @@ export class FakeBackend {
       case "invites":
         return this.invites.list();
       case "create_invite":
-        return `shy4_${this.invites.create(requireString(args, "label")).token}`;
+        return `shy5_${this.invites.create(requireString(args, "label")).token}`;
       case "approve_invite":
         return this.approveInvite(requireString(args, "token"));
       case "reject_invite":

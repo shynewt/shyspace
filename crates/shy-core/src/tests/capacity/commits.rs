@@ -74,7 +74,16 @@ fn commit_sizes_as_the_team_grows() {
         admin.mls.merge_pending_commit().unwrap();
         let admin_key = admin.mls.signer_public().to_vec();
         last.mls.store_map_key(&MAP_KEY).unwrap();
-        last.mls.join(&welcome, GROUP, &admin.id(), &admin_key).unwrap();
+        last.mls
+            .join(
+                &welcome,
+                GROUP,
+                &crate::signing::SigningKeys::derive(&admin.identity)
+                    .unwrap()
+                    .signer_id(),
+                &admin_key,
+            )
+            .unwrap();
         assert_eq!(admin.mls.members().unwrap().len(), count);
 
         let removal = admin

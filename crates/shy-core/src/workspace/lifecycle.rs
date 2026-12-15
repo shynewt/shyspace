@@ -30,7 +30,7 @@ use crate::{
     },
     ops::{Op, new_owned_id, new_random_id, now_ms},
     pages::Edit,
-    signing::SigningKeys,
+    signing::{HybridSignature, Purpose, SignerId, SigningKeys},
     storage::{Store, VIEW_RULES, VIEW_RULES_META},
     sync::SyncStatus,
     transport::{
@@ -480,7 +480,7 @@ impl Workspace {
         };
         let facts = JoinFacts {
             workspace_id: &invite.workspace_id,
-            admin: invite.admin,
+            admin: invite.admin_signer(),
             admin_mls_key: &invite.admin_mls_key,
         };
         // MLS deletes our key as it reads the Welcome, so a join that fails
@@ -862,7 +862,7 @@ pub(super) struct Admitted {
 /// The workspace facts a newcomer joins with, from its invite or link.
 pub(super) struct JoinFacts<'a> {
     pub workspace_id: &'a str,
-    pub admin: PublicKey,
+    pub admin: SignerId,
     pub admin_mls_key: &'a [u8],
 }
 
@@ -882,7 +882,7 @@ pub(super) fn admit(
         &facts.admin,
         facts.admin_mls_key,
     )?;
-    let opened = mls.open_from_admin(&accepted.sealed_grant, &facts.admin)?;
+    let opened = mls.open_from_admin(&accepted.sealed_grant, &facts.admin.ed25519)?;
     let with_devices: GrantWithDevices = postcard::from_bytes(&opened)?;
     // Before anything is stored, written or announced: a map or history
     // the members don't share would split the workspace.
@@ -996,6 +996,7 @@ impl std::error::Error for Declined {}
 fn is_signed_decline(invite: &Invite, me: &PublicKey, signature: &[u8]) -> bool {
     is_signed_by_admin(
         invite,
+        Purpose::InviteDeclined,
         declined_bytes(&invite.workspace_id, &invite.token, me),
         signature,
     )
@@ -1012,19 +1013,16 @@ fn is_signed_acceptance(invite: &Invite, me: &PublicKey, acceptance: &Accepted, 
         &acceptance.welcome,
         &acceptance.sealed_grant,
     );
-    is_signed_by_admin(invite, bytes, signature)
+    is_signed_by_admin(invite, Purpose::InviteAccepted, bytes, signature)
 }
 
-fn is_signed_by_admin(invite: &Invite, bytes: Result<Vec<u8>>, signature: &[u8]) -> bool {
+/// Whether `signature` is the admin's, made with the key the invite pins.
+fn is_signed_by_admin(invite: &Invite, purpose: Purpose, bytes: Result<Vec<u8>>, signature: &[u8]) -> bool {
     let Ok(bytes) = bytes else {
         return false;
     };
-    let Ok(signature) = <[u8; 64]>::try_from(signature) else {
-        return false;
-    };
-    invite
-        .admin
-        .verify(&bytes, &iroh::Signature::from_bytes(&signature))
+    HybridSignature::from_bytes(signature)
+        .and_then(|signature| invite.admin_signer().verify(purpose, &bytes, &signature))
         .is_ok()
 }
 

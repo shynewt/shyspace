@@ -243,6 +243,8 @@ fn signed_message(purpose: Purpose, signer: &SignerId, message: &[u8]) -> Result
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Purpose {
     MlsKeyBinding,
+    InviteAccepted,
+    InviteDeclined,
     #[cfg(test)]
     Test,
     #[cfg(test)]
@@ -253,6 +255,8 @@ impl Purpose {
     fn label(self) -> &'static str {
         match self {
             Self::MlsKeyBinding => "shyspace mls key binding v2",
+            Self::InviteAccepted => "shyspace invite accepted v1",
+            Self::InviteDeclined => "shyspace invite declined v1",
             #[cfg(test)]
             Self::Test => "test purpose",
             #[cfg(test)]

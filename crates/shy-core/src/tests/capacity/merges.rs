@@ -73,7 +73,14 @@ fn merge_time_as_the_team_grows() {
         member.mls.store_map_key(&MAP_KEY).unwrap();
         member
             .mls
-            .join(&welcome, GROUP, &admin.identity.public(), &admin_key)
+            .join(
+                &welcome,
+                GROUP,
+                &crate::signing::SigningKeys::derive(&admin.identity)
+                    .unwrap()
+                    .signer_id(),
+                &admin_key,
+            )
             .unwrap();
         assert_eq!(admin.mls.members().unwrap().len(), count);
 
