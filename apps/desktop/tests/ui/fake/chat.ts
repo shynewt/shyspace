@@ -523,6 +523,7 @@ export class FakeChat {
         (channel) => channel.unread > 0 && (channel.notify !== "nothing" || channel.unread_mentions > 0),
       ),
       page_mentions: [],
+      page_mention_count: 0,
     };
   }
 

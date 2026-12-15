@@ -125,3 +125,13 @@ test("a page offers no @channel or @here and shows existing ones as plain text",
   await expect(people.getByRole("option", { name: /Grace/ })).toBeVisible();
   await expect(people.getByRole("option", { name: /channel|here/ })).toHaveCount(0);
 });
+
+test("the inbox counts every unread page mention, past the newest it lists", async ({ page }) => {
+  await page.evaluate(() => {
+    for (let count = 0; count < 105; count++) {
+      window.fake.receivePageMention("Plan", window.fake.addMember(`Member ${count}`), "Ask ", " about keys", false);
+    }
+  });
+
+  await expect(page.getByRole("button", { name: "Inbox, 105 unread" })).toBeVisible();
+});

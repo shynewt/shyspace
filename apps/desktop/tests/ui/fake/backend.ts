@@ -594,7 +594,11 @@ export class FakeBackend {
     if (mentionsAnswer !== NOT_PAGE_MENTIONS) return mentionsAnswer;
     if (command === "mark_all_read") this.pageMentions.markAllRead();
     const chatAnswer = this.chat.answer(command, args);
-    if (command === "inbox") return { ...(chatAnswer as Inbox), page_mentions: this.pageMentions.unread() };
+    if (command === "inbox") {
+      const unread = this.pageMentions.unread();
+      // As the core: the inbox lists only the newest 100.
+      return { ...(chatAnswer as Inbox), page_mentions: unread.slice(0, 100), page_mention_count: unread.length };
+    }
     if (command === "send_message" && typeof chatAnswer === "string") {
       const target = this.chat.draftTargetOf(chatAnswer);
       if (target) this.drafts.set(target, "");
@@ -1189,7 +1193,7 @@ export class FakeBackend {
     const inbox = this.answer("inbox", undefined) as Inbox;
     const dms = new Set(channels.filter((channel) => channel.kind === "dm").map((channel) => channel.id));
     const outsideDms = inbox.attention.filter((item) => !dms.has(item.message.channel)).length;
-    const inPages = inbox.page_mentions.length;
+    const inPages = inbox.page_mention_count;
     const inDms = channels
       .filter((channel) => channel.kind === "dm" && channel.notify !== "nothing")
       .reduce((total, channel) => total + channel.unread, 0);

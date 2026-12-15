@@ -29,10 +29,12 @@ struct Wanted {
 impl Workspace {
     pub fn inbox(&self) -> Result<Inbox> {
         let (attention, channels) = self.chat_attention()?;
+        let state = self.state();
         Ok(Inbox {
             attention,
             channels,
-            page_mentions: self.unread_page_mentions(&self.state())?,
+            page_mentions: self.unread_page_mentions(&state)?,
+            page_mention_count: u32::try_from(state.store.unread_page_mention_count()?).unwrap_or(u32::MAX),
         })
     }
 

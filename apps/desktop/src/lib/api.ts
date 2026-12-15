@@ -261,7 +261,14 @@ export type PageMention = {
   position: number[];
   mentioned_ms: number;
 };
-export type Inbox = { attention: InboxItem[]; channels: Channel[]; page_mentions: PageMention[] };
+export type Inbox = {
+  attention: InboxItem[];
+  channels: Channel[];
+  /** The newest unread mentions of you in pages. */
+  page_mentions: PageMention[];
+  /** How many there are in all, as the workspace badge counts them. */
+  page_mention_count: number;
+};
 export type MessageCursor = { lamport: number; device: string };
 export type Page = {
   id: string;

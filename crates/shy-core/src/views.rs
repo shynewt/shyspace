@@ -828,6 +828,9 @@ pub struct Inbox {
     /// Unread mentions of you in pages, newest first: the latest from each
     /// author in each page.
     pub page_mentions: Vec<PageMention>,
+    /// How many unread mentions of you in pages there are in all, as the
+    /// workspace badge counts them; `page_mentions` lists only the newest.
+    pub page_mention_count: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]

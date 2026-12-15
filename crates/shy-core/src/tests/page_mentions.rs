@@ -292,6 +292,27 @@ async fn the_workspace_badge_counts_page_mentions() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_inbox_counts_every_unread_page_mention_as_the_badge_does() {
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    let page = shared_page(&admin, &bob, "# Plan").await;
+    let before = admin.badge().unwrap().attention;
+    let now = now_ms().unwrap();
+    for author in 0..105u8 {
+        admin
+            .state()
+            .store
+            .note_page_mention(&page, &[author; 32], &[0], "hi", now)
+            .unwrap();
+    }
+
+    let inbox = admin.inbox().unwrap();
+
+    assert_eq!(inbox.page_mentions.len(), 100, "the inbox lists only the newest");
+    assert_eq!(inbox.page_mention_count, 105);
+    assert_eq!(admin.badge().unwrap().attention, before + 105);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_inbox_shows_the_line_as_it_was_written() {
     let (_root, _bucket, admin, bob) = admin_and_bob().await;
     let page = shared_page(&admin, &bob, "# Plan").await;
