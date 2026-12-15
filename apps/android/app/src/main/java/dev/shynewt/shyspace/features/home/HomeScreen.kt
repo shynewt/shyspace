@@ -49,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import dev.shynewt.shyspace.R
+import dev.shynewt.shyspace.core.Removal
 import dev.shynewt.shyspace.ui.Avatar
 import dev.shynewt.shyspace.ui.BadgeTone
 import dev.shynewt.shyspace.ui.CountBadge

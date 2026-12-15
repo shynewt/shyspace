@@ -48,23 +48,24 @@ val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "🎉", "👀", "🚀")
 
 /**
  * What can be done with [message]: react, reply in its thread (null inside the thread), copy,
- * and for its author, edit or delete.
+ * and for its author, edit or delete. Reacting, editing and deleting are null where this phone
+ * can't change the workspace.
  */
 @Composable
 fun MessageActions(
     message: Message,
     onDismiss: () -> Unit,
-    onReact: (emoji: String, active: Boolean) -> Unit,
+    onReact: ((emoji: String, active: Boolean) -> Unit)?,
     onReplyInThread: (() -> Unit)?,
     onCopy: () -> Unit,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit,
+    onEdit: (() -> Unit)?,
+    onDelete: (() -> Unit)?,
 ) {
     val colors = LocalShyColors.current
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.palette.surface) {
         val sheetTitle = stringResource(R.string.message_actions)
         Column(modifier = Modifier.navigationBarsPadding().padding(bottom = 8.dp).semantics { paneTitle = sheetTitle }) {
-            Row(
+            if (onReact != null) Row(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             ) {
@@ -98,13 +99,13 @@ fun MessageActions(
                 onCopy()
                 onDismiss()
             }
-            if (message.canEdit) {
+            if (message.canEdit && onEdit != null) {
                 Action(R.drawable.ic_edit, R.string.edit) {
                     onEdit()
                     onDismiss()
                 }
             }
-            if (message.canDelete) {
+            if (message.canDelete && onDelete != null) {
                 Action(R.drawable.ic_delete, R.string.delete, tint = colors.palette.dangerText) {
                     onDelete()
                     onDismiss()

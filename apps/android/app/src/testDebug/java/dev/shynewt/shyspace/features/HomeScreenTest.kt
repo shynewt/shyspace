@@ -32,7 +32,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import dev.shynewt.shyspace.R
 import dev.shynewt.shyspace.features.home.privateAccessLine
-import dev.shynewt.shyspace.features.home.Removal
+import dev.shynewt.shyspace.core.Removal
 import dev.shynewt.shyspace.features.home.removalLine
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.isDialog

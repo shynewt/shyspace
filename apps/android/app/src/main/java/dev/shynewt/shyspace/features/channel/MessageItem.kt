@@ -67,7 +67,8 @@ internal fun MessageItem(
     isContinuation: Boolean,
     clock: Clock,
     onLongPress: (Message) -> Unit,
-    onReact: (message: String, emoji: String, active: Boolean) -> Unit,
+    /** Null where this phone can't change the workspace: the reactions show but don't toggle. */
+    onReact: ((message: String, emoji: String, active: Boolean) -> Unit)?,
     /** Opens the message's thread from its "N replies" line; null inside the thread. */
     onOpenThread: ((Message) -> Unit)?,
 ) {
@@ -122,7 +123,7 @@ internal fun MessageItem(
                 color = colors.text,
             )
             if (message.reactions.isNotEmpty()) {
-                Reactions(message.reactions, onToggle = { reaction -> onReact(message.id, reaction.emoji, !reaction.mine) })
+                Reactions(message.reactions, onToggle = onReact?.let { react -> { reaction -> react(message.id, reaction.emoji, !reaction.mine) } })
             }
             // Inside the thread its divider says it, so the line shows only where it opens the thread.
             if (message.replyCount > 0u && onOpenThread != null) {
@@ -143,7 +144,7 @@ internal fun MessageItem(
 }
 
 @Composable
-private fun Reactions(reactions: List<Reaction>, onToggle: (Reaction) -> Unit) {
+private fun Reactions(reactions: List<Reaction>, onToggle: ((Reaction) -> Unit)?) {
     val colors = LocalShyColors.current
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
         reactions.forEach { reaction ->
@@ -155,7 +156,7 @@ private fun Reactions(reactions: List<Reaction>, onToggle: (Reaction) -> Unit) {
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .clip(CircleShape)
-                    .clickable(role = Role.Button) { onToggle(reaction) }
+                    .then(if (onToggle != null) Modifier.clickable(role = Role.Button) { onToggle(reaction) } else Modifier)
                     .semantics {
                         contentDescription = description
                         selected = reaction.mine

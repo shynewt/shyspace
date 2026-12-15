@@ -128,7 +128,7 @@ fun ChannelScreen(
                         listState,
                         textOf = state::textOf,
                         onLongPress = { actionsFor = it },
-                        onReact = onReact,
+                        onReact = onReact.takeUnless { state.writeGate.isWorkspaceClosed },
                         isLoadingOlder = state.isLoadingOlder,
                         onNearOldest = { if (state.hasOlder) onLoadOlder() },
                         onOpenThread = onOpenThread,
@@ -159,15 +159,16 @@ fun ChannelScreen(
         PrivateMembersSheet(title, channelMembers, onDismiss = { isShowingMembers = false })
     }
     actionsFor?.let { message ->
+        val canChange = !state.writeGate.isWorkspaceClosed
         MessageActions(
             message = message,
             onDismiss = { actionsFor = null },
-            onReact = { emoji, active -> onReact(message.id, emoji, active) },
+            onReact = { emoji: String, active: Boolean -> onReact(message.id, emoji, active) }.takeIf { canChange },
             onReplyInThread = { onOpenThread(message) },
             // The markdown as written, as the desktop copies it.
             onCopy = { scope.launch { clipboard.setClipEntry(sensitiveClipOf(message.text)) } },
-            onEdit = { draft.startEdit(message) },
-            onDelete = { deleting = message },
+            onEdit = { draft.startEdit(message) }.takeIf { canChange },
+            onDelete = { deleting = message }.takeIf { canChange },
         )
     }
     deleting?.let { message ->
@@ -196,7 +197,7 @@ private fun MessageList(
     listState: LazyListState,
     textOf: (Message) -> String,
     onLongPress: (Message) -> Unit,
-    onReact: (message: String, emoji: String, active: Boolean) -> Unit,
+    onReact: ((message: String, emoji: String, active: Boolean) -> Unit)?,
     isLoadingOlder: Boolean,
     onNearOldest: () -> Unit,
     onOpenThread: (Message) -> Unit,

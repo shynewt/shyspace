@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import dev.shynewt.shyspace.core.ShyCore
 import dev.shynewt.shyspace.core.WorkspaceHandle
 import dev.shynewt.shyspace.core.coreCall
+import dev.shynewt.shyspace.core.removal
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -103,7 +104,7 @@ class ChannelViewModel(
 
     private suspend fun follow() {
         followed.changes().collect { change ->
-            if ((change is Change.Messages && change.channel == channelId) || change is Change.Channels || change is Change.Members || change is Change.Sync) {
+            if ((change is Change.Messages && change.channel == channelId) || change is Change.Channels || change is Change.Members || change is Change.Sync || change is Change.Removed) {
                 followed.withWorkspace { workspace -> reload(workspace) }
             }
         }
@@ -140,10 +141,11 @@ class ChannelViewModel(
     private suspend fun loadAround(workspace: ShyWorkspace): Around {
         val channel = workspace.channels().find { it.id == channelId }
         val people = workspace.members()
-        if (channel?.kind != ChannelKind.PRIVATE || !channel.isMember) return Around(writeGate(channel, people), members = null)
+        val gate = writeGate(channel, people, workspace.removal())
+        if (channel?.kind != ChannelKind.PRIVATE || !channel.isMember) return Around(gate, members = null)
         val members = workspace.privateMembers(channelId)
         val devices = if (members.management is Management.Elsewhere) workspace.myDevices() else emptyList()
-        return Around(writeGate(channel, people), ChannelMembers(members, people, devices))
+        return Around(gate, ChannelMembers(members, people, devices))
     }
 
     private data class Around(val writeGate: WriteGate, val members: ChannelMembers?)

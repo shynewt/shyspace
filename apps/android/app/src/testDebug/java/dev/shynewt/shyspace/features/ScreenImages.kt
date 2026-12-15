@@ -63,7 +63,7 @@ import uniffi.shy_core.ChannelKind
 import uniffi.shy_core.Reaction
 import uniffi.shy_core.Platform
 import uniffi.shy_core.PrivateAccess
-import dev.shynewt.shyspace.features.home.Removal
+import dev.shynewt.shyspace.core.Removal
 import dev.shynewt.shyspace.features.channel.WriteGate
 import uniffi.shy_core.Management
 import uniffi.shy_core.PrivateMembers

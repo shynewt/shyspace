@@ -145,7 +145,7 @@ fun ThreadScreen(
                             when (row) {
                                 is ChannelRow.Day -> DayDivider(dayLabel(row.date, clock.today), modifier = Modifier.padding(horizontal = GUTTER))
                                 is ChannelRow.Item -> Column {
-                                    MessageItem(row.message, state.textOf(row.message), row.isContinuation, clock, { actionsFor = it }, onReact, onOpenThread = null)
+                                    MessageItem(row.message, state.textOf(row.message), row.isContinuation, clock, { actionsFor = it }, onReact.takeUnless { state.writeGate.isWorkspaceClosed }, onOpenThread = null)
                                     val count = state.replies.size
                                     if (row.message.id == root.id && count > 0) {
                                         DayDivider(pluralStringResource(R.plurals.replies, count, count), modifier = Modifier.padding(horizontal = GUTTER))
@@ -178,14 +178,15 @@ fun ThreadScreen(
         }
     }
     actionsFor?.let { message ->
+        val canChange = !state.writeGate.isWorkspaceClosed
         MessageActions(
             message = message,
             onDismiss = { actionsFor = null },
-            onReact = { emoji, active -> onReact(message.id, emoji, active) },
+            onReact = { emoji: String, active: Boolean -> onReact(message.id, emoji, active) }.takeIf { canChange },
             onReplyInThread = null,
             onCopy = { scope.launch { clipboard.setClipEntry(sensitiveClipOf(message.text)) } },
-            onEdit = { draft.startEdit(message) },
-            onDelete = { deleting = message },
+            onEdit = { draft.startEdit(message) }.takeIf { canChange },
+            onDelete = { deleting = message }.takeIf { canChange },
         )
     }
     deleting?.let { message ->

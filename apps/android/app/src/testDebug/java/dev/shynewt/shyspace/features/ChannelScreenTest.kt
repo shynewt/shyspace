@@ -565,6 +565,38 @@ class ChannelScreenTest {
         compose.onNodeWithContentDescription("Message #plans").assertExists()
     }
 
+    @Test
+    fun aRemovedPhoneSaysSoInsteadOfTheMessageBox() {
+        showGated(WriteGate.REMOVED)
+
+        compose.onNodeWithText("This phone was removed from the workspace, so it can't post here.").assertExists()
+        compose.onNodeWithContentDescription("Message #plans").assertDoesNotExist()
+    }
+
+    @Test
+    fun aPhoneThatMayHaveBeenRemovedSaysSoInsteadOfTheMessageBox() {
+        showGated(WriteGate.LIKELY_REMOVED)
+
+        compose.onNodeWithText("This phone may have been removed from the workspace, so it can't post here.").assertExists()
+        compose.onNodeWithContentDescription("Message #plans").assertDoesNotExist()
+    }
+
+    @Test
+    fun aRemovedPhoneOffersNoReactionsEditsOrDeletes() {
+        val thumbs = Reaction(emoji = "👍", count = 2u, mine = true)
+        showAsking(mine("1", "lunch?").copy(reactions = listOf(thumbs)))
+        shown = shown.copy(writeGate = WriteGate.REMOVED)
+
+        compose.onNodeWithContentDescription("👍, 2 reactions").performClick()
+        compose.onNodeWithText("lunch?").performTouchInput { longClick() }
+
+        compose.onNodeWithText("Copy text").assertExists()
+        compose.onNodeWithContentDescription("React with 👍").assertDoesNotExist()
+        compose.onNodeWithText("Edit").assertDoesNotExist()
+        compose.onNodeWithText("Delete").assertDoesNotExist()
+        assertEquals(emptyList<String>(), asked)
+    }
+
     private fun showGated(gate: WriteGate, title: String = "#plans") {
         compose.setContent {
             ShyTheme(isDark = false) {

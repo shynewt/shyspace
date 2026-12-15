@@ -10,6 +10,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.shynewt.shyspace.R
+import dev.shynewt.shyspace.core.Removal
+import dev.shynewt.shyspace.core.removal
 import dev.shynewt.shyspace.ui.theme.LocalShyColors
 import uniffi.shy_core.Channel
 import uniffi.shy_core.ChannelKind
@@ -19,6 +21,10 @@ import uniffi.shy_ffi.ShyWorkspace
 /** Whether you can still write in a channel, and if not, why; as the desktop decides. */
 enum class WriteGate {
     OPEN,
+    /** This phone was removed from the workspace: nothing can be written anywhere in it. */
+    REMOVED,
+    /** The admin's device turned this phone away: most likely removed, it stopped syncing. */
+    LIKELY_REMOVED,
     /** You left or were removed; what was said while you were in it stays readable. */
     NOT_A_MEMBER,
     /** A direct message whose others all left the workspace. */
@@ -27,8 +33,16 @@ enum class WriteGate {
     MISSING_KEY,
 }
 
-/** The gate for [channel]; one the core no longer lists stays open, as on the desktop. */
-internal fun writeGate(channel: Channel?, members: List<Member>): WriteGate {
+/**
+ * The gate for [channel]; one the core no longer lists stays open, as on the desktop. A [removal]
+ * closes every channel.
+ */
+internal fun writeGate(channel: Channel?, members: List<Member>, removal: Removal?): WriteGate {
+    when (removal) {
+        Removal.REMOVED -> return WriteGate.REMOVED
+        Removal.LIKELY_REMOVED -> return WriteGate.LIKELY_REMOVED
+        null -> Unit
+    }
     if (channel == null) return WriteGate.OPEN
     if (!channel.isMember) return WriteGate.NOT_A_MEMBER
     if (channel.kind == ChannelKind.DM) {
@@ -39,7 +53,11 @@ internal fun writeGate(channel: Channel?, members: List<Member>): WriteGate {
 }
 
 internal suspend fun ShyWorkspace.writeGateOf(channelId: String): WriteGate =
-    writeGate(channels().find { it.id == channelId }, members())
+    writeGate(channels().find { it.id == channelId }, members(), removal())
+
+/** Whether nothing can be written anywhere in the workspace, so no message offers reactions, edits or deletes. */
+internal val WriteGate.isWorkspaceClosed: Boolean
+    get() = this == WriteGate.REMOVED || this == WriteGate.LIKELY_REMOVED
 
 /**
  * The message box where you can still write, else why not. A phone that only reads until it's
@@ -47,7 +65,7 @@ internal suspend fun ShyWorkspace.writeGateOf(channelId: String): WriteGate =
  */
 @Composable
 internal fun GatedComposer(gate: WriteGate, isReadingOnly: Boolean, title: String, composer: @Composable () -> Unit) {
-    if (isReadingOnly) {
+    if (isReadingOnly && !gate.isWorkspaceClosed) {
         ReadingOnlyLine()
         composer()
         return
@@ -58,6 +76,8 @@ internal fun GatedComposer(gate: WriteGate, isReadingOnly: Boolean, title: Strin
             GateNotice(stringResource(R.string.missing_key_notice))
             composer()
         }
+        WriteGate.REMOVED -> GateNotice(stringResource(R.string.removed_cant_post))
+        WriteGate.LIKELY_REMOVED -> GateNotice(stringResource(R.string.likely_removed_cant_post))
         WriteGate.NOT_A_MEMBER -> GateNotice(stringResource(R.string.no_longer_member))
         WriteGate.OTHERS_LEFT -> GateNotice(stringResource(R.string.others_left_workspace, title))
     }
