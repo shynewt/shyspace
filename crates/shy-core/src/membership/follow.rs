@@ -88,7 +88,9 @@ impl Workspace {
             ensure!(state.mls.epoch()? == epoch, "the commit is for another epoch");
             state.mls.store_map_key(&map_key)?;
             state.save_commit(epoch, bytes)?;
-            let mut processed = state.mls.process_commit(&verified.commit, &admin);
+            let state = &mut *state;
+            let check_signer = |signer: &_| state.store.check_signing_key(signer);
+            let mut processed = state.mls.process_commit(&verified.commit, &admin, check_signer);
             if processed
                 .as_ref()
                 .is_err_and(|error| error.downcast_ref::<MapKeyMismatch>().is_some())
@@ -100,7 +102,7 @@ impl Workspace {
                 let recomputed = state.map_key(workspace_id, epoch, &verified.frozen)?;
                 if recomputed != map_key {
                     state.mls.store_map_key(&recomputed)?;
-                    processed = state.mls.process_commit(&verified.commit, &admin);
+                    processed = state.mls.process_commit(&verified.commit, &admin, check_signer);
                 }
             }
             let outcome = match processed {

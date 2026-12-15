@@ -143,7 +143,7 @@ fn check_device_to_add(
     #[cfg(test)] fails_a_read: bool,
 ) -> Result<std::result::Result<(openmls::prelude::KeyPackage, u64), LinkBreaksARule>> {
     let broken = |reason: String| Ok(Err(LinkBreaksARule(reason)));
-    let (device, key_package) = match state.mls.verify_key_package(key_package, binding) {
+    let (device, key_package) = match state.verify_key_package(key_package, binding) {
         Ok(verified) => verified,
         Err(error) => return broken(format!("{error:#}")),
     };
@@ -348,9 +348,7 @@ impl Workspace {
                 .pending_request(token, now_ms()?)?
                 .context("this invite has no request waiting for approval")?;
             let request = JoinRequest::decode(&pending.request)?;
-            let (claimed, key_package) = state
-                .mls
-                .verify_key_package(&request.key_package, &request.binding)?;
+            let (claimed, key_package) = state.verify_key_package(&request.key_package, &request.binding)?;
             ensure!(
                 claimed == pending.joiner,
                 "the stored request doesn't match its requester"
@@ -597,9 +595,7 @@ impl Workspace {
         let request = open_request(&self.inner.identity, slot, bytes)?;
         let opened = postcard::to_stdvec(&request)?;
         let state = self.state();
-        let (joiner, _) = state
-            .mls
-            .verify_key_package(&request.key_package, &request.binding)?;
+        let (joiner, _) = state.verify_key_package(&request.key_package, &request.binding)?;
         ensure_never_in_the_workspace(&state, &joiner)?;
         let name: String = request.name.trim().chars().take(MAX_REQUESTER_NAME).collect();
         ensure!(!name.is_empty(), "the request has no name");

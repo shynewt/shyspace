@@ -12,7 +12,7 @@ use crate::{
     huddle::rules::huddle_members,
     membership::{
         invite::{JoinMailbox, JoinRequest},
-        mls::{Mls, binding_message},
+        mls::{Mls, binding_by},
         request_seal::seal_request,
     },
     storage::{CountedKey, TEST_DB_KEY},
@@ -93,12 +93,10 @@ async fn bob_with_a_removed_phone(removal: Removal) -> Scene {
 fn join_request_from(identity: &SecretKey, dir: &Path) -> JoinRequest {
     std::fs::create_dir_all(dir).unwrap();
     let mls = Mls::open(&dir.join("device-mls.db"), TEST_DB_KEY, identity, None, None).unwrap();
+    let key_package = mls.key_package().unwrap();
     JoinRequest {
-        key_package: mls.key_package().unwrap(),
-        binding: identity
-            .sign(&binding_message(mls.signer_public()))
-            .to_bytes()
-            .to_vec(),
+        binding: binding_by(identity, &key_package),
+        key_package,
         name: "Mallory".into(),
         is_bot: false,
     }

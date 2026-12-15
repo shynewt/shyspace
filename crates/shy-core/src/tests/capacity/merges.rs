@@ -11,7 +11,7 @@ use iroh::SecretKey;
 
 use super::scaled;
 use crate::{
-    membership::mls::{Mls, binding_message},
+    membership::mls::{Mls, binding_by},
     storage::TEST_DB_KEY,
 };
 
@@ -33,8 +33,9 @@ impl Member {
     }
 
     fn join_request(&self) -> (Vec<u8>, Vec<u8>) {
-        let binding = self.identity.sign(&binding_message(self.mls.signer_public()));
-        (self.mls.key_package().unwrap(), binding.to_bytes().to_vec())
+        let key_package = self.mls.key_package().unwrap();
+        let binding = binding_by(&self.identity, &key_package);
+        (key_package, binding)
     }
 }
 
@@ -87,7 +88,7 @@ fn merge_time_as_the_team_grows() {
             let started = Instant::now();
             member
                 .mls
-                .process_commit(&commit, &admin.identity.public())
+                .process_commit(&commit, &admin.identity.public(), |_| Ok(()))
                 .unwrap();
             member_merges.push(started.elapsed());
         }

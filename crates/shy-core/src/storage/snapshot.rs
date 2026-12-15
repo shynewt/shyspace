@@ -102,6 +102,7 @@ mod tests {
         "frozen_authors",
         "invites",
         "link_deliveries",
+        "member_signing_keys",
         "members",
         "meta",
         "pending_outcomes",

@@ -32,6 +32,7 @@ mod search_index;
 mod sections;
 mod sent;
 mod shown_link_codes;
+mod signing_keys;
 mod snapshot;
 #[cfg(test)]
 mod test_channel;

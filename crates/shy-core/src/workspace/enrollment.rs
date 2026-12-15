@@ -20,9 +20,10 @@ use crate::{
         admin::DeviceWelcome,
         commit::{self, NewerCommit, VerifiedCommit},
         device,
-        mls::{Mls, binding_message},
+        mls::{Mls, identity_binding},
     },
     ops::now_ms,
+    signing::SigningKeys,
     storage::DeviceSource,
     transport::bucket::{BucketConfig, Connector, s3_connector},
 };
@@ -82,14 +83,11 @@ impl DeviceEnrollment {
         prepare_empty_dir(&data.path)?;
         let local = data.open_local().await?;
         let mls = local.open_mls(&data, None)?;
+        let key_package = mls.key_package()?;
         let request = DeviceRequest {
             device: local.identity.public(),
-            key_package: mls.key_package()?,
-            binding: local
-                .identity
-                .sign(&binding_message(mls.signer_public()))
-                .to_bytes()
-                .to_vec(),
+            binding: identity_binding(&SigningKeys::derive(&local.identity)?, &key_package)?,
+            key_package,
             acceptance: device::accept(&local.identity, &link.workspace_id, &link.person)?,
         };
         let enrollment = Self {

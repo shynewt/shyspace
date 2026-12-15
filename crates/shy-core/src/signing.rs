@@ -5,7 +5,7 @@
 //! travels in the signature; only its hash is pinned, so a verifier is
 //! always given the pin and never trusts a key the signature brings.
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use aws_lc_rs::signature::{KeyPair, ML_DSA_65, ML_DSA_65_SIGNING, PqdsaKeyPair, UnparsedPublicKey};
 use iroh::{PublicKey, SecretKey, Signature};
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,8 @@ const KEY_HASH_CONTEXT: &str = "shyspace ml-dsa-65 public key v1";
 pub const ED25519_SIGNATURE_LEN: usize = 64;
 pub const ML_DSA_65_PUBLIC_KEY_LEN: usize = 1952;
 pub const ML_DSA_65_SIGNATURE_LEN: usize = 3309;
+/// An Ed25519 key, a scheme number and a key hash.
+pub const SIGNER_ID_LEN: usize = 65;
 
 /// Which pair of algorithms a signature uses. A pin names one, and only a
 /// signature in the pinned scheme is checked.
@@ -28,9 +30,16 @@ pub enum Scheme {
 
 impl Scheme {
     /// The number the signed message carries; never reused for another scheme.
-    fn number(self) -> u8 {
+    pub fn number(self) -> u8 {
         match self {
             Self::Ed25519MlDsa65 => 1,
+        }
+    }
+
+    pub fn from_number(number: u8) -> Result<Self> {
+        match number {
+            1 => Ok(Self::Ed25519MlDsa65),
+            _ => bail!("unknown signature scheme {number}"),
         }
     }
 }
@@ -42,6 +51,35 @@ pub struct SignerId {
     pub ed25519: PublicKey,
     pub scheme: Scheme,
     pub key_hash: [u8; 32],
+}
+
+impl SignerId {
+    /// The Ed25519 key, the scheme's number, then the key hash: what an MLS
+    /// credential names, so the tree pins every member's key.
+    pub fn to_bytes(&self) -> [u8; SIGNER_ID_LEN] {
+        let mut bytes = [0; SIGNER_ID_LEN];
+        bytes[..32].copy_from_slice(self.ed25519.as_bytes());
+        bytes[32] = self.scheme.number();
+        bytes[33..].copy_from_slice(&self.key_hash);
+        bytes
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        let bytes: &[u8; SIGNER_ID_LEN] = bytes.try_into().context("a signer must be 65 bytes")?;
+        let ed25519: &[u8; 32] = bytes[..32].try_into().expect("32 of 65 bytes");
+        Ok(Self {
+            ed25519: PublicKey::from_bytes(ed25519).context("a signer's Ed25519 key isn't valid")?,
+            scheme: Scheme::from_number(bytes[32])?,
+            key_hash: bytes[33..].try_into().expect("the last 32 of 65 bytes"),
+        })
+    }
+
+    /// Checks that this signer, with exactly this pin, signed `message`.
+    pub fn verify(&self, purpose: Purpose, message: &[u8], signature: &HybridSignature) -> Result<()> {
+        verify(purpose, message, &self.ed25519, signature, |signer, scheme| {
+            Ok((*signer == self.ed25519 && scheme == self.scheme).then_some(self.key_hash))
+        })
+    }
 }
 
 /// A device's two signing keys. The ML-DSA key is derived from the Ed25519
@@ -97,6 +135,18 @@ impl SigningKeys {
     }
 }
 
+#[cfg(test)]
+impl SigningKeys {
+    /// What someone who broke Ed25519 holds: the victim's Ed25519 key, but
+    /// an ML-DSA key of their own, from `forger`'s identity.
+    pub(crate) fn forged(victim: &SecretKey, forger: &SecretKey) -> Self {
+        Self {
+            ed25519: victim.clone(),
+            ml_dsa: Self::derive(forger).expect("a test key derives").ml_dsa,
+        }
+    }
+}
+
 /// The hash a pin holds for an ML-DSA-65 public key.
 pub fn key_hash(ml_dsa_public: &[u8]) -> [u8; 32] {
     blake3::derive_key(KEY_HASH_CONTEXT, ml_dsa_public)
@@ -118,6 +168,28 @@ impl HybridSignature {
         match self {
             Self::Ed25519MlDsa65 { .. } => Scheme::Ed25519MlDsa65,
         }
+    }
+
+    /// Fails unless each part has its scheme's length.
+    pub fn check_lengths(&self) -> Result<()> {
+        let Self::Ed25519MlDsa65 {
+            ed25519,
+            ml_dsa_public,
+            ml_dsa,
+        } = self;
+        ensure!(
+            ed25519.len() == ED25519_SIGNATURE_LEN,
+            BadSignature("malformed Ed25519 half")
+        );
+        ensure!(
+            ml_dsa_public.len() == ML_DSA_65_PUBLIC_KEY_LEN,
+            BadSignature("malformed ML-DSA key")
+        );
+        ensure!(
+            ml_dsa.len() == ML_DSA_65_SIGNATURE_LEN,
+            BadSignature("malformed ML-DSA half")
+        );
+        Ok(())
     }
 
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
@@ -155,6 +227,7 @@ fn signed_message(purpose: Purpose, signer: &SignerId, message: &[u8]) -> Result
 /// its own, so a signature made for one is refused at every other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Purpose {
+    MlsKeyBinding,
     #[cfg(test)]
     Test,
     #[cfg(test)]
@@ -164,6 +237,7 @@ pub enum Purpose {
 impl Purpose {
     fn label(self) -> &'static str {
         match self {
+            Self::MlsKeyBinding => "shyspace mls key binding v2",
             #[cfg(test)]
             Self::Test => "test purpose",
             #[cfg(test)]
@@ -211,18 +285,16 @@ pub fn verify(
     signature: &HybridSignature,
     pinned: impl Fn(&PublicKey, Scheme) -> Result<Option<[u8; 32]>>,
 ) -> Result<()> {
+    signature.check_lengths()?;
     let HybridSignature::Ed25519MlDsa65 {
         ed25519,
         ml_dsa_public,
         ml_dsa,
     } = signature;
-    let ed25519: [u8; ED25519_SIGNATURE_LEN] =
-        ed25519.as_slice().try_into().context("malformed Ed25519 half")?;
-    ensure!(
-        ml_dsa_public.len() == ML_DSA_65_PUBLIC_KEY_LEN,
-        "malformed ML-DSA key"
-    );
-    ensure!(ml_dsa.len() == ML_DSA_65_SIGNATURE_LEN, "malformed ML-DSA half");
+    let ed25519: [u8; ED25519_SIGNATURE_LEN] = ed25519
+        .as_slice()
+        .try_into()
+        .map_err(|_| BadSignature("malformed Ed25519 half"))?;
     let scheme = signature.scheme();
     let pinned_hash = pinned(signer, scheme)?.ok_or(NotPinned)?;
     let signer_id = SignerId {
@@ -515,7 +587,8 @@ mod tests {
                 ml_dsa,
             };
             let pinned = |_: &PublicKey, _| Ok(Some(key_hash(halves(&broken).1)));
-            assert!(verify(PURPOSE, b"hello", &alice.signer_id().ed25519, &broken, pinned).is_err());
+            let error = verify(PURPOSE, b"hello", &alice.signer_id().ed25519, &broken, pinned).unwrap_err();
+            assert!(is_bad_signature(&error), "{error:#}");
         }
     }
 
@@ -671,6 +744,42 @@ mod tests {
         assert!(HybridSignature::from_bytes(&overlong_length).is_err());
         let unknown_scheme = [&[1][..], &bytes[1..]].concat();
         assert!(HybridSignature::from_bytes(&unknown_scheme).is_err());
+    }
+
+    #[test]
+    fn a_signer_id_is_its_key_then_scheme_then_hash() {
+        let alice = keys(1).signer_id();
+        let bytes = alice.to_bytes();
+        assert_eq!(bytes.len(), SIGNER_ID_LEN);
+        assert_eq!(&bytes[..32], alice.ed25519.as_bytes());
+        assert_eq!(bytes[32], 1);
+        assert_eq!(&bytes[33..], &alice.key_hash);
+        assert_eq!(SignerId::from_bytes(&bytes).unwrap(), alice);
+    }
+
+    #[test]
+    fn a_signer_id_of_another_length_or_scheme_is_refused() {
+        let bytes = keys(1).signer_id().to_bytes();
+        assert!(SignerId::from_bytes(&bytes[..64]).is_err());
+        assert!(SignerId::from_bytes(&[bytes.as_slice(), &[0]].concat()).is_err());
+        for unknown in [0, 2, 255] {
+            let mut other_scheme = bytes;
+            other_scheme[32] = unknown;
+            assert!(SignerId::from_bytes(&other_scheme).is_err());
+        }
+    }
+
+    #[test]
+    fn a_signer_id_verifies_only_its_own_signatures() {
+        let (alice, bob) = (keys(1), keys(2));
+        let signature = alice.sign(PURPOSE, b"hello").unwrap();
+        alice.signer_id().verify(PURPOSE, b"hello", &signature).unwrap();
+        assert!(bob.signer_id().verify(PURPOSE, b"hello", &signature).is_err());
+        let other_pin = SignerId {
+            key_hash: bob.signer_id().key_hash,
+            ..alice.signer_id()
+        };
+        assert!(other_pin.verify(PURPOSE, b"hello", &signature).is_err());
     }
 
     /// Every label a signature, hash or key derivation uses appears once in

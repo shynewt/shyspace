@@ -9,7 +9,7 @@ use iroh::SecretKey;
 
 use super::scaled;
 use crate::{
-    membership::mls::{Mls, binding_message},
+    membership::mls::{Mls, binding_by},
     storage::TEST_DB_KEY,
 };
 
@@ -35,8 +35,9 @@ impl Member {
 
     /// A key package and identity binding, as a join request carries them.
     fn join_request(&self) -> (Vec<u8>, Vec<u8>) {
-        let binding = self.identity.sign(&binding_message(self.mls.signer_public()));
-        (self.mls.key_package().unwrap(), binding.to_bytes().to_vec())
+        let key_package = self.mls.key_package().unwrap();
+        let binding = binding_by(&self.identity, &key_package);
+        (key_package, binding)
     }
 }
 
@@ -81,10 +82,14 @@ fn commit_sizes_as_the_team_grows() {
             .remove_members(&[others[0].id()], &[], &MAP_KEY)
             .unwrap();
         admin.mls.merge_pending_commit().unwrap();
-        last.mls.process_commit(&removal, &admin.id()).unwrap();
+        last.mls
+            .process_commit(&removal, &admin.id(), |_| Ok(()))
+            .unwrap();
         let key_only = admin.mls.update_keys(&[], &MAP_KEY).unwrap();
         admin.mls.merge_pending_commit().unwrap();
-        last.mls.process_commit(&key_only, &admin.id()).unwrap();
+        last.mls
+            .process_commit(&key_only, &admin.id(), |_| Ok(()))
+            .unwrap();
         assert_eq!(last.mls.epoch_key().unwrap(), admin.mls.epoch_key().unwrap());
 
         println!(

@@ -329,11 +329,9 @@ async fn restart_forgets_a_staged_commit_that_was_never_recorded() {
             None,
         )
         .unwrap();
-        let binding = identity.sign(&crate::membership::mls::binding_message(joiner.signer_public()));
-        let (_, key_package) = state
-            .mls
-            .verify_key_package(&joiner.key_package().unwrap(), &binding.to_bytes())
-            .unwrap();
+        let key_package = joiner.key_package().unwrap();
+        let binding = crate::membership::mls::binding_by(&identity, &key_package);
+        let (_, key_package) = state.mls.verify_key_package(&key_package, &binding).unwrap();
         state.mls.add_member(key_package, &[], &[0; 32]).unwrap(); // staged, then "crash"
     }
     drop(admin);
@@ -6107,7 +6105,10 @@ async fn a_crash_after_merging_finishes_the_freeze_at_start() {
             .unwrap();
         state.mls.store_map_key(&map_key).unwrap();
         state.save_commit(from_epoch, &signed).unwrap();
-        state.mls.process_commit(&removal.commit, &admin.me()).unwrap();
+        state
+            .mls
+            .process_commit(&removal.commit, &admin.me(), |_| Ok(()))
+            .unwrap();
     }
     // Stopped before settling: nothing is written meanwhile.
     let general = channel_id(&bob, "general");
@@ -7841,13 +7842,11 @@ async fn a_device_whose_key_package_uses_the_classical_suite_is_not_added() {
     )
     .unwrap();
     let classical = openmls::prelude::Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519;
+    let key_package = mls.key_package_in(classical).unwrap();
     let request = crate::DeviceRequest {
         device: device.public(),
-        key_package: mls.key_package_in(classical).unwrap(),
-        binding: device
-            .sign(&crate::membership::mls::binding_message(mls.signer_public()))
-            .to_bytes()
-            .to_vec(),
+        binding: crate::membership::mls::binding_by(&device, &key_package),
+        key_package,
         acceptance: crate::membership::device::accept(
             &device,
             &admin.inner.config.workspace_id,
@@ -9293,7 +9292,10 @@ async fn a_crash_after_applying_a_devices_commit_keeps_the_device_bound() {
             .unwrap();
         state.mls.store_map_key(&map_key).unwrap();
         state.save_commit(from_epoch, &signed).unwrap();
-        state.mls.process_commit(&verified.commit, &admin.me()).unwrap();
+        state
+            .mls
+            .process_commit(&verified.commit, &admin.me(), |_| Ok(()))
+            .unwrap();
     }
     // Stopped before settling: the device isn't anyone's yet.
     assert_eq!(carol.state().store.person_of(&phone.me()).unwrap(), phone.me());
@@ -10942,6 +10944,230 @@ mod other_versions {
                     "{format}, {attempt}"
                 );
             }
+        }
+    }
+}
+
+/// A join or link whose key package pins a key other than the one its
+/// binding was made with is refused by the admin's app.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_admin_refuses_a_key_package_whose_credential_pins_another_key() {
+    let (root, _bucket, admin, _bob) = admin_and_bob().await;
+    let joiner = SecretKey::generate();
+    let mls = crate::membership::mls::Mls::open(
+        &root.path().join("joiner.db"),
+        crate::storage::TEST_DB_KEY,
+        &joiner,
+        None,
+        None,
+    )
+    .unwrap();
+    let pinning_another_key = crate::signing::SignerId {
+        key_hash: signer_of(&SecretKey::generate()).key_hash,
+        ..signer_of(&joiner)
+    };
+    let key_package = mls.key_package_naming(&pinning_another_key).unwrap();
+    let binding = crate::membership::mls::binding_by(&joiner, &key_package);
+
+    let refused = admin
+        .state()
+        .verify_key_package(&key_package, &binding)
+        .unwrap_err();
+
+    assert!(
+        format!("{refused:#}").contains("signed by the identity"),
+        "{refused:#}"
+    );
+}
+
+/// Someone who can forge Carol's Ed25519 signatures, and a dishonest admin
+/// app, re-add Carol's key with an ML-DSA key of the forger's: the admin's
+/// own app refuses it, and every member refuses to follow the commit, so
+/// Carol's pin never changes and the forger never signs as her.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_re_adding_a_member_under_another_key_is_refused_by_every_member() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+    sync_all(&[&admin, &bob, &carol]).await;
+    let carols_pin = signer_of(&carol.inner.identity);
+    admin.remove_member(&carol.my_id()).await.unwrap();
+    sync_all(&[&admin, &bob]).await;
+    let forger = SecretKey::generate();
+    let forged_keys = crate::signing::SigningKeys::forged(&carol.inner.identity, &forger);
+    let mls = crate::membership::mls::Mls::open(
+        &root.path().join("forged-carol.db"),
+        crate::storage::TEST_DB_KEY,
+        &carol.inner.identity,
+        None,
+        None,
+    )
+    .unwrap();
+    let key_package = mls.key_package_naming(&forged_keys.signer_id()).unwrap();
+    let binding = crate::membership::mls::identity_binding(&forged_keys, &key_package).unwrap();
+
+    let refused = admin
+        .state()
+        .verify_key_package(&key_package, &binding)
+        .unwrap_err();
+    assert!(format!("{refused:#}").contains("already pinned"), "{refused:#}");
+
+    let (from_epoch, signed) = stage_key_package_add_unchecked(&admin, &key_package, &binding);
+    bucket.put_commit(from_epoch, signed).await.unwrap();
+    bob.sync().await;
+
+    assert_eq!(epoch_of(&bob), from_epoch);
+    let error = bob.status().error.unwrap();
+    assert!(error.contains("already pinned"), "{error}");
+    let pinned = bob
+        .state()
+        .store
+        .signing_key_hash(&carols_pin.ed25519, carols_pin.scheme)
+        .unwrap();
+    assert_eq!(pinned, Some(carols_pin.key_hash));
+}
+
+/// A key package from a fresh MLS store in `dir`, naming `keys`' signer
+/// and bound by them.
+fn key_package_bound_by(dir: &std::path::Path, keys: &crate::signing::SigningKeys) -> (Vec<u8>, Vec<u8>) {
+    std::fs::create_dir_all(dir).unwrap();
+    let mls = crate::membership::mls::Mls::open(
+        &dir.join("mls.db"),
+        crate::storage::TEST_DB_KEY,
+        &SecretKey::generate(),
+        None,
+        None,
+    )
+    .unwrap();
+    let key_package = mls.key_package_naming(&keys.signer_id()).unwrap();
+    let binding = crate::membership::mls::identity_binding(keys, &key_package).unwrap();
+    (key_package, binding)
+}
+
+type DuplicateAdds = fn(&SecretKey, &SecretKey) -> Vec<crate::signing::SigningKeys>;
+
+/// A dishonest admin app's commit putting one Ed25519 key in two leaves,
+/// with two pins or one. Members would pin one leaf's key and then fail,
+/// for good, to store the other. Instead every member refuses the commit
+/// and stays at its epoch, and still opens after a restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_putting_one_key_in_two_leaves_is_refused_by_every_member() {
+    fn derive(identity: &SecretKey) -> crate::signing::SigningKeys {
+        crate::signing::SigningKeys::derive(identity).unwrap()
+    }
+    let cases: [(&str, DuplicateAdds); 3] = [
+        ("two adds with two pins", |mallory, _| {
+            vec![
+                derive(mallory),
+                crate::signing::SigningKeys::forged(mallory, &SecretKey::generate()),
+            ]
+        }),
+        ("two adds with one pin", |mallory, _| {
+            vec![derive(mallory), derive(mallory)]
+        }),
+        ("an add of a member's key", |_, carol| vec![derive(carol)]),
+    ];
+    for (case, adds) in cases {
+        let (root, bucket, admin, bob) = admin_and_bob().await;
+        let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+        sync_all(&[&admin, &bob, &carol]).await;
+        let key_packages = adds(&SecretKey::generate(), &carol.inner.identity)
+            .iter()
+            .enumerate()
+            .map(|(index, keys)| key_package_bound_by(&root.path().join(format!("add-{index}")), keys))
+            .collect::<Vec<_>>();
+
+        let (from_epoch, signed) = stage_commit_unchecked(&admin, |mls, lists, map_key| {
+            let adds = key_packages
+                .iter()
+                .map(|(key_package, binding)| {
+                    mls.verify_key_package(key_package, binding)
+                        .map(|(_, valid)| valid)
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            mls.commit_adds_and_removals(adds, &[], lists, map_key)
+        });
+        bucket.put_commit(from_epoch, signed).await.unwrap();
+
+        for member in [&bob, &carol] {
+            member.sync().await;
+            assert_eq!(epoch_of(member), from_epoch, "{case}");
+            let error = member.status().error.unwrap();
+            assert!(
+                error.contains("one member's key in two leaves"),
+                "{case}: {error}"
+            );
+        }
+        drop(bob);
+        let restarted = Workspace::open_with(
+            &data_dir(&root.path().join("bob")),
+            connector(&bucket),
+            Networking::Offline,
+        )
+        .await
+        .unwrap();
+        assert_eq!(epoch_of(&restarted), from_epoch, "{case}");
+    }
+}
+
+/// A dishonest admin app's key-only commit whose update path changes the
+/// admin's own credential: to pin another ML-DSA key under the admin's
+/// Ed25519 key, to name Bob's, or to name a fresh key nobody pinned (which
+/// would stall the workspace, as every later commit comes from a key that
+/// isn't the admin's). Every member refuses it and stays at its epoch.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_changing_the_admins_own_credential_is_refused_by_every_member() {
+    for case in ["another pin", "bob's key", "a fresh key"] {
+        let (root, bucket, admin, bob) = admin_and_bob().await;
+        let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+        sync_all(&[&admin, &bob, &carol]).await;
+        let (signer, expected) = match case {
+            "another pin" => (
+                crate::signing::SigningKeys::forged(&admin.inner.identity, &SecretKey::generate())
+                    .signer_id(),
+                "already pinned",
+            ),
+            "bob's key" => (
+                signer_of(&bob.inner.identity),
+                "changes a member's key in their leaf",
+            ),
+            _ => (
+                signer_of(&SecretKey::generate()),
+                "changes a member's key in their leaf",
+            ),
+        };
+
+        let (from_epoch, signed) = stage_commit_unchecked(&admin, |mls, lists, map_key| {
+            mls.update_own_credential(&signer, lists, map_key)
+        });
+        bucket.put_commit(from_epoch, signed).await.unwrap();
+
+        for member in [&bob, &carol] {
+            member.sync().await;
+            assert_eq!(epoch_of(member), from_epoch, "{case}");
+            let error = member.status().error.unwrap();
+            assert!(error.contains(expected), "{case}: {error}");
+        }
+    }
+}
+
+/// Every member pins every member's key from the tree: the creator their
+/// own, a joiner everyone in the Welcome, and the others the newcomer from
+/// the commit.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_member_pins_every_members_signing_key() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+    sync_all(&[&admin, &bob, &carol]).await;
+    let members = [&admin, &bob, &carol];
+    for holder in members {
+        for member in members {
+            let signer = signer_of(&member.inner.identity);
+            let pinned = holder
+                .state()
+                .store
+                .signing_key_hash(&signer.ed25519, signer.scheme)
+                .unwrap();
+            assert_eq!(pinned, Some(signer.key_hash));
         }
     }
 }

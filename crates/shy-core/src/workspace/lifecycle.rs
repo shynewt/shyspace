@@ -25,11 +25,12 @@ use crate::{
             Answer, Grant, GrantWithDevices, Invite, JoinMailbox, JoinRequest, accepted_bytes,
             declined_bytes, ensure_not_expired,
         },
-        mls::{Mls, binding_message},
+        mls::{Mls, identity_binding},
         request_seal::seal_request,
     },
     ops::{Op, new_owned_id, new_random_id, now_ms},
     pages::Edit,
+    signing::SigningKeys,
     storage::{Store, VIEW_RULES, VIEW_RULES_META},
     sync::SyncStatus,
     transport::{
@@ -450,13 +451,10 @@ impl Workspace {
         let local = data.open_local().await?;
         refuse_linking_store(data, &local.store)?;
         let mut mls = local.open_mls(data, None)?;
+        let key_package = mls.key_package()?;
         let request = JoinRequest {
-            key_package: mls.key_package()?,
-            binding: local
-                .identity
-                .sign(&binding_message(mls.signer_public()))
-                .to_bytes()
-                .to_vec(),
+            binding: identity_binding(&SigningKeys::derive(&local.identity)?, &key_package)?,
+            key_package,
             name: name.clone(),
             is_bot: profile.is_bot,
         };

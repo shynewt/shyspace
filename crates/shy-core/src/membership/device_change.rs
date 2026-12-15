@@ -3,7 +3,7 @@
 //! member judges a change as of the epoch it was sealed in
 //! (`storage/device_changes.rs`); only the admin's app acts on one.
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use iroh::PublicKey;
 use serde::{Deserialize, Serialize};
 
@@ -11,11 +11,10 @@ use super::{
     device::DeviceCertificate,
     link::{LinkedDevice, Token},
 };
-use crate::storage::MAX_DEVICES_PER_PERSON;
+use crate::{signing::HybridSignature, storage::MAX_DEVICES_PER_PERSON};
 
 /// Far above any key package OpenMLS makes, far below the op limit.
 pub const MAX_KEY_PACKAGE_BYTES: usize = 8 * 1024;
-const SIGNATURE_BYTES: usize = 64;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum DeviceChange {
@@ -42,10 +41,9 @@ impl DeviceChange {
                     linked.key_package.len() <= MAX_KEY_PACKAGE_BYTES,
                     "a link with an oversized key package"
                 );
-                ensure!(
-                    linked.binding.len() == SIGNATURE_BYTES,
-                    "a link with a malformed binding"
-                );
+                HybridSignature::from_bytes(&linked.binding)
+                    .and_then(|binding| binding.check_lengths())
+                    .context("a link with a malformed binding")?;
                 ensure!(
                     linked.acceptance == certificate.device_signature,
                     "a link whose acceptance isn't its certificate's"
@@ -71,6 +69,17 @@ mod tests {
     use iroh::SecretKey;
 
     use super::*;
+    use crate::signing::{ED25519_SIGNATURE_LEN, ML_DSA_65_PUBLIC_KEY_LEN, ML_DSA_65_SIGNATURE_LEN};
+
+    fn well_formed_binding() -> Vec<u8> {
+        HybridSignature::Ed25519MlDsa65 {
+            ed25519: vec![5; ED25519_SIGNATURE_LEN],
+            ml_dsa_public: vec![5; ML_DSA_65_PUBLIC_KEY_LEN],
+            ml_dsa: vec![5; ML_DSA_65_SIGNATURE_LEN],
+        }
+        .to_bytes()
+        .unwrap()
+    }
 
     fn link() -> DeviceChange {
         let certificate = DeviceCertificate {
@@ -85,7 +94,7 @@ mod tests {
             token: [3; 16],
             linked: LinkedDevice {
                 key_package: vec![4; 300],
-                binding: vec![5; 64],
+                binding: well_formed_binding(),
                 acceptance: vec![2; 64],
             },
             certificate: Box::new(certificate),
@@ -105,7 +114,11 @@ mod tests {
         assert!(link().check_shape().is_ok());
         for misshapen in [
             with_linked(|linked| linked.key_package = vec![0; MAX_KEY_PACKAGE_BYTES + 1]),
-            with_linked(|linked| linked.binding = vec![5; 63]),
+            with_linked(|linked| linked.binding = vec![5; 64]),
+            with_linked(|linked| {
+                linked.binding.pop();
+            }),
+            with_linked(|linked| linked.binding.push(0)),
             with_linked(|linked| linked.acceptance = vec![9; 64]),
         ] {
             assert!(misshapen.check_shape().is_err());

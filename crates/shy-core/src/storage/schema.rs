@@ -159,6 +159,8 @@ CREATE TABLE epoch_keys (epoch INTEGER PRIMARY KEY, key BLOB NOT NULL, history_f
 CREATE TABLE epoch_members (epoch INTEGER NOT NULL, member BLOB NOT NULL, PRIMARY KEY (epoch, member));
 CREATE INDEX epoch_members_by_member ON epoch_members (member, epoch);
 CREATE TABLE members (member BLOB PRIMARY KEY, active INTEGER NOT NULL);
+CREATE TABLE member_signing_keys (
+    member BLOB NOT NULL, scheme INTEGER NOT NULL, key_hash BLOB NOT NULL, PRIMARY KEY (member, scheme));
 CREATE TABLE commits (from_epoch INTEGER PRIMARY KEY, signed BLOB NOT NULL);
 CREATE TABLE ops (
     author BLOB NOT NULL, seq INTEGER NOT NULL, epoch INTEGER NOT NULL,

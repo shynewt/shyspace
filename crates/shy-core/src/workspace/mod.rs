@@ -136,6 +136,19 @@ pub(crate) struct State {
 }
 
 impl State {
+    /// Checks who a key package claims to be (see
+    /// [`Mls::verify_key_package`]), and that the key it pins is the one
+    /// pinned for that member before, if they ever were one.
+    pub fn verify_key_package(
+        &self,
+        key_package: &[u8],
+        binding: &[u8],
+    ) -> Result<(PublicKey, openmls::prelude::KeyPackage)> {
+        let (signer, key_package) = self.mls.verify_key_package(key_package, binding)?;
+        self.store.check_signing_key(&signer)?;
+        Ok((signer.ed25519, key_package))
+    }
+
     /// After a crash, forgets a staged commit that wasn't signed and saved,
     /// as it can never reach the bucket. A saved one, whose epoch is still
     /// to be settled, is merged by [`Self::record_epoch`].
@@ -279,6 +292,9 @@ impl State {
 
     fn record_members(&self) -> Result<()> {
         if self.mls.is_active() {
+            for signer in self.mls.signers()? {
+                self.store.pin_signing_key(&signer)?;
+            }
             let members = self.mls.members()?;
             let (epoch, key) = (self.mls.epoch()?, self.mls.epoch_key()?);
             // `put_epoch` refuses a different key too; this says plainly what's wrong.

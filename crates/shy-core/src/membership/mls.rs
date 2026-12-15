@@ -4,10 +4,10 @@
 //! with keys exported from it (see `crypto`). Only the workspace admin commits,
 //! so there is a single linear chain of epochs and no forks to resolve.
 
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 use anyhow::{Context, Result, bail, ensure};
-use iroh::{PublicKey, SecretKey, Signature};
+use iroh::{PublicKey, SecretKey};
 use openmls::prelude::{
     tls_codec::{Deserialize as _, Serialize as _},
     *,
@@ -21,21 +21,26 @@ use rusqlite::Connection;
 
 use crate::{
     crypto::{EPOCH_KEY_LEN, EpochKey},
+    signing::{HybridSignature, Purpose, SignerId, SigningKeys},
     storage::open_encrypted,
 };
 
 /// X-Wing (ML-KEM-768 with X25519) for keys, so a recording of today's
-/// traffic stays sealed against a future quantum computer. Signatures are
-/// still Ed25519 alone.
+/// traffic stays sealed against a future quantum computer. MLS signatures
+/// are Ed25519 alone, so each credential names its member's hybrid key
+/// (see [`identity_binding`]).
 const CIPHERSUITE: Ciphersuite = Ciphersuite::MLS_128_MLKEM768X25519_AES256GCM_SHA384_Ed25519;
 const SIGNATURE_SCHEME: SignatureScheme = SignatureScheme::ED25519;
 const CONTENT_KEY_LABEL: &str = "shyspace content key v1";
-const BINDING_LABEL: &[u8] = b"shyspace mls key binding v1";
 
-/// What a member signs with their identity key to prove they own an MLS
-/// signature key. Without it, anyone could claim another member's identity.
-pub fn binding_message(mls_signature_key: &[u8]) -> Vec<u8> {
-    [BINDING_LABEL, mls_signature_key].concat()
+/// A member's hybrid signature over their whole key package as sent,
+/// proving they own its MLS signature key and the key its credential pins.
+/// Without it, anyone could claim another member's identity, or pin a key
+/// of their own under it. Covering the init and encryption keys too means
+/// a binding someone saw can't be put on a key package of their own, even
+/// by someone who can forge Ed25519 signatures.
+pub fn identity_binding(keys: &SigningKeys, key_package: &[u8]) -> Result<Vec<u8>> {
+    keys.sign(Purpose::MlsKeyBinding, key_package)?.to_bytes()
 }
 
 #[derive(Default)]
@@ -89,7 +94,7 @@ pub struct Mls {
     crypto: RustCrypto,
     connection: Connection,
     signer: SignatureKeyPair,
-    identity: PublicKey,
+    identity: SignerId,
     group: Option<MlsGroup>,
     /// A failed change left the group in memory unlike the one stored, and
     /// it couldn't be read back: the group is dropped and every call that
@@ -143,10 +148,69 @@ fn group_config() -> MlsGroupJoinConfig {
         .build()
 }
 
-fn identity_of(credential: &Credential) -> Result<PublicKey> {
+fn signer_of(credential: &Credential) -> Result<SignerId> {
     let basic = BasicCredential::try_from(credential.clone()).context("not a basic credential")?;
-    let bytes: &[u8; 32] = basic.identity().try_into().context("identity must be 32 bytes")?;
-    Ok(PublicKey::from_bytes(bytes)?)
+    SignerId::from_bytes(basic.identity()).context("a credential that names no signer")
+}
+
+fn identity_of(credential: &Credential) -> Result<PublicKey> {
+    Ok(signer_of(credential)?.ed25519)
+}
+
+/// Whether every leaf `staged` changes, through an update proposal or the
+/// committer's update path, keeps its member's Ed25519 key. A leaf moved to
+/// a fresh key would be a member nobody pinned; on the admin's leaf, every
+/// later commit would be refused.
+fn does_each_changed_leaf_keep_its_key(
+    group: &MlsGroup,
+    staged: &StagedCommit,
+    committer: LeafNodeIndex,
+) -> Result<bool> {
+    let mut changed = Vec::new();
+    for queued in staged.update_proposals() {
+        let Sender::Member(index) = *queued.sender() else {
+            bail!("an update proposal not sent by a member");
+        };
+        changed.push((
+            index,
+            identity_of(queued.update_proposal().leaf_node().credential())?,
+        ));
+    }
+    if let Some(leaf) = staged.update_path_leaf_node() {
+        changed.push((committer, identity_of(leaf.credential())?));
+    }
+    for (index, key) in changed {
+        let member = group
+            .member_at(index)
+            .context("a changed leaf that isn't in the group")?;
+        if identity_of(&member.credential)? != key {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether each Ed25519 key is in one leaf at most, once `staged` is
+/// merged: members are pinned, and looked up, by that key alone. Changed
+/// leaves keep their keys (see [`does_each_changed_leaf_keep_its_key`]).
+fn is_each_key_in_one_leaf(group: &MlsGroup, staged: &StagedCommit) -> Result<bool> {
+    let removed: HashSet<LeafNodeIndex> = staged
+        .remove_proposals()
+        .map(|queued| queued.remove_proposal().removed())
+        .collect();
+    let mut keys = Vec::new();
+    for member in group.members().filter(|member| !removed.contains(&member.index)) {
+        keys.push(identity_of(&member.credential)?);
+    }
+    for queued in staged.add_proposals() {
+        keys.push(identity_of(
+            queued.add_proposal().key_package().leaf_node().credential(),
+        )?);
+    }
+    let count = keys.len();
+    keys.sort_unstable();
+    keys.dedup();
+    Ok(keys.len() == count)
 }
 
 fn decode_protocol_message(bytes: &[u8]) -> Result<ProtocolMessage> {
@@ -189,7 +253,7 @@ impl Mls {
             crypto,
             connection,
             signer,
-            identity: identity.public(),
+            identity: SigningKeys::derive(identity)?.signer_id(),
             group,
             is_damaged: false,
         })
@@ -201,7 +265,7 @@ impl Mls {
 
     fn credential(&self) -> CredentialWithKey {
         CredentialWithKey {
-            credential: BasicCredential::new(self.identity.as_bytes().to_vec()).into(),
+            credential: BasicCredential::new(self.identity.to_bytes().to_vec()).into(),
             signature_key: self.signer.public().into(),
         }
     }
@@ -234,6 +298,19 @@ impl Mls {
     pub fn key_package(&self) -> Result<Vec<u8>> {
         let provider = provider_over(&self.crypto, &self.connection);
         let bundle = KeyPackage::builder().build(CIPHERSUITE, &provider, &self.signer, self.credential())?;
+        Ok(MlsMessageOut::from(bundle.key_package().clone()).to_bytes()?)
+    }
+
+    /// [`Self::key_package`] with a credential naming any signer, as an
+    /// attacker would send.
+    #[cfg(test)]
+    pub fn key_package_naming(&self, signer: &SignerId) -> Result<Vec<u8>> {
+        let provider = provider_over(&self.crypto, &self.connection);
+        let credential = CredentialWithKey {
+            credential: BasicCredential::new(signer.to_bytes().to_vec()).into(),
+            signature_key: self.signer.public().into(),
+        };
+        let bundle = KeyPackage::builder().build(CIPHERSUITE, &provider, &self.signer, credential)?;
         Ok(MlsMessageOut::from(bundle.key_package().clone()).to_bytes()?)
     }
 
@@ -270,6 +347,15 @@ impl Mls {
             staged.group_context().group_id().as_slice() == group_id,
             "Welcome is for a different workspace"
         );
+        let mut identities = staged
+            .members()
+            .map(|member| identity_of(&member.credential))
+            .collect::<Result<Vec<_>>>()?;
+        identities.sort_unstable();
+        ensure!(
+            identities.windows(2).all(|pair| pair[0] != pair[1]),
+            "the Welcome names a member twice"
+        );
         let admin_is_genuine = staged.members().any(|member| {
             identity_of(&member.credential).is_ok_and(|id| id == *admin)
                 && member.signature_key == admin_mls_key
@@ -298,6 +384,14 @@ impl Mls {
         Ok(secret.try_into().expect("exported key has the requested length"))
     }
 
+    /// Every member's signer, as their credential in the tree names it.
+    pub fn signers(&self) -> Result<Vec<SignerId>> {
+        self.group()?
+            .members()
+            .map(|member| signer_of(&member.credential))
+            .collect()
+    }
+
     pub fn members(&self) -> Result<Vec<PublicKey>> {
         self.group()?
             .members()
@@ -315,12 +409,13 @@ impl Mls {
     }
 
     /// Checks who a key package claims to be, without changing anything.
-    /// `binding` must be the claimed identity's signature over its MLS key.
+    /// `binding` must be the claimed signer's [`identity_binding`], made
+    /// with the key its credential pins.
     pub fn verify_key_package(
         &self,
         key_package_bytes: &[u8],
         binding: &[u8],
-    ) -> Result<(PublicKey, KeyPackage)> {
+    ) -> Result<(SignerId, KeyPackage)> {
         let provider = provider_over(&self.crypto, &self.connection);
         let MlsMessageBodyIn::KeyPackage(key_package) =
             MlsMessageIn::tls_deserialize_exact(key_package_bytes)?.extract()
@@ -332,15 +427,11 @@ impl Mls {
             key_package.ciphersuite() == CIPHERSUITE,
             "the key package uses another cipher suite"
         );
-        let leaf = key_package.leaf_node();
-        let joiner = identity_of(leaf.credential())?;
-        let binding: [u8; 64] = binding.try_into().context("malformed identity binding")?;
+        let joiner = signer_of(key_package.leaf_node().credential())?;
+        let binding = HybridSignature::from_bytes(binding).context("malformed identity binding")?;
         joiner
-            .verify(
-                &binding_message(leaf.signature_key().as_slice()),
-                &Signature::from_bytes(&binding),
-            )
-            .context("key package is not signed by the identity it claims")?;
+            .verify(Purpose::MlsKeyBinding, key_package_bytes, &binding)
+            .context("key package is not signed by the identity and key it claims")?;
         Ok((joiner, key_package))
     }
 
@@ -489,7 +580,7 @@ impl Mls {
     /// Whether this device is in the group as it follows it: false once it
     /// followed its own removal, and while it only reads.
     pub fn has_this_device(&self) -> Result<bool> {
-        Ok(self.is_active() && self.is_member(&self.identity)?)
+        Ok(self.is_active() && self.is_member(&self.identity.ed25519)?)
     }
 
     /// What a dishonest admin's app could stage: adds and removals in one
@@ -514,6 +605,79 @@ impl Mls {
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(self.commit_with_map_key(adds, leaves, binding, map_key)?.0)
+    }
+
+    /// What a dishonest admin's app could stage: a key-only commit whose
+    /// update path gives the admin's own leaf a credential naming `signer`.
+    #[cfg(test)]
+    pub(crate) fn update_own_credential(
+        &mut self,
+        signer: &SignerId,
+        binding: &[u8],
+        map_key: &[u8; 32],
+    ) -> Result<Vec<u8>> {
+        let provider = provider_over(&self.crypto, &self.connection);
+        self.store_map_key(map_key)?;
+        let nonce = provider.rand().random_vec(CIPHERSUITE.hash_length())?;
+        let psk = PreSharedKeyId::external(MAP_KEY_ID.to_vec(), nonce);
+        let credential = CredentialWithKey {
+            credential: BasicCredential::new(signer.to_bytes().to_vec()).into(),
+            signature_key: self.signer.public().into(),
+        };
+        let group = self.group.as_mut().context("no group")?;
+        group.set_aad(binding.to_vec());
+        let staged = group
+            .commit_builder()
+            .force_self_update(true)
+            .leaf_node_parameters(
+                LeafNodeParameters::builder()
+                    .with_credential_with_key(credential)
+                    .build(),
+            )
+            .add_proposal(Proposal::PreSharedKey(Box::new(PreSharedKeyProposal::new(psk))))
+            .load_psks(provider.storage())
+            .map_err(anyhow::Error::from)
+            .and_then(|builder| {
+                Ok(builder.build(provider.rand(), provider.crypto(), &self.signer, |_| true)?)
+            })
+            .and_then(|built| Ok(built.stage_commit(&provider)?));
+        group.set_aad(Vec::new());
+        Ok(staged?.into_commit().to_bytes()?)
+    }
+
+    /// What a member's app could send: an update proposal giving its own
+    /// leaf a credential naming `signer`.
+    #[cfg(test)]
+    pub(crate) fn propose_own_credential(&mut self, signer: &SignerId) -> Result<Vec<u8>> {
+        let provider = provider_over(&self.crypto, &self.connection);
+        let credential = CredentialWithKey {
+            credential: BasicCredential::new(signer.to_bytes().to_vec()).into(),
+            signature_key: self.signer.public().into(),
+        };
+        let group = self.group.as_mut().context("no group")?;
+        let (message, _) = group.propose_self_update(
+            &provider,
+            &self.signer,
+            LeafNodeParameters::builder()
+                .with_credential_with_key(credential)
+                .build(),
+        )?;
+        Ok(message.to_bytes()?)
+    }
+
+    /// Takes in a member's proposal, so the next commit can cover it.
+    #[cfg(test)]
+    pub(crate) fn queue_proposal(&mut self, bytes: &[u8]) -> Result<()> {
+        let provider = provider_over(&self.crypto, &self.connection);
+        let message = decode_protocol_message(bytes)?;
+        let group = self.group.as_mut().context("no group")?;
+        let ProcessedMessageContent::ProposalMessage(proposal) =
+            group.process_message(&provider, message)?.into_content()
+        else {
+            bail!("expected a proposal");
+        };
+        group.store_pending_proposal(provider.storage(), *proposal)?;
+        Ok(())
     }
 
     /// The admin's own leaf's encryption key, which a key-only commit changes.
@@ -573,8 +737,16 @@ impl Mls {
     /// Applies a commit published by the admin, with the device map's key
     /// stored first (see [`Self::store_map_key`]). Commits from anyone else
     /// are rejected, which keeps the epoch chain linear, and so is one that
-    /// doesn't carry exactly the device map's key.
-    pub fn process_commit(&mut self, commit_bytes: &[u8], admin: &PublicKey) -> Result<CommitOutcome> {
+    /// doesn't carry exactly the device map's key, or that brings in a
+    /// credential `check_signer` refuses (a member pinned to another key),
+    /// changes the key in a member's leaf, or would put one member's key in
+    /// two leaves.
+    pub fn process_commit(
+        &mut self,
+        commit_bytes: &[u8],
+        admin: &PublicKey,
+        check_signer: impl Fn(&SignerId) -> Result<()>,
+    ) -> Result<CommitOutcome> {
         let message = decode_protocol_message(commit_bytes)?;
         self.change_atomically(|group, provider| {
             let processed = match group.process_message(provider, message) {
@@ -587,12 +759,26 @@ impl Mls {
                 identity_of(processed.credential())? == *admin,
                 "commit not signed by the workspace admin"
             );
+            let Sender::Member(committer) = *processed.sender() else {
+                bail!("commit not sent by a member");
+            };
             let ProcessedMessageContent::StagedCommitMessage(staged) = processed.into_content() else {
                 bail!("expected a commit");
             };
             ensure!(
                 carries_only_the_map_key(&staged)?,
                 "the commit's pre-shared keys don't match its wrapper"
+            );
+            for credential in staged.credentials_to_verify() {
+                check_signer(&signer_of(credential)?).context("the commit brings in a credential")?;
+            }
+            ensure!(
+                does_each_changed_leaf_keep_its_key(group, &staged, committer)?,
+                "the commit changes a member's key in their leaf"
+            );
+            ensure!(
+                is_each_key_in_one_leaf(group, &staged)?,
+                "the commit puts one member's key in two leaves"
             );
             let removed_self = staged.self_removed();
             group.merge_staged_commit(provider, *staged)?;
@@ -622,6 +808,13 @@ impl Mls {
         };
         Ok(application.into_bytes())
     }
+}
+
+/// [`identity_binding`] by `identity`'s own keys.
+#[cfg(test)]
+pub(crate) fn binding_by(identity: &SecretKey, key_package: &[u8]) -> Vec<u8> {
+    let keys = SigningKeys::derive(identity).expect("a test key derives");
+    identity_binding(&keys, key_package).expect("a test binding signs")
 }
 
 #[cfg(test)]
@@ -660,22 +853,25 @@ mod tests {
             self.identity.public()
         }
 
+        fn signer(&self) -> SignerId {
+            SigningKeys::derive(&self.identity).unwrap().signer_id()
+        }
+
         fn join_request(&self) -> (Vec<u8>, Vec<u8>) {
-            let binding = self.identity.sign(&binding_message(self.mls.signer_public()));
-            (self.mls.key_package().unwrap(), binding.to_bytes().to_vec())
+            let key_package = self.mls.key_package().unwrap();
+            let binding = binding_by(&self.identity, &key_package);
+            (key_package, binding)
         }
 
         fn follow(&mut self, commit: &[u8], admin: &PublicKey) -> Result<CommitOutcome> {
             self.mls.store_map_key(&MAP_KEY)?;
-            self.mls.process_commit(commit, admin)
+            self.mls.process_commit(commit, admin, |_| Ok(()))
         }
 
         fn join_request_in(&self, ciphersuite: Ciphersuite) -> (Vec<u8>, Vec<u8>) {
-            let binding = self.identity.sign(&binding_message(self.mls.signer_public()));
-            (
-                self.mls.key_package_in(ciphersuite).unwrap(),
-                binding.to_bytes().to_vec(),
-            )
+            let key_package = self.mls.key_package_in(ciphersuite).unwrap();
+            let binding = binding_by(&self.identity, &key_package);
+            (key_package, binding)
         }
     }
 
@@ -688,7 +884,7 @@ mod tests {
     fn add(admin: &mut TestMember, joiner: &mut TestMember) -> Vec<u8> {
         let (key_package, binding) = joiner.join_request();
         let (claimed, key_package) = admin.mls.verify_key_package(&key_package, &binding).unwrap();
-        assert_eq!(claimed, joiner.id());
+        assert_eq!(claimed, joiner.signer());
         let (commit, welcome) = admin.mls.add_member(key_package, &[], &MAP_KEY).unwrap();
         admin.mls.merge_pending_commit().unwrap();
         let admin_key = admin.mls.signer_public().to_vec();
@@ -821,6 +1017,167 @@ mod tests {
         assert!(error.to_string().contains("admin"), "{error}");
     }
 
+    /// A binding someone saw can't vouch for a key package with other init
+    /// and encryption keys under the same MLS signature key.
+    #[test]
+    fn a_binding_covers_the_whole_key_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut admin = TestMember::new(dir.path(), "admin");
+        let joiner = TestMember::new(dir.path(), "joiner");
+        admin.mls.create_group(GROUP).unwrap();
+        let (_, seen_binding) = joiner.join_request();
+        let other_keys = joiner.mls.key_package().unwrap();
+
+        let refused = admin
+            .mls
+            .verify_key_package(&other_keys, &seen_binding)
+            .unwrap_err();
+
+        assert!(
+            format!("{refused:#}").contains("signed by the identity"),
+            "{refused:#}"
+        );
+    }
+
+    #[test]
+    fn rejects_key_package_whose_credential_pins_another_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut admin = TestMember::new(dir.path(), "admin");
+        let joiner = TestMember::new(dir.path(), "joiner");
+        let other = TestMember::new(dir.path(), "other");
+        admin.mls.create_group(GROUP).unwrap();
+        let pinning_another_key = SignerId {
+            key_hash: other.signer().key_hash,
+            ..joiner.signer()
+        };
+        let key_package = joiner.mls.key_package_naming(&pinning_another_key).unwrap();
+        let binding = binding_by(&joiner.identity, &key_package);
+        let refused = admin.mls.verify_key_package(&key_package, &binding).unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("signed by the identity"),
+            "{refused:#}"
+        );
+    }
+
+    #[test]
+    fn a_credential_names_the_members_hybrid_signer() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut admin = TestMember::new(dir.path(), "admin");
+        let mut joiner = TestMember::new(dir.path(), "joiner");
+        admin.mls.create_group(GROUP).unwrap();
+        add(&mut admin, &mut joiner);
+        let mut signers = joiner.mls.signers().unwrap();
+        signers.sort_unstable_by_key(|signer| *signer.ed25519.as_bytes());
+        let mut expected = vec![admin.signer(), joiner.signer()];
+        expected.sort_unstable_by_key(|signer| *signer.ed25519.as_bytes());
+        assert_eq!(signers, expected);
+    }
+
+    #[test]
+    fn a_commit_bringing_in_a_refused_credential_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut admin = TestMember::new(dir.path(), "admin");
+        let mut bob = TestMember::new(dir.path(), "bob");
+        let carol = TestMember::new(dir.path(), "carol");
+        admin.mls.create_group(GROUP).unwrap();
+        add(&mut admin, &mut bob);
+        let (key_package, binding) = carol.join_request();
+        let (_, key_package) = admin.mls.verify_key_package(&key_package, &binding).unwrap();
+        let (commit, _) = admin.mls.add_member(key_package, &[], &MAP_KEY).unwrap();
+        admin.mls.merge_pending_commit().unwrap();
+        let epoch = bob.mls.epoch().unwrap();
+        bob.mls.store_map_key(&MAP_KEY).unwrap();
+
+        let carols_key = carol.id();
+        let refused = bob
+            .mls
+            .process_commit(&commit, &admin.id(), |signer| {
+                ensure!(signer.ed25519 != carols_key, "pinned to another key");
+                Ok(())
+            })
+            .err()
+            .unwrap();
+
+        assert!(
+            format!("{refused:#}").contains("pinned to another key"),
+            "{refused:#}"
+        );
+        assert_eq!(bob.mls.epoch().unwrap(), epoch);
+        bob.follow(&commit, &admin.id()).unwrap();
+        assert_eq!(bob.mls.epoch().unwrap(), epoch + 1);
+    }
+
+    /// A member's app proposes moving its leaf to a fresh key nobody
+    /// pinned, and the admin commits it: the other members refuse the commit.
+    #[test]
+    fn a_commit_changing_a_members_key_in_their_leaf_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut admin = TestMember::new(dir.path(), "admin");
+        let mut bob = TestMember::new(dir.path(), "bob");
+        let mut carol = TestMember::new(dir.path(), "carol");
+        admin.mls.create_group(GROUP).unwrap();
+        add(&mut admin, &mut bob);
+        let carols_add = add(&mut admin, &mut carol);
+        bob.follow(&carols_add, &admin.id()).unwrap();
+        let fresh = TestMember::new(dir.path(), "fresh").signer();
+        let proposal = bob.mls.propose_own_credential(&fresh).unwrap();
+        admin.mls.queue_proposal(&proposal).unwrap();
+        carol.mls.queue_proposal(&proposal).unwrap();
+        let commit = admin.mls.update_keys(&[], &MAP_KEY).unwrap();
+        admin.mls.merge_pending_commit().unwrap();
+        let epoch = carol.mls.epoch().unwrap();
+
+        let refused = carol.follow(&commit, &admin.id()).err().unwrap();
+
+        assert!(
+            format!("{refused:#}").contains("changes a member's key in their leaf"),
+            "{refused:#}"
+        );
+        assert_eq!(carol.mls.epoch().unwrap(), epoch);
+    }
+
+    #[test]
+    fn a_welcome_naming_a_member_twice_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut admin = TestMember::new(dir.path(), "admin");
+        let carol = TestMember::new(dir.path(), "carol");
+        let mut carol_again = TestMember {
+            identity: carol.identity.clone(),
+            mls: Mls::open(
+                &dir.path().join("carol-again.db"),
+                TEST_DB_KEY,
+                &carol.identity,
+                None,
+                None,
+            )
+            .unwrap(),
+        };
+        admin.mls.create_group(GROUP).unwrap();
+        let adds = [carol.join_request(), carol_again.join_request()]
+            .iter()
+            .map(|(key_package, binding)| admin.mls.verify_key_package(key_package, binding).unwrap().1)
+            .collect();
+        let (_, welcome) = admin
+            .mls
+            .commit_with_map_key(adds, Vec::new(), &[], &MAP_KEY)
+            .unwrap();
+        let welcome = welcome.unwrap();
+        admin.mls.merge_pending_commit().unwrap();
+        let admin_key = admin.mls.signer_public().to_vec();
+        carol_again.mls.store_map_key(&MAP_KEY).unwrap();
+
+        let refused = carol_again
+            .mls
+            .join(&welcome, GROUP, &admin.id(), &admin_key)
+            .unwrap_err();
+
+        assert!(
+            format!("{refused:#}").contains("names a member twice"),
+            "{refused:#}"
+        );
+        assert!(!carol_again.mls.is_active());
+    }
+
     #[test]
     fn rejects_key_package_claiming_someone_elses_identity() {
         let dir = tempfile::tempdir().unwrap();
@@ -830,7 +1187,7 @@ mod tests {
         admin.mls.create_group(GROUP).unwrap();
         // The attacker builds a key package claiming the victim's identity.
         let forged = Mls {
-            identity: victim.id(),
+            identity: victim.signer(),
             ..Mls::open(
                 &dir.path().join("forged.db"),
                 TEST_DB_KEY,
@@ -840,10 +1197,9 @@ mod tests {
             )
             .unwrap()
         };
-        let binding = attacker.identity.sign(&binding_message(forged.signer_public()));
-        let result = admin
-            .mls
-            .verify_key_package(&forged.key_package().unwrap(), &binding.to_bytes());
+        let key_package = forged.key_package().unwrap();
+        let binding = binding_by(&attacker.identity, &key_package);
+        let result = admin.mls.verify_key_package(&key_package, &binding);
         assert!(result.is_err());
     }
 

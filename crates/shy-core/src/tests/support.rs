@@ -13,7 +13,7 @@ use crate::{
         commit::{self, FrozenAuthor},
         device::{self, DeviceCertificate},
         invite::{Invite, JoinMailbox},
-        mls::{Mls, binding_message},
+        mls::{Mls, binding_by},
     },
     ops::{Envelope, Op, OpBody, now_ms},
     pages::{self, CLIENT_ID_NONCE_BYTES, Edit},
@@ -602,13 +602,10 @@ pub fn stage_device_add_unchecked(
 ) -> (u64, Vec<u8>) {
     std::fs::create_dir_all(dir).unwrap();
     let device_mls = Mls::open(&dir.join("device-mls.db"), TEST_DB_KEY, device, None, None).unwrap();
-    let binding = device.sign(&binding_message(device_mls.signer_public()));
     let key_package = device_mls.key_package().unwrap();
+    let binding = binding_by(device, &key_package);
     let mut state = admin.state();
-    let (_, key_package) = state
-        .mls
-        .verify_key_package(&key_package, &binding.to_bytes())
-        .unwrap();
+    let (_, key_package) = state.mls.verify_key_package(&key_package, &binding).unwrap();
     let from_epoch = state.mls.epoch().unwrap();
     let from_epoch_key = state.mls.epoch_key().unwrap();
     let lists = commit::lists_hash(&from_epoch_key, from_epoch, &[], certificates).unwrap();
@@ -635,6 +632,66 @@ pub fn stage_device_add_unchecked(
     state.save_commit(from_epoch, &signed).unwrap();
     state.mls.merge_pending_commit().unwrap();
     state.record_epoch(&admin.inner.config).unwrap();
+    (from_epoch, signed)
+}
+
+/// What a dishonest admin's app could commit, skipping its own checks:
+/// adding whoever `key_package` names, with no device certificate. The
+/// admin signs the wrapper and merges, but its own store may refuse to
+/// settle such a commit, so nothing is settled. Returns the epoch it leaves
+/// and the wrapper, for the bucket.
+pub fn stage_key_package_add_unchecked(
+    admin: &Workspace,
+    key_package: &[u8],
+    binding: &[u8],
+) -> (u64, Vec<u8>) {
+    let mut state = admin.state();
+    let (_, key_package) = state.mls.verify_key_package(key_package, binding).unwrap();
+    let from_epoch = state.mls.epoch().unwrap();
+    let from_epoch_key = state.mls.epoch_key().unwrap();
+    let lists = commit::lists_hash(&from_epoch_key, from_epoch, &[], &[]).unwrap();
+    let map_key = state
+        .map_key(&admin.inner.config.workspace_id, from_epoch, &[])
+        .unwrap();
+    let (mls_commit, _) = state.mls.add_member(key_package, &lists, &map_key).unwrap();
+    let signed = commit::sign(
+        &admin.inner.identity,
+        &from_epoch_key,
+        from_epoch,
+        mls_commit,
+        Vec::new(),
+        &[],
+    )
+    .unwrap();
+    state.mls.merge_pending_commit().unwrap();
+    (from_epoch, signed)
+}
+
+/// The commit `stage` makes on the admin's MLS group, signed and merged on
+/// the admin's side without any of the admin app's checks, as a dishonest
+/// admin app would. `stage` gets the lists hash and the device map's key.
+pub fn stage_commit_unchecked(
+    admin: &Workspace,
+    stage: impl FnOnce(&mut Mls, &[u8], &[u8; 32]) -> anyhow::Result<Vec<u8>>,
+) -> (u64, Vec<u8>) {
+    let mut state = admin.state();
+    let from_epoch = state.mls.epoch().unwrap();
+    let from_epoch_key = state.mls.epoch_key().unwrap();
+    let lists = commit::lists_hash(&from_epoch_key, from_epoch, &[], &[]).unwrap();
+    let map_key = state
+        .map_key(&admin.inner.config.workspace_id, from_epoch, &[])
+        .unwrap();
+    let mls_commit = stage(&mut state.mls, &lists, &map_key).unwrap();
+    let signed = commit::sign(
+        &admin.inner.identity,
+        &from_epoch_key,
+        from_epoch,
+        mls_commit,
+        Vec::new(),
+        &[],
+    )
+    .unwrap();
+    state.mls.merge_pending_commit().unwrap();
     (from_epoch, signed)
 }
 
@@ -808,8 +865,9 @@ pub fn stage_devices_change_unchecked(
         .map(|(device, dir)| {
             std::fs::create_dir_all(dir).unwrap();
             let device_mls = Mls::open(&dir.join("device-mls.db"), TEST_DB_KEY, device, None, None).unwrap();
-            let binding = device.sign(&binding_message(device_mls.signer_public()));
-            (device_mls.key_package().unwrap(), binding.to_bytes())
+            let key_package = device_mls.key_package().unwrap();
+            let binding = binding_by(device, &key_package);
+            (key_package, binding)
         })
         .collect();
     let mut state = admin.state();
@@ -888,4 +946,9 @@ pub fn history_folds(member: &Workspace) -> Vec<(u64, [u8; 32])> {
         .into_iter()
         .map(|(epoch, _)| (epoch, state.store.history_fold(epoch).unwrap().unwrap()))
         .collect()
+}
+
+/// The signer a device's identity key makes, as members pin it.
+pub fn signer_of(identity: &iroh::SecretKey) -> crate::signing::SignerId {
+    crate::signing::SigningKeys::derive(identity).unwrap().signer_id()
 }

@@ -48,7 +48,7 @@ fn link_of(certificate: DeviceCertificate) -> DeviceChange {
         token: [1; 16],
         linked: LinkedDevice {
             key_package: vec![2; 200],
-            binding: vec![3; 64],
+            binding: crate::membership::mls::binding_by(&SecretKey::generate(), &[2; 200]),
             acceptance: certificate.device_signature.clone(),
         },
         certificate: Box::new(certificate),
