@@ -348,6 +348,30 @@ async fn a_device_refused_by_the_bucket_and_the_admin_is_likely_removed() {
     assert!(!carol.status().likely_removed, "it tries again once it opens");
 }
 
+/// A device that may have been removed refuses new changes, saying why, and
+/// stores nothing: it stopped syncing, so they would wait unseen, and never
+/// go up if it was removed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_likely_removed_refuses_new_changes_saying_why() {
+    let provider = Provider::new();
+    let (_root, admin, bob, carol) = carol_removed_while_away(&provider).await;
+    let general = channel_id(&carol, "general");
+    let state = carol
+        .recover_storage_key(&Peers::new(&carol, &[&admin, &bob]))
+        .await
+        .unwrap();
+    assert_eq!(state, KeyState::LikelyRemoved);
+    let next_seq = carol.state().store.next_seq(&carol.me()).unwrap();
+
+    let error = carol.send_message(&general, "still here?", None).unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "This device may have been removed from the workspace, so it can't change anything here."
+    );
+    assert_eq!(carol.state().store.next_seq(&carol.me()).unwrap(), next_seq);
+}
+
 /// Being out of reach says nothing about membership: a device the admin
 /// didn't refuse keeps asking.
 #[tokio::test(flavor = "multi_thread")]

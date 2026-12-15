@@ -121,6 +121,26 @@ async fn two_members_collaborate_then_one_is_removed() {
     );
 }
 
+/// A device that followed its own removal refuses new changes, saying why,
+/// and stores nothing: they could never go up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_device_refuses_new_changes_saying_why() {
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    let general = channel_id(&admin, "general");
+    admin.remove_member(&bob.my_id()).await.unwrap();
+    sync_all(&[&admin, &bob]).await;
+    assert!(bob.status().removed);
+    let next_seq = bob.state().store.next_seq(&bob.me()).unwrap();
+
+    let error = bob.send_message(&general, "still here?", None).unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "This device was removed from the workspace, so it can't change anything here."
+    );
+    assert_eq!(bob.state().store.next_seq(&bob.me()).unwrap(), next_seq);
+}
+
 /// Known from the device's group state, not only from following the
 /// removal, so the app still says so after a restart, and the device opens
 /// with no network: nothing to sync, no heartbeats, no one to answer.

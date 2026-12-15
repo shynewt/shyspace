@@ -163,7 +163,7 @@ impl Workspace {
     }
 
     async fn ask_to_remove(&self, mut devices: Vec<PublicKey>) -> Result<()> {
-        ensure!(!self.is_reading_only(), super::reading::READING_ONLY);
+        self.ensure_can_write()?;
         let mine = self.my_member_devices()?;
         let person = self.my_person();
         let linking: Vec<PublicKey> = self
@@ -218,8 +218,8 @@ impl Workspace {
     /// Why this device may not ask to remove `device` on its own, if it
     /// may not: the rules `ask_to_remove` checks, for one device.
     fn why_not_removable(&self, device: &PublicKey, mine: &[PublicKey]) -> Option<&'static str> {
-        if self.is_reading_only() {
-            return Some(super::reading::READING_ONLY);
+        if let Some(why_not) = self.why_cant_write() {
+            return Some(why_not);
         }
         if let Some(why_not) = self.why_not_removable_in_any_set(device, self.my_person()) {
             return Some(why_not);

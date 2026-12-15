@@ -12,13 +12,21 @@ use crate::{
         clean_emoji, clean_page_title, is_emoji_only, new_owned_id, normalize_channel_name, now_ms,
     },
     pages::{self, CLIENT_ID_NONCE_BYTES, Edit},
-    private::ids::{new_private_message_id, private_channel_of, private_kind},
+    private::{
+        ids::{new_private_message_id, private_channel_of, private_kind},
+        person_secrets::REMOVED,
+    },
     profile::ProfileDetails,
     storage::{ItemKind, Store},
     views::{Change, Message, NotifyLevel, PageEditorSession},
 };
 
 const MAX_MENTION_SCAN: u32 = 500;
+
+/// What a write says on a device the admin's device turned away. It stopped
+/// syncing, so a change would wait unseen, and never go up if it was removed.
+const LIKELY_REMOVED: &str =
+    "This device may have been removed from the workspace, so it can't change anything here.";
 
 /// Makes an op once its sequence number is known (sealed content is bound
 /// to it), inside the transaction that stores it.
@@ -50,6 +58,26 @@ impl std::fmt::Display for EpochMoved {
 impl std::error::Error for EpochMoved {}
 
 impl Workspace {
+    /// Why this device can't write anything here, if it can't: it only reads
+    /// until it is added, or it was (or most likely was) removed.
+    pub(crate) fn why_cant_write(&self) -> Option<&'static str> {
+        if self.is_reading_only() {
+            return Some(super::reading::READING_ONLY);
+        }
+        let status = self.status();
+        if status.removed {
+            return Some(REMOVED);
+        }
+        status.likely_removed.then_some(LIKELY_REMOVED)
+    }
+
+    pub(crate) fn ensure_can_write(&self) -> Result<()> {
+        match self.why_cant_write() {
+            Some(why) => bail!(why),
+            None => Ok(()),
+        }
+    }
+
     /// Seals, stores and applies a local change, then sends it live. The
     /// bucket upload happens on the next sync pass.
     /// Content of a private channel or DM is sealed for its members.
@@ -97,12 +125,10 @@ impl Workspace {
     /// Like [`Self::write_together`], but only if the ops would be sealed in
     /// `epoch`, the one their contents were read in; otherwise [`EpochMoved`].
     pub(crate) fn write_together_in(&self, makers: Vec<OpMaker<'_>>, epoch: Option<u64>) -> Result<()> {
-        ensure!(!self.is_reading_only(), super::reading::READING_ONLY);
+        self.ensure_can_write()?;
         let (envelopes, changes) = {
             let state = self.state();
-            if !state.mls.is_active() {
-                bail!("you are no longer a member of this workspace");
-            }
+            ensure!(state.mls.is_active(), REMOVED);
             ensure!(
                 !state.store.is_catching_up()?,
                 "this device is still reading its changes back after a restore; try again in a moment"
