@@ -375,8 +375,7 @@ impl Workspace {
                 store.put_delivery(&claimed, token, &postcard::to_stdvec(&delivery)?)?;
                 Workspace::mark_recovery_snapshot_stale(store)
             })?;
-            state.mls.merge_pending_commit()?;
-            state.record_epoch(&self.inner.config)?;
+            state.finish_saved_commit(&self.inner.config)?;
             self.seal_invite_grant(&mut state, &claimed, token, delivery)?;
             (from_epoch, signed)
         };
@@ -512,8 +511,7 @@ impl Workspace {
                 also(store, &added)?;
                 Workspace::mark_recovery_snapshot_stale(store)
             })?;
-            state.mls.merge_pending_commit()?;
-            state.record_epoch(&self.inner.config)?;
+            state.finish_saved_commit(&self.inner.config)?;
             let sealed_grant = self.seal_device_grant(&mut state, &added)?;
             let welcome = DeviceWelcome {
                 welcome,
@@ -799,9 +797,8 @@ impl Workspace {
                 // This marks the recovery snapshot stale too.
                 Workspace::start_storage_rotation(store)
             })?;
-            state.mls.merge_pending_commit()?;
             // Freezing comes after the merge, as on every member's device.
-            state.record_epoch(&self.inner.config)?;
+            state.finish_saved_commit(&self.inner.config)?;
             (from_epoch, signed)
         };
         self.emit(Change::Members);
@@ -1012,8 +1009,7 @@ impl Workspace {
                 // marks the recovery snapshot stale as well.
                 Workspace::start_storage_rotation(store)
             })?;
-            state.mls.merge_pending_commit()?;
-            state.record_epoch(&self.inner.config)?;
+            state.finish_saved_commit(&self.inner.config)?;
             (from_epoch, signed)
         };
         self.emit(Change::Members);

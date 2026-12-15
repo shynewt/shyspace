@@ -231,15 +231,27 @@ impl State {
         })
     }
 
+    /// Merges the commit the admin just saved and settles its epoch. One
+    /// that fails (a full disk) stays saved, and
+    /// [`Self::finish_unsettled_epoch`] finishes it at the next sync pass.
+    pub fn finish_saved_commit(&mut self, config: &WorkspaceConfig) -> Result<()> {
+        self.mls
+            .merge_pending_commit()
+            .and_then(|_| self.record_epoch(config))
+            .context("the change is saved and will be tried again at the next sync")
+    }
+
     /// [`Self::record_epoch`] for a commit whose merge or settling failed
     /// (a full disk). Every sync pass and every admin change runs it
     /// first, so nothing waits for the next commit or a restart, and no
     /// change decides from a device map that misses the last commit.
-    pub fn finish_unsettled_epoch(&mut self, config: &WorkspaceConfig) -> Result<()> {
+    /// Returns whether there was one to finish.
+    pub fn finish_unsettled_epoch(&mut self, config: &WorkspaceConfig) -> Result<bool> {
         if self.unsettled_commit()?.is_none() {
-            return Ok(());
+            return Ok(false);
         }
-        self.record_epoch(config)
+        self.record_epoch(config)?;
+        Ok(true)
     }
 
     /// The device map's digest for a commit leaving `from_epoch`: the map

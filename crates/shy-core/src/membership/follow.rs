@@ -41,15 +41,20 @@ impl Workspace {
     /// Finishes a commit whose merge or settling failed, then seals the
     /// grants it owes while they still can be.
     pub(crate) fn finish_unsettled_epoch(&self) -> Result<()> {
-        let has_accepted = {
+        let (is_finished, sealed) = {
             let mut state = self.state();
-            state
+            let is_finished = state
                 .finish_unsettled_epoch(&self.inner.config)
                 .context("can't finish the last membership change")?;
-            self.seal_owed_grants(&mut state)
-                .context("can't seal the grants the last membership change owes")?
+            let sealed = self
+                .seal_owed_grants(&mut state)
+                .context("can't seal the grants the last membership change owes");
+            (is_finished, sealed)
         };
-        if has_accepted {
+        if is_finished {
+            self.emit(Change::Members);
+        }
+        if sealed? {
             self.emit(Change::Invites);
         }
         Ok(())

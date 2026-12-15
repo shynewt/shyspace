@@ -7264,6 +7264,46 @@ async fn approve_with_a_failed_merge(
     (token, joining)
 }
 
+/// A removal whose merge or settle failed (a full disk) says it finishes
+/// later, and the pass that finishes it tells the screens the members
+/// changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removal_finished_at_a_later_pass_shows_in_the_member_list() {
+    for is_merge_failing in [false, true] {
+        let (root, bucket, admin, bob) = admin_and_bob().await;
+        let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+        sync_all(&[&admin, &bob, &carol]).await;
+        match is_merge_failing {
+            true => fail_mls_writes(&admin, MERGES_FIRST_WRITE),
+            false => fail_epoch_key_writes(&admin),
+        }
+        let refused = admin.remove_member(&carol.my_id()).await.unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("will be tried again at the next sync"),
+            "{refused:#}"
+        );
+        match is_merge_failing {
+            true => allow_mls_writes(&admin),
+            false => allow_epoch_key_writes(&admin),
+        }
+        let mut changes = admin.subscribe();
+
+        admin.sync().await;
+
+        let mut is_told = false;
+        while let Ok(change) = changes.try_recv() {
+            is_told |= change == crate::views::Change::Members;
+        }
+        assert!(is_told, "the member list is told to reload");
+        let members = admin.members().unwrap();
+        assert!(
+            !members
+                .iter()
+                .any(|member| member.id == carol.my_id() && member.active)
+        );
+    }
+}
+
 /// An MLS merge runs in one transaction: one that fails leaves the commit
 /// staged, with its record saved, and the next pass merges and settles it,
 /// so a restart after that finds it whole.
