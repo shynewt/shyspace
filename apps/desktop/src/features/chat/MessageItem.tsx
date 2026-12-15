@@ -69,7 +69,7 @@ export const MessageItem = memo(function MessageItem({
   /** Mentions a member in the message box beside this message. */
   onMention: (name: string, memberId: string) => void;
 }) {
-  const { pages, navigate, session } = useWorkspace();
+  const { pages, navigate, session, writeBlock } = useWorkspace();
   const [isPickerOpen, setPickerOpen] = useState(false);
   const [isFullPickerShown, setFullPickerShown] = useState(false);
   const [isConfirmingDelete, setConfirmingDelete] = useState(false);
@@ -218,7 +218,7 @@ export const MessageItem = memo(function MessageItem({
                       whileTap={{ scale: 0.88 }}
                       transition={springs.pop}
                       onClick={() => toggleReaction(reaction.emoji)}
-                      disabled={session.is_reading_only}
+                      disabled={writeBlock !== null}
                       className={cx(
                         "flex h-6 items-center gap-1 rounded-full border px-2 text-xs transition-colors",
                         reaction.mine
@@ -262,7 +262,7 @@ export const MessageItem = memo(function MessageItem({
               : "opacity-0 group-hover:opacity-100 keyboard-focus-within:opacity-100",
           )}
         >
-          {!session.is_reading_only && (
+          {writeBlock === null && (
             <Popover
               open={isPickerOpen}
               onOpenChange={(open) => {
@@ -345,7 +345,7 @@ function MessageMenu({
   onEdit: () => void;
   onDelete: () => void;
 }) {
-  const { session } = useWorkspace();
+  const { session, writeBlock } = useWorkspace();
   const [isPicking, setPicking] = useState(false);
   const remindMs = message.saved && !message.saved.is_done ? message.saved.remind_ms : null;
   const remind = (at: number | null) => api.saveForLater(message.id, at).catch(reportError);
@@ -385,8 +385,8 @@ function MessageMenu({
       onCustom: () => setPicking(true),
     }),
   );
-  // A device that only reads can't write: the core refuses, so nothing offers it.
-  const canWrite = !session.is_reading_only;
+  // A device that only reads, or was removed, can't write: the core refuses, so nothing offers it.
+  const canWrite = writeBlock === null;
   if (message.can_edit && canWrite) items.push({ label: "Edit", icon: <Pencil size={14} />, onSelect: onEdit });
   if (message.can_delete && canWrite) {
     items.push({

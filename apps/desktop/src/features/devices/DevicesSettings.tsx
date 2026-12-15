@@ -2,7 +2,7 @@ import { X } from "lucide-react";
 import { useState } from "react";
 import { api, type DeviceInfo } from "../../lib/api";
 import { useLive } from "../../lib/useLive";
-import { useWorkspace } from "../../lib/workspace";
+import { removedLine, useWorkspace } from "../../lib/workspace";
 import { Button, Card, IconButton, StatusLine } from "../../ui";
 import { Setting } from "../settings/layout";
 import { DeviceRow } from "./DeviceRow";
@@ -31,6 +31,7 @@ function WhileReading() {
 }
 
 function YourDevices() {
+  const { writeBlock } = useWorkspace();
   const devices = useLive(api.myDevices, (change) => change.kind === "members");
   const [isLinking, setLinking] = useState(false);
   const [removing, setRemoving] = useState<DeviceInfo | null>(null);
@@ -53,11 +54,15 @@ function YourDevices() {
         title="Link a device"
         description="Use shyspace as you on another computer or phone. You'll compare a number on both."
       >
-        <div>
-          <Button variant="primary" onClick={() => setLinking(true)}>
-            Link a device
-          </Button>
-        </div>
+        {writeBlock === "removed" || writeBlock === "likely_removed" ? (
+          <StatusLine>{removedLine(writeBlock, "link devices")}</StatusLine>
+        ) : (
+          <div>
+            <Button variant="primary" onClick={() => setLinking(true)}>
+              Link a device
+            </Button>
+          </div>
+        )}
       </Setting>
       {isLinking && <LinkDeviceDialog onClose={() => setLinking(false)} />}
       {removing && (

@@ -32,7 +32,7 @@ export function ChannelSections() {
   const [isUnreadOnly, setUnreadOnly] = useState(false);
   const [isAddingSection, setAddingSection] = useState(false);
   const [isCreatingPrivate, setCreatingPrivate] = useState(false);
-  const { session } = useWorkspace();
+  const { session, writeBlock } = useWorkspace();
   const canStartPrivate = !session.is_linked_device;
   // Each opening of the new-channel field is a fresh one: reopening while
   // the last one fades out must not revive it, already submitted.
@@ -61,7 +61,7 @@ export function ChannelSections() {
                   onClick={() => setUnreadOnly(!isUnreadOnly)}
                   className={cx(!isUnreadOnly && "opacity-0 group-hover/section:opacity-100 focus-visible:opacity-100")}
                 />
-                {!session.is_reading_only && (
+                {writeBlock === null && (
                   <IconButton
                     label="New channel"
                     size="sm"

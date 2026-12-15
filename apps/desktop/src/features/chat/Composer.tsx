@@ -64,9 +64,9 @@ export function Composer({
   const sentLength = characterCount(picker.toSend(text).trim());
   const isTooLong = sentLength > MAX_MESSAGE_CHARS;
   // A device only reading keeps what's typed as a draft, and sends once added.
-  const { session } = useWorkspace();
+  const { writeBlock } = useWorkspace();
   const canSend =
-    !session.is_reading_only &&
+    writeBlock === null &&
     (sentLength > 0 || hasFiles) &&
     !isTooLong &&
     !(hasFiles && attachments.problem) &&

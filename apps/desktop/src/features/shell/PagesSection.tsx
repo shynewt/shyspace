@@ -9,7 +9,7 @@ import { PageTree } from "./PageTree";
 
 /** The sidebar's pages, as a tree under a header that folds like a channel section. */
 export function PagesSection() {
-  const { pages, navigate, session } = useWorkspace();
+  const { pages, navigate, writeBlock } = useWorkspace();
   const [{ isPagesCollapsed }, setPreferences] = usePreferences();
   const isOpen = !isPagesCollapsed;
   const setOpen = (open: boolean) => setPreferences({ isPagesCollapsed: !open });
@@ -38,7 +38,7 @@ export function PagesSection() {
           </motion.span>
           <span className="truncate">Pages</span>
         </button>
-        {!session.is_reading_only && (
+        {writeBlock === null && (
           <IconButton
             label="New page"
             size="sm"

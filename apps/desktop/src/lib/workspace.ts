@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import type { Channel, LaterItem, LinkedMessage, Member, Page, Session } from "./api";
+import type { Channel, LaterItem, LinkedMessage, Member, Page, Session, SyncStatus } from "./api";
 import type { SettingsTarget } from "./settings";
 
 export type View =
@@ -17,8 +17,29 @@ export function viewKey(view: View): string {
   return view.kind === "channel" || view.kind === "page" ? `${view.kind}:${view.id}` : view.kind;
 }
 
+/**
+ * Why this device can't write here: it only reads until the admin's app adds it, or it was removed, or the admin's
+ * device turned it away (most likely removed). The core refuses writes in each case.
+ */
+export type WriteBlock = "reading" | "removed" | "likely_removed";
+
+export function writeBlockOf(session: Session, status: SyncStatus | undefined): WriteBlock | null {
+  if (session.is_reading_only) return "reading";
+  if (status?.removed) return "removed";
+  if (status?.likely_removed) return "likely_removed";
+  return null;
+}
+
+/** The still line a removed device shows where it can't `what` ("post here", "edit pages"). */
+export function removedLine(block: "removed" | "likely_removed", what: string): string {
+  const why = block === "removed" ? "was removed" : "may have been removed";
+  return `This device ${why} from the workspace, so it can't ${what}.`;
+}
+
 export type WorkspaceContextValue = {
   session: Session;
+  /** Null while this device can write here. */
+  writeBlock: WriteBlock | null;
   channels: Channel[];
   pages: Page[];
   /** Everyone, former members too, with ended statuses dropped; undefined until loaded. */

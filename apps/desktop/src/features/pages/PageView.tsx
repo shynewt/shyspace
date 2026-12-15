@@ -6,7 +6,7 @@ import { useMembers } from "../../lib/members";
 import { displayName } from "../../lib/people";
 import { reportError, showToast } from "../../lib/toast";
 import { useLive } from "../../lib/useLive";
-import { useWorkspace } from "../../lib/workspace";
+import { removedLine, useWorkspace } from "../../lib/workspace";
 import { ConfirmDialog, cx, IconButton, Menu, type MenuItem, StatusLine } from "../../ui";
 import { MemberAvatar } from "../members/MemberAvatar";
 import { HeaderAction, ViewHeader } from "../shell/ViewHeader";
@@ -26,7 +26,8 @@ function ancestorsOf(page: Page | undefined, pages: Page[]): Page[] {
 
 /** `mentionAt` is a spot to show, as in the page view (see `View`). */
 export function PageView({ pageId, mentionAt }: { pageId: string; mentionAt?: number[] }) {
-  const { pages, navigate, session } = useWorkspace();
+  const { pages, navigate, session, writeBlock } = useWorkspace();
+  const isReadOnly = writeBlock !== null;
   const page = pages.find((candidate) => candidate.id === pageId);
   const [isConfirmingDelete, setConfirmingDelete] = useState(false);
   const title = useRef<{ focus: () => void }>(null);
@@ -51,8 +52,11 @@ export function PageView({ pageId, mentionAt }: { pageId: string; mentionAt?: nu
     }
   };
 
-  const actions: MenuItem[] = [{ label: "New sub-page", icon: <FilePlus2 size={14} />, onSelect: createSubpage }];
-  if (page?.can_delete) {
+  // Nothing here but writing, which the core refuses on a device that can't write.
+  const actions: MenuItem[] = isReadOnly
+    ? []
+    : [{ label: "New sub-page", icon: <FilePlus2 size={14} />, onSelect: createSubpage }];
+  if (page?.can_delete && !isReadOnly) {
     actions.push({
       label: "Delete page",
       icon: <Trash2 size={14} />,
@@ -111,7 +115,9 @@ export function PageView({ pageId, mentionAt }: { pageId: string; mentionAt?: nu
               }
             />
           )}
-          <Menu trigger={<IconButton label="More page actions" icon={<Ellipsis size={15} />} />} items={actions} />
+          {actions.length > 0 && (
+            <Menu trigger={<IconButton label="More page actions" icon={<Ellipsis size={15} />} />} items={actions} />
+          )}
         </div>
       </ViewHeader>
       <ConfirmDialog
@@ -124,20 +130,23 @@ export function PageView({ pageId, mentionAt }: { pageId: string; mentionAt?: nu
       />
       <div className="flex-1 overflow-y-auto">
         <article className="mx-auto max-w-reading px-6 pt-8 @2xl/main:px-12 @2xl/main:pt-14">
-          {session.is_reading_only && (
+          {writeBlock === "reading" && (
             <StatusLine className="mb-4">
               This device can read now. It can edit pages once the admin's app adds it, the next time it syncs.
             </StatusLine>
           )}
-          <PageTitle ref={title} pageId={pageId} title={page?.title ?? ""} isReadOnly={session.is_reading_only} />
+          {(writeBlock === "removed" || writeBlock === "likely_removed") && (
+            <StatusLine className="mb-4">{removedLine(writeBlock, "edit pages")}</StatusLine>
+          )}
+          <PageTitle ref={title} pageId={pageId} title={page?.title ?? ""} isReadOnly={isReadOnly} />
           <div className="mt-5">
             <Editor
-              key={`${pageId}:${session.is_reading_only}`}
+              key={`${pageId}:${isReadOnly}`}
               pageId={pageId}
               presence={presence}
               jumpTo={jumpTo}
               mentionAt={mentionAt}
-              isReadOnly={session.is_reading_only}
+              isReadOnly={isReadOnly}
             />
           </div>
         </article>

@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { api, type Channel, type Member } from "../../lib/api";
 import { channelTitle } from "../../lib/channels";
 import { useLive } from "../../lib/useLive";
-import { useWorkspace } from "../../lib/workspace";
+import { removedLine, useWorkspace } from "../../lib/workspace";
 import { Notice, StatusLine } from "../../ui";
 import { StopLinkingButton } from "../devices/StopLinkingButton";
 
@@ -17,13 +17,16 @@ function whyReadOnly(channel: Channel | undefined, members: Member[] | undefined
   return `${channelTitle(channel, members)} left the workspace, so this conversation is read-only.`;
 }
 
-/** Shows `children` (a composer) only where you can still write. */
+/** Shows `children` (a composer) only where you can still write; a device only reading keeps it, to type drafts. */
 export function WriteGate({ channelId, children }: { channelId: string; children: ReactNode }) {
-  const { channels, session } = useWorkspace();
+  const { channels, writeBlock } = useWorkspace();
   const members = useLive(api.members, (change) => change.kind === "members");
   const channel = channels.find((candidate) => candidate.id === channelId);
   const notice = whyReadOnly(channel, members);
-  if (session.is_reading_only) {
+  if (writeBlock === "removed" || writeBlock === "likely_removed") {
+    return <StatusLine className="mx-5 mb-4">{removedLine(writeBlock, "post here")}</StatusLine>;
+  }
+  if (writeBlock === "reading") {
     return (
       <>
         <ReadingLine />

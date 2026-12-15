@@ -9,7 +9,7 @@ import { showView } from "../../lib/shownView";
 import { useLive } from "../../lib/useLive";
 import { useMouseBackAndForward } from "../../lib/useMouseBackAndForward";
 import { ScrollMemoryContext, useNavigation } from "../../lib/useNavigation";
-import { sameView, sidebarViews, type View, viewKey, WorkspaceContext } from "../../lib/workspace";
+import { sameView, sidebarViews, type View, viewKey, WorkspaceContext, writeBlockOf } from "../../lib/workspace";
 import { Button, Dialog, DialogActions, tweens } from "../../ui";
 import { ChannelView } from "../chat/ChannelView";
 import { DraftsAndSentView } from "../drafts/DraftsAndSentView";
@@ -160,9 +160,11 @@ export function Shell({ session }: { session: Session }) {
     },
     [leaveDrawer, navigate],
   );
+  const writeBlock = writeBlockOf(session, status);
   const context = useMemo(
     () => ({
       session,
+      writeBlock,
       channels,
       pages,
       members,
@@ -173,7 +175,19 @@ export function Shell({ session }: { session: Session }) {
       openStatus,
       openProfile,
     }),
-    [session, channels, pages, members, view, navigateFromScreen, openSettings, openSearch, openStatus, openProfile],
+    [
+      session,
+      writeBlock,
+      channels,
+      pages,
+      members,
+      view,
+      navigateFromScreen,
+      openSettings,
+      openSearch,
+      openStatus,
+      openProfile,
+    ],
   );
   const me = members?.find((member) => member.id === session.me);
 
