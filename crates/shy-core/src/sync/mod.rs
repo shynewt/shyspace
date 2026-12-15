@@ -300,7 +300,7 @@ impl Workspace {
 
     pub fn status(&self) -> SyncStatus {
         let mut status = self.status_lock().clone();
-        status.peers = self.inner.net.as_ref().map_or(0, |net| net.neighbors());
+        status.peers = self.net().map_or(0, |net| net.neighbors());
         status
     }
 
@@ -354,8 +354,13 @@ impl Workspace {
             .expect("cadence lock poisoned by an earlier panic")
     }
 
+    /// Also closes the network, so a removed device is offline at once, as
+    /// it is when it opens again.
     pub(crate) fn mark_removed(&self) {
         self.status_lock().removed = true;
+        if let Some(net) = self.take_net() {
+            self.inner.runtime.spawn(async move { net.shutdown().await });
+        }
     }
 
     /// One full pass (a sweep): every author's segments past what we have
@@ -503,9 +508,9 @@ impl Workspace {
         }
         // A refused key is checked for only after a pass that failed.
         if !errors.is_empty()
-            && let Some(net) = &self.inner.net
+            && let Some(net) = self.net()
         {
-            match self.recover_storage_key(net).await {
+            match self.recover_storage_key(net.as_ref()).await {
                 Ok(KeyState::Working) => {}
                 Ok(KeyState::Recovered) => self.inner.wake.notify_one(),
                 Ok(KeyState::Refused) => errors.insert(0, anyhow::anyhow!(KEY_REFUSED)),
@@ -550,7 +555,7 @@ impl Workspace {
 
     /// Returns how soon to try again when the beat was held back.
     async fn send_heartbeat(&self) -> anyhow::Result<Option<Duration>> {
-        let Some(net) = &self.inner.net else {
+        let Some(net) = self.net() else {
             return Ok(None);
         };
         match self.next_heartbeat()? {

@@ -664,7 +664,7 @@ impl Workspace {
                 state: Mutex::new(state),
                 bucket: RwLock::new(bucket),
                 connect,
-                net,
+                net: Mutex::new(net.map(Arc::new)),
                 events: broadcast::channel(1024).0,
                 wake: Notify::new(),
                 sync_lock: tokio::sync::Mutex::new(()),
@@ -749,7 +749,7 @@ impl Workspace {
         if let Err(error) = workspace.finish_view_work() {
             warn!("the views will catch up with a removal at the next pass: {error:#}");
         }
-        if let Some(net) = &workspace.inner.net {
+        if let Some(net) = workspace.net() {
             net.set_members(&workspace.current_members()?);
             workspace.spawn_background(incoming);
         }

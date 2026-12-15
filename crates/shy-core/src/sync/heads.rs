@@ -131,7 +131,7 @@ impl Workspace {
         let version = self.bucket().put_head(&me, head).await?;
         self.note_seen_head(&me, &version);
         self.inner.confirmed_head_seq.store(pushed, Ordering::SeqCst);
-        if let Some(net) = &self.inner.net {
+        if let Some(net) = self.net() {
             let sent = self.signed_hint(pushed, version);
             if let Err(error) = async { net.broadcast_hint(sent?).await }.await {
                 warn!("couldn't send a hint: {error:#}");

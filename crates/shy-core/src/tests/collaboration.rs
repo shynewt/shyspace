@@ -142,10 +142,38 @@ async fn a_removed_member_is_still_removed_after_a_restart() {
     let admin = reopen("ada", Networking::Offline).await;
 
     assert!(bob.status().removed);
-    assert!(bob.inner.net.is_none());
+    assert!(bob.net().is_none());
     bob.sync().await;
     assert!(bob.status().removed);
     assert!(!admin.status().removed);
+}
+
+/// As a restart would: once a running device follows its own removal, its
+/// endpoint closes, and with it its gossip topics and relay connection.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_member_closes_its_network_without_restarting() {
+    let root = tempfile::tempdir().unwrap();
+    let bucket = memory_bucket();
+    let admin = create_admin(&root.path().join("ada"), &bucket).await;
+    let bob = join_with(
+        &admin,
+        &root.path().join("bob"),
+        &bucket,
+        "Bob",
+        Networking::Online.into(),
+    )
+    .await;
+    sync_all(&[&admin, &bob]).await;
+    let net = bob.net().expect("Bob opened online");
+
+    admin.remove_member(&bob.my_id()).await.unwrap();
+    bob.sync().await;
+
+    assert!(bob.status().removed);
+    assert!(bob.net().is_none());
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(10), net.endpoint().closed()).await;
+    assert!(closed.is_ok(), "Bob's endpoint stayed open after his removal");
+    assert_eq!(bob.status().peers, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

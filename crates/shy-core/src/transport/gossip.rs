@@ -299,7 +299,7 @@ impl Net {
     }
 
     #[cfg(test)]
-    pub(super) fn endpoint(&self) -> &Endpoint {
+    pub(crate) fn endpoint(&self) -> &Endpoint {
         self.router.endpoint()
     }
 

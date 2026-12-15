@@ -130,7 +130,7 @@ impl Workspace {
         if was_shared {
             self.say_left(page).await;
         }
-        if let Some(net) = &self.inner.net {
+        if let Some(net) = self.net() {
             net.leave_page();
         }
         Ok(())
@@ -139,7 +139,7 @@ impl Workspace {
     /// Forgets the open page without telling anyone, as the workspace closes.
     pub(crate) fn close_page(&self) {
         *self.page_live() = PageLive::default();
-        if let Some(net) = &self.inner.net {
+        if let Some(net) = self.net() {
             net.leave_page();
         }
     }
@@ -294,7 +294,7 @@ impl Workspace {
             .lock()
             .expect("sent page messages lock poisoned by an earlier panic")
             .push(message.clone());
-        if let Some(net) = &self.inner.net {
+        if let Some(net) = self.net() {
             net.broadcast_page(&message).await?;
         }
         Ok(())
@@ -335,7 +335,7 @@ impl Workspace {
     }
 
     async fn announce_on_page(&self, page: &str, deliver: &mpsc::Sender<PageWire>) -> Result<()> {
-        let Some(net) = &self.inner.net else { return Ok(()) };
+        let Some(net) = self.net() else { return Ok(()) };
         let now = now_ms()?;
         let around: Vec<PublicKey> = self
             .current_members()?

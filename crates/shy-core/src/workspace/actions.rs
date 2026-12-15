@@ -193,12 +193,12 @@ impl Workspace {
     /// Writes come from any thread, such as the app's main thread, which
     /// has no runtime of its own, so this starts its task on the workspace's.
     fn send_live(&self, envelope: Envelope) {
-        if self.inner.net.is_none() {
+        if self.net().is_none() {
             return;
         }
         let workspace = self.clone();
         self.inner.runtime.spawn(async move {
-            if let Some(net) = &workspace.inner.net
+            if let Some(net) = workspace.net()
                 && let Err(error) = net.broadcast(envelope).await
             {
                 warn!("live send failed, the bucket will deliver it: {error:#}");

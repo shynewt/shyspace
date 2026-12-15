@@ -314,7 +314,8 @@ pub(crate) struct Inner {
     /// Swapped when the admin changes the storage settings.
     pub bucket: RwLock<Bucket>,
     pub connect: Connector,
-    pub net: Option<Net>,
+    /// Taken and closed once this device follows its own removal.
+    net: Mutex<Option<Arc<Net>>>,
     pub huddle_media: Option<Arc<dyn HuddleMedia>>,
     pub(crate) device_settings: Option<Arc<DeviceSettingsFile>>,
     pub events: broadcast::Sender<Change>,
@@ -485,6 +486,21 @@ impl Workspace {
             .clone()
     }
 
+    pub(crate) fn net(&self) -> Option<Arc<Net>> {
+        self.net_lock().clone()
+    }
+
+    pub(crate) fn take_net(&self) -> Option<Arc<Net>> {
+        self.net_lock().take()
+    }
+
+    fn net_lock(&self) -> MutexGuard<'_, Option<Arc<Net>>> {
+        self.inner
+            .net
+            .lock()
+            .expect("network lock poisoned by an earlier panic")
+    }
+
     pub(crate) fn state(&self) -> MutexGuard<'_, State> {
         self.inner
             .state
@@ -569,7 +585,7 @@ impl Workspace {
         self.inner.stopped.send_replace(true);
         self.close_page();
         let uploaded = self.push().await;
-        if let Some(net) = &self.inner.net {
+        if let Some(net) = self.net() {
             net.shutdown().await;
         }
         uploaded.context("uploading unsent changes before closing")?;

@@ -920,14 +920,14 @@ impl Workspace {
         {
             mine.seq = mine.seq.max(beacon.body.seq);
         }
-        if self.inner.net.is_none() {
+        if self.net().is_none() {
             return;
         }
         let me = self.me();
         let recipients: Vec<PublicKey> = allowed.iter().filter(|member| **member != me).copied().collect();
         let workspace = self.clone();
         let send = self.inner.runtime.spawn(async move {
-            let Some(net) = &workspace.inner.net else { return };
+            let Some(net) = workspace.net() else { return };
             if visibility == Visibility::Workspace {
                 if let Err(error) = net.broadcast_beacon(beacon).await {
                     warn!("couldn't send a huddle beacon: {error:#}");
@@ -939,7 +939,7 @@ impl Workspace {
             for member in recipients {
                 let (workspace, message) = (workspace.clone(), message.clone());
                 sends.spawn(async move {
-                    let Some(net) = &workspace.inner.net else {
+                    let Some(net) = workspace.net() else {
                         return Ok(());
                     };
                     net.send_direct(member, &message).await
