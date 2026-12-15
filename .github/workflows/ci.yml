@@ -237,9 +237,20 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
       - name: The core, its Swift bindings and the XCFramework
         run: apps/ios/build-core.sh
+      - name: An iPhone simulator on the newest iOS the runner has
+        # The runner image's simulators change over time, so a fixed device name can be missing.
+        run: |
+          devices=$(xcrun simctl list devices available -j)
+          udid=$(printf '%s' "$devices" | jq -r '
+            [.devices | to_entries[]
+              | (.key | capture("SimRuntime\\.iOS-(?<major>[0-9]+)-(?<minor>[0-9]+)")? | [(.major | tonumber), (.minor | tonumber)]) as $version
+              | .value[] | select(.name | startswith("iPhone")) | {$version, udid}]
+            | max_by(.version) | .udid // empty')
+          test -n "$udid" || { echo "::error::the runner has no available iPhone simulator"; xcrun simctl list runtimes; exit 1; }
+          echo "IOS_SIMULATOR_ID=$udid" >> "$GITHUB_ENV"
       - name: Swift tests on the simulator
         working-directory: apps/ios/ShyCore
-        run: xcodebuild test -scheme ShyCore -destination 'platform=iOS Simulator,name=iPhone 17'
+        run: xcodebuild test -scheme ShyCore -destination "platform=iOS Simulator,id=$IOS_SIMULATOR_ID"
       - name: XcodeGen 2.49.0, checked against its release's checksum
         env:
           XCODEGEN_SHA256: ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53
@@ -253,4 +264,4 @@ jobs:
         run: xcodegen generate
       - name: The app's tests on the simulator
         working-directory: apps/ios
-        run: xcodebuild test -project Shyspace.xcodeproj -scheme Shyspace -destination 'platform=iOS Simulator,name=iPhone 17'
+        run: xcodebuild test -project Shyspace.xcodeproj -scheme Shyspace -destination "platform=iOS Simulator,id=$IOS_SIMULATOR_ID"
