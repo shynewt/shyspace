@@ -5,7 +5,9 @@
 //!
 //! One code is open at a time, and its secrets live only in memory, so a
 //! restart ends it. Once confirmed, a link is saved, and what is left of it
-//! (the request op, the hand-over) resumes after a restart.
+//! (the request op, the hand-over) resumes after a restart. Each code is
+//! noted in the store before this device puts anything in its slots, and
+//! link tending clears them once its answer link has run out.
 
 use std::time::Duration;
 
@@ -26,7 +28,7 @@ use crate::{
         },
     },
     ops::{Op, now_ms},
-    storage::{MAX_DEVICES_PER_PERSON, PendingLink},
+    storage::{MAX_DEVICES_PER_PERSON, MAX_SHOWN_LINK_CODES, PendingLink},
 };
 
 /// How long a confirmed link waits for the admin's app.
@@ -154,7 +156,7 @@ impl Workspace {
             )
             .await?;
         let code = self.link_code(&secrets, links.request_url, links.answer_url)?;
-        self.post_request_key(&secrets).await?;
+        self.post_request_key(&code, &secrets).await?;
         let encoded = code.encode()?;
         self.open_link(code, secrets)?;
         Ok(encoded)
@@ -166,19 +168,29 @@ impl Workspace {
         self.ensure_may_link()?;
         let secrets = LinkSecrets::new()?;
         let code = self.link_code(&secrets, String::new(), String::new())?;
-        self.post_request_key(&secrets).await?;
+        self.post_request_key(&code, &secrets).await?;
         self.open_link(code.clone(), secrets)?;
         Ok(code)
     }
 
     /// Puts the code's one-time key in its answer slot, for the new device:
     /// the code holds only its hash.
-    async fn post_request_key(&self, secrets: &LinkSecrets) -> Result<()> {
+    async fn post_request_key(&self, code: &LinkCode, secrets: &LinkSecrets) -> Result<()> {
         let key = Answer::RequestKey(secrets.request_public_key().to_vec()).encode()?;
-        self.bucket()
-            .put_link_slot(&secrets.token(), "answer", key)
+        self.put_answer(code, key)
             .await
             .context("can't put the link code's key in the workspace's storage")
+    }
+
+    /// Puts `answer` in the code's answer slot, noting the code first, so
+    /// its slots are cleared once its answer link runs out even if this
+    /// device stops right after the put, or puts after an earlier clearing.
+    async fn put_answer(&self, code: &LinkCode, answer: Vec<u8>) -> Result<()> {
+        let _no_clearing = self.inner.shown_link_codes_lock.lock().await;
+        self.state()
+            .store
+            .note_shown_link_code(&code.token, code.answer_until_ms())?;
+        self.bucket().put_link_slot(&code.token, "answer", answer).await
     }
 
     /// Shows `code` from now on; the one it replaces still works until it
@@ -252,6 +264,10 @@ impl Workspace {
         ensure!(
             tried_today < crate::membership::admin::MAX_LINKS_PER_DAY,
             "you've linked several devices today; try again tomorrow"
+        );
+        ensure!(
+            state.store.shown_link_code_count()? < MAX_SHOWN_LINK_CODES,
+            "You've made many link codes recently. Try again in an hour."
         );
         Ok(())
     }
@@ -453,7 +469,7 @@ impl Workspace {
         device: &iroh::PublicKey,
         check: Vec<u8>,
     ) -> Result<()> {
-        self.bucket().put_link_slot(&code.token, "answer", check).await?;
+        self.put_answer(code, check).await?;
         let was_cancelled = {
             let mut links = self.open_link_slot();
             if let Some(opened) = links
@@ -529,8 +545,7 @@ impl Workspace {
 
     async fn put_stop(&self, code: &LinkCode, device: &iroh::PublicKey) -> Result<()> {
         let stop = SignedStop::sign(&self.inner.identity, code, device)?;
-        self.bucket()
-            .put_link_slot(&code.token, "answer", Answer::Stopped(stop).encode()?)
+        self.put_answer(code, Answer::Stopped(stop).encode()?)
             .await
             .context("telling the new device the link stopped")
     }
@@ -591,7 +606,7 @@ impl Workspace {
     /// Vouches for the confirmed device, after catching up, so the
     /// certificate is fresh.
     async fn vouch_for_confirmed(&self, code: LinkCode, request: LinkRequest) -> Result<PendingLink> {
-        let answer_until_ms = code.expires_ms - LINK_CODE_LIFETIME_MS + ANSWER_LIFETIME_MS;
+        let answer_until_ms = code.answer_until_ms();
         self.sync().await;
         // The new device can't read a hand-over after this, so no device is
         // asked for that could never join.
@@ -667,8 +682,7 @@ impl Workspace {
                 answer
             }
         };
-        self.bucket()
-            .put_link_slot(&pending.code.token, "answer", answer)
+        self.put_answer(&pending.code, answer)
             .await
             .context("handing the new device what it needs")?;
         pending.is_handed_over = true;

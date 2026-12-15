@@ -2,7 +2,8 @@
 //! until the admin's app adds the new device or the record ends: finishes
 //! what a restart left undone, vouches again for a certificate that went
 //! stale, cancels a link whose hand-over never went up, and clears the
-//! link's objects from the bucket once nobody needs them.
+//! link's objects from the bucket once nobody needs them. The slots of every
+//! code this device showed, confirmed or not, are cleared the same way.
 
 use anyhow::Result;
 use tracing::warn;
@@ -12,6 +13,7 @@ use crate::{
     membership::{
         device::DeviceCertificate,
         device_change::DeviceChange,
+        link::Token,
         link_answers::{Reason, SignedOutcome},
     },
     ops::{Op, now_ms},
@@ -20,14 +22,37 @@ use crate::{
 
 impl Workspace {
     pub(crate) async fn tend_pending_links(&self) -> Result<()> {
-        let _one_at_a_time = self.inner.pending_links_lock.lock().await;
-        let pending = self.state().store.pending_links()?;
-        for link in pending {
-            if let Err(error) = self.tend_pending_link(link).await {
-                warn!("a confirmed link is left for the next pass: {error:#}");
+        {
+            let _one_at_a_time = self.inner.pending_links_lock.lock().await;
+            let pending = self.state().store.pending_links()?;
+            for link in pending {
+                if let Err(error) = self.tend_pending_link(link).await {
+                    warn!("a confirmed link is left for the next pass: {error:#}");
+                }
+            }
+        }
+        self.clear_run_out_link_codes().await
+    }
+
+    /// Clears the slots of the codes this device showed whose answer link
+    /// has run out, so nobody can use them any more; a code is forgotten
+    /// only once its slots are gone.
+    async fn clear_run_out_link_codes(&self) -> Result<()> {
+        let run_out = self.state().store.run_out_link_codes(now_ms()?)?;
+        for token in run_out {
+            if let Err(error) = self.clear_link_code(&token).await {
+                warn!("a run-out link code is left for the next pass: {error:#}");
             }
         }
         Ok(())
+    }
+
+    async fn clear_link_code(&self, token: &Token) -> Result<()> {
+        let _no_put = self.inner.shown_link_codes_lock.lock().await;
+        self.delete_code_slots(token).await?;
+        #[cfg(test)]
+        self.pause_code_clearing();
+        self.state().store.forget_shown_link_code(token)
     }
 
     async fn tend_pending_link(&self, mut link: PendingLink) -> Result<()> {
@@ -225,8 +250,26 @@ impl Workspace {
         if link.are_slots_deleted {
             return Ok(());
         }
+        self.delete_code_slots(&link.code.token).await
+    }
+
+    #[cfg(test)]
+    fn pause_code_clearing(&self) {
+        let pause = self
+            .inner
+            .code_clearing_pause
+            .lock()
+            .expect("code clearing pause lock")
+            .take();
+        if let Some((paused, resume)) = pause {
+            let _ = paused.send(());
+            let _ = resume.recv();
+        }
+    }
+
+    async fn delete_code_slots(&self, token: &Token) -> Result<()> {
         let bucket = self.bucket();
-        bucket.delete_link_slot(&link.code.token, "request").await?;
-        bucket.delete_link_slot(&link.code.token, "answer").await
+        bucket.delete_link_slot(token, "request").await?;
+        bucket.delete_link_slot(token, "answer").await
     }
 }

@@ -31,6 +31,7 @@ mod sealing;
 mod search_index;
 mod sections;
 mod sent;
+mod shown_link_codes;
 mod snapshot;
 #[cfg(test)]
 mod test_channel;
@@ -57,6 +58,7 @@ pub(crate) use schema::{VIEW_RULES, VIEW_RULES_META};
 pub use sealed::WaitingSealed;
 pub use sealing::{CountedKey, SecretKind};
 pub use sections::BUILTIN_SECTION;
+pub(crate) use shown_link_codes::MAX_SHOWN_LINK_CODES;
 pub use snapshot::{snapshot_database, snapshot_store_without_content};
 pub use threads::Reply;
 

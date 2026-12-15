@@ -140,6 +140,12 @@ impl LinkCode {
         now_ms >= self.expires_ms
     }
 
+    /// When the link to read the answer slot stops working; from then on
+    /// nobody can use the code's slots.
+    pub fn answer_until_ms(&self) -> i64 {
+        self.expires_ms - LINK_CODE_LIFETIME_MS + ANSWER_LIFETIME_MS
+    }
+
     fn request_info(&self) -> Result<Vec<u8>> {
         Ok(postcard::to_stdvec(&(
             REQUEST_INFO_DOMAIN,

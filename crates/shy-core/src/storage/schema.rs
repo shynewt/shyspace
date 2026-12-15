@@ -139,12 +139,14 @@ CREATE TABLE pending_outcomes (
     PRIMARY KEY (token, device));
 "#;
 
-/// Links this device confirmed and vouched for, until they are acted on.
+/// Links this device confirmed and vouched for, until they are acted on;
+/// and the codes it showed, until their slots in the bucket are cleared.
 const PENDING_LINKS: &str = r#"
 CREATE TABLE pending_links (
     token BLOB PRIMARY KEY, code BLOB NOT NULL, request BLOB NOT NULL, certificate BLOB NOT NULL,
     answer_until_ms INTEGER NOT NULL, handed_over INTEGER NOT NULL, refused INTEGER NOT NULL,
     slots_deleted INTEGER NOT NULL, until_ms INTEGER NOT NULL);
+CREATE TABLE shown_link_codes (token BLOB PRIMARY KEY, answer_until_ms INTEGER NOT NULL);
 CREATE TABLE device_platforms (device BLOB PRIMARY KEY, platform BLOB NOT NULL);
 CREATE TABLE device_notices (
     device BLOB NOT NULL, kind INTEGER NOT NULL, at_ms INTEGER NOT NULL, seen INTEGER NOT NULL,

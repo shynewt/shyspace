@@ -454,6 +454,10 @@ pub(crate) struct Inner {
     pub device_actions_lock: tokio::sync::Mutex<()>,
     /// One pass at a time over the links this device confirmed.
     pub pending_links_lock: tokio::sync::Mutex<()>,
+    /// Held across noting a link code and putting in its answer slot, and
+    /// across clearing each run-out code, so no put lands between a
+    /// clearing's delete and its forgetting the code.
+    pub shown_link_codes_lock: tokio::sync::Mutex<()>,
     /// When each owed link welcome last went up, by its code and device.
     pub welcomes_sent:
         Mutex<std::collections::HashMap<(crate::membership::link::Token, PublicKey), tokio::time::Instant>>,
@@ -473,6 +477,10 @@ pub(crate) struct Inner {
     /// logs, before it reads where to freeze them.
     #[cfg(test)]
     pub removal_pause: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+    /// Pauses the next clearing of a run-out link code after it deleted the
+    /// code's slots, before it forgets the code.
+    #[cfg(test)]
+    pub code_clearing_pause: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
     /// Last, so it drops after the database and the folder's lock.
     pub forget_on_close: reading::ForgetOnClose,
 }

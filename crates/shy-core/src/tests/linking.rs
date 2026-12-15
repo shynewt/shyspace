@@ -1114,6 +1114,201 @@ async fn the_link_slots_go_once_the_answer_link_runs_out() {
     assert!(link.are_slots_deleted && !link.is_refused);
 }
 
+/// Makes every code `voucher` showed look as if its answer link ran out.
+fn run_out_shown_codes(voucher: &Workspace) {
+    voucher
+        .state()
+        .store
+        .execute_for_test("UPDATE shown_link_codes SET answer_until_ms = 0");
+}
+
+/// A code nobody confirmed leaves nothing in the bucket: its key, the
+/// request a new device posted and the stop go once its answer link has
+/// run out, and not before.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unconfirmed_codes_slots_go_once_its_answer_link_runs_out() {
+    let (root, bucket, _admin, bob) = admin_and_bob().await;
+    let code = bob.create_test_link_code().await.unwrap();
+    let _new = ask_through(&code, &root.path().join("phone"), &bucket).await;
+    bob.pending_link().await.unwrap().unwrap();
+    bob.cancel_link().await.unwrap();
+
+    bob.sync().await;
+    assert!(bucket.link_slot(&code.token, "request").await.unwrap().is_some());
+    assert!(matches!(answer(&bucket, &code).await, Answer::Stopped(_)));
+    run_out_shown_codes(&bob);
+    bob.sync().await;
+
+    assert!(bucket.link_slot(&code.token, "request").await.unwrap().is_none());
+    assert!(bucket.link_slot(&code.token, "answer").await.unwrap().is_none());
+    assert_eq!(bob.state().store.shown_link_code_count().unwrap(), 0);
+}
+
+/// A restart ends a code, but not the clearing of its slots.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codes_slots_go_even_after_a_restart() {
+    let (root, bucket, _admin, bob) = admin_and_bob().await;
+    let code = bob.create_test_link_code().await.unwrap();
+    drop(bob);
+    let bob = Workspace::open_with(
+        &data_dir(&root.path().join("bob")),
+        connector(&bucket),
+        Networking::Offline,
+    )
+    .await
+    .unwrap();
+
+    bob.sync().await;
+    assert!(bucket.link_slot(&code.token, "answer").await.unwrap().is_some());
+    run_out_shown_codes(&bob);
+    bob.sync().await;
+
+    assert!(bucket.link_slot(&code.token, "answer").await.unwrap().is_none());
+}
+
+/// A code is noted before its key goes up, so a device that stops right
+/// after the put still clears it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_code_is_noted_before_its_key_goes_up() {
+    let (_root, _bucket, _admin, bob) = admin_and_bob().await;
+    let writable = bob.bucket();
+    *bob.inner.bucket.write().unwrap() =
+        crate::transport::bucket::read_only::ReadingBucket::over(writable).into_bucket();
+
+    assert!(bob.create_test_link_code().await.is_err());
+
+    assert_eq!(bob.state().store.shown_link_code_count().unwrap(), 1);
+}
+
+/// A stop the person puts up after the code's slots were cleared (the
+/// dialog stayed open past the answer link) is cleared too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_put_up_after_the_clearing_is_cleared_too() {
+    let (root, bucket, _admin, bob) = admin_and_bob().await;
+    let code = bob.create_test_link_code().await.unwrap();
+    let _new = ask_through(&code, &root.path().join("phone"), &bucket).await;
+    bob.pending_link().await.unwrap().unwrap();
+    run_out_shown_codes(&bob);
+    bob.sync().await;
+    assert!(bucket.link_slot(&code.token, "answer").await.unwrap().is_none());
+
+    bob.cancel_link().await.unwrap();
+    assert!(matches!(answer(&bucket, &code).await, Answer::Stopped(_)));
+    run_out_shown_codes(&bob);
+    bob.sync().await;
+
+    assert!(bucket.link_slot(&code.token, "answer").await.unwrap().is_none());
+}
+
+/// Clearing run-out codes holds up no confirmed link: it runs after the
+/// pass over them, not inside it, and holds the codes one at a time.
+#[tokio::test(flavor = "multi_thread")]
+async fn clearing_link_codes_doesnt_hold_up_confirmed_links() {
+    let (_root, _bucket, _admin, bob) = admin_and_bob().await;
+    bob.create_test_link_code().await.unwrap();
+    bob.create_test_link_code().await.unwrap();
+    run_out_shown_codes(&bob);
+    let (paused, wait_paused) = std::sync::mpsc::channel();
+    let (resume, wait_resume) = std::sync::mpsc::channel();
+    *bob.inner.code_clearing_pause.lock().unwrap() = Some((paused, wait_resume));
+    let clearing = {
+        let bob = bob.clone();
+        tokio::spawn(async move { bob.sync().await })
+    };
+    tokio::task::spawn_blocking(move || wait_paused.recv().unwrap())
+        .await
+        .unwrap();
+
+    let is_links_lock_free = bob.inner.pending_links_lock.try_lock().is_ok();
+    resume.send(()).unwrap();
+    clearing.await.unwrap();
+
+    assert!(is_links_lock_free);
+    assert_eq!(bob.state().store.shown_link_code_count().unwrap(), 0);
+}
+
+/// A stop put up while the clearing of its code is under way, between
+/// deleting the slots and forgetting the code, is cleared too: it waits for
+/// the clearing to finish, and notes the code again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_put_up_during_the_clearing_is_cleared_too() {
+    let (root, bucket, _admin, bob) = admin_and_bob().await;
+    let code = bob.create_test_link_code().await.unwrap();
+    let _new = ask_through(&code, &root.path().join("phone"), &bucket).await;
+    bob.pending_link().await.unwrap().unwrap();
+    run_out_shown_codes(&bob);
+    let (paused, wait_paused) = std::sync::mpsc::channel();
+    let (resume, wait_resume) = std::sync::mpsc::channel();
+    *bob.inner.code_clearing_pause.lock().unwrap() = Some((paused, wait_resume));
+    let clearing = {
+        let bob = bob.clone();
+        tokio::spawn(async move { bob.sync().await })
+    };
+    tokio::task::spawn_blocking(move || wait_paused.recv().unwrap())
+        .await
+        .unwrap();
+    assert!(bucket.link_slot(&code.token, "answer").await.unwrap().is_none());
+
+    let mut cancelling = {
+        let bob = bob.clone();
+        tokio::spawn(async move { bob.cancel_link().await })
+    };
+    // Unless it waits for the clearing, the stop goes up now.
+    let early = tokio::time::timeout(std::time::Duration::from_secs(2), &mut cancelling).await;
+    resume.send(()).unwrap();
+    clearing.await.unwrap();
+    match early {
+        Ok(cancelled) => cancelled.unwrap().unwrap(),
+        Err(_) => cancelling.await.unwrap().unwrap(),
+    }
+    assert!(matches!(answer(&bucket, &code).await, Answer::Stopped(_)));
+    run_out_shown_codes(&bob);
+    bob.sync().await;
+
+    assert!(bucket.link_slot(&code.token, "answer").await.unwrap().is_none());
+}
+
+/// Passes while the answer link works leave a code's slots alone: a new
+/// device still reads the key, asks, reads its check and its hand-over.
+#[tokio::test(flavor = "multi_thread")]
+async fn clearing_never_cuts_off_a_link_in_progress() {
+    let (root, bucket, _admin, bob) = admin_and_bob().await;
+    let code = bob.create_test_link_code().await.unwrap();
+    bob.sync().await;
+    let linking = begin_linking(&code, &root.path().join("phone"), &bucket).await;
+    bob.sync().await;
+    bob.pending_link().await.unwrap().unwrap();
+    bob.sync().await;
+    let Some(CheckOnNewDevice::Code(shown)) = linking.check_now().await.unwrap() else {
+        panic!("the check answers this device");
+    };
+
+    bob.confirm_link(&shown).await.unwrap();
+    bob.sync().await;
+
+    assert!(linking.handover_now().await.unwrap().is_some());
+}
+
+/// A device notes only so many codes at once: a new one is refused, with
+/// the reason, until older ones are cleared.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_code_is_refused_while_too_many_wait_to_be_cleared() {
+    let (_root, _bucket, _admin, bob) = admin_and_bob().await;
+    for _ in 0..crate::storage::MAX_SHOWN_LINK_CODES {
+        bob.create_test_link_code().await.unwrap();
+    }
+
+    let refused = format!("{:#}", bob.create_test_link_code().await.unwrap_err());
+
+    assert!(
+        refused.contains("You've made many link codes recently. Try again in an hour."),
+        "{refused}"
+    );
+    run_out_shown_codes(&bob);
+    bob.sync().await;
+    bob.create_test_link_code().await.unwrap();
+}
+
 /// The admin's app added the device before the cancellation arrived: it
 /// never got its hand-over, so it can never join, and it is removed.
 #[tokio::test(flavor = "multi_thread")]

@@ -730,6 +730,7 @@ impl Workspace {
                 audience_lock: Mutex::default(),
                 device_actions_lock: tokio::sync::Mutex::new(()),
                 pending_links_lock: tokio::sync::Mutex::new(()),
+                shown_link_codes_lock: tokio::sync::Mutex::new(()),
                 welcomes_sent: Mutex::default(),
                 outcomes_checked: Mutex::default(),
                 open_link: Mutex::default(),
@@ -739,6 +740,8 @@ impl Workspace {
                 ended_loops: Mutex::default(),
                 #[cfg(test)]
                 removal_pause: Mutex::default(),
+                #[cfg(test)]
+                code_clearing_pause: Mutex::default(),
                 #[cfg(test)]
                 drop_segment_transaction: Default::default(),
                 #[cfg(test)]

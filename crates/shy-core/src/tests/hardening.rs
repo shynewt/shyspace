@@ -3194,6 +3194,8 @@ struct FlakyStore {
     refuse_overwrites_under: Mutex<Option<String>>,
     /// Every key downloaded, in order.
     downloads: Mutex<Vec<String>>,
+    /// Deletes of keys under this prefix fail.
+    refuse_deletes_under: Mutex<Option<String>>,
 }
 
 impl fmt::Display for FlakyStore {
@@ -3313,7 +3315,18 @@ impl ObjectStore for FlakyStore {
         &self,
         locations: stream::Boxed<object_store::Result<Path>>,
     ) -> stream::Boxed<object_store::Result<Path>> {
-        self.inner.delete_stream(locations)
+        let refused = self.refuse_deletes_under.lock().unwrap().clone();
+        let checked = locations.map(move |location| match location {
+            Ok(path)
+                if refused
+                    .as_deref()
+                    .is_some_and(|refused| path.as_ref().starts_with(refused)) =>
+            {
+                Err(Self::failure())
+            }
+            other => other,
+        });
+        self.inner.delete_stream(checked.boxed())
     }
     fn list(&self, prefix: Option<&Path>) -> stream::Boxed<object_store::Result<ObjectMeta>> {
         self.note_listing(prefix);
@@ -9765,6 +9778,85 @@ async fn a_request_from_someone_who_read_the_posted_key_but_lacks_the_code_is_ig
         bob.pending_link().await.unwrap().is_none(),
         "the voucher showed a check for a request sent without the code"
     );
+}
+
+/// A device clears only the slots of codes it made itself. Another
+/// device's code showing at the same time, slots under a token someone
+/// made up, and replies under its own code's token all stay.
+#[tokio::test(flavor = "multi_thread")]
+async fn clearing_link_codes_deletes_only_the_slots_of_this_devices_own_codes() {
+    let (_root, bucket, admin, bob) = admin_and_bob().await;
+    let own = bob.create_test_link_code().await.unwrap();
+    let foreign = admin.create_test_link_code().await.unwrap();
+    let forged: crate::membership::link::Token = rand::random();
+    for token in [&forged, &foreign.token] {
+        bucket
+            .put_link_slot(token, "request", b"planted".to_vec())
+            .await
+            .unwrap();
+    }
+    bucket
+        .put_link_slot(&forged, "answer", b"planted".to_vec())
+        .await
+        .unwrap();
+    bucket
+        .put_link_reply(&own.token, &admin.me(), "outcome", b"planted".to_vec())
+        .await
+        .unwrap();
+    bob.state()
+        .store
+        .execute_for_test("UPDATE shown_link_codes SET answer_until_ms = 0");
+
+    bob.sync().await;
+
+    assert!(bucket.link_slot(&own.token, "answer").await.unwrap().is_none());
+    for token in [&forged, &foreign.token] {
+        for slot in ["request", "answer"] {
+            assert!(
+                bucket.link_slot(token, slot).await.unwrap().is_some(),
+                "deleted a {slot} slot this device never made"
+            );
+        }
+    }
+    assert!(
+        bucket
+            .link_reply(&own.token, &admin.me(), "outcome")
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+/// A code whose slots can't be deleted doesn't keep the others from
+/// being cleared, so a device that keeps failing to delete one can still
+/// make new codes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_code_whose_slots_cant_be_deleted_doesnt_hold_up_the_others() {
+    for failing in 0..2 {
+        let root = tempfile::tempdir().unwrap();
+        let (store, bucket, _admin, bob, _carol) = on_a_flaky_store(root.path()).await;
+        let codes = [
+            bob.create_test_link_code().await.unwrap(),
+            bob.create_test_link_code().await.unwrap(),
+        ];
+        let (stuck, cleared) = (&codes[failing], &codes[1 - failing]);
+        *store.refuse_deletes_under.lock().unwrap() = Some(format!("links/{}/", hex::encode(stuck.token)));
+        bob.state()
+            .store
+            .execute_for_test("UPDATE shown_link_codes SET answer_until_ms = 0");
+
+        bob.sync().await;
+
+        assert!(
+            bucket
+                .link_slot(&cleared.token, "answer")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(bucket.link_slot(&stuck.token, "answer").await.unwrap().is_some());
+        assert_eq!(bob.state().store.shown_link_code_count().unwrap(), 1);
+    }
 }
 
 /// A confirmation whose hand-over can't go up is kept, says so in a way an

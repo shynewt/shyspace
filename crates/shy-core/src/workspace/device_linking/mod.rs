@@ -24,10 +24,7 @@ use crate::{
         admin::DeviceWelcome,
         handover::{Answer, Handover, handover_target, open_handover},
         invite::JoinMailbox,
-        link::{
-            ANSWER_LIFETIME_MS, CheckReading, LINK_CODE_LIFETIME_MS, LinkCode, LinkRequest, Platform,
-            read_check, seal_link_request,
-        },
+        link::{CheckReading, LinkCode, LinkRequest, Platform, read_check, seal_link_request},
         link_answers::{Reason, SignedOutcome, SignedWelcome},
     },
     ops::now_ms,
@@ -426,7 +423,7 @@ impl<M: JoinMailbox> DeviceLinking<M> {
             "this device opened its hand-over already and reads now"
         );
         let mut cancelled = cancel.subscribe();
-        let answer_until_ms = self.code.expires_ms - LINK_CODE_LIFETIME_MS + ANSWER_LIFETIME_MS;
+        let answer_until_ms = self.code.answer_until_ms();
         loop {
             match self.handover_now().await {
                 Ok(Some(handover)) => return self.open_reading_from(handover, connect).await,

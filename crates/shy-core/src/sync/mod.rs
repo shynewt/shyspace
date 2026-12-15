@@ -450,7 +450,7 @@ impl Workspace {
             && !self.status().has_stopped()
             && let Err(error) = self.tend_pending_links().await
         {
-            warn!("couldn't tend this device's confirmed links yet: {error:#}");
+            warn!("couldn't tend this device's links and link codes yet: {error:#}");
         }
         has_found_new
     }

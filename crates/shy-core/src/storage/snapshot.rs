@@ -29,6 +29,7 @@ const PERSONAL_TABLES: &[&str] = &[
     "later",
     "page_mentions",
     "pending_links",
+    "shown_link_codes",
     "device_platforms",
     "device_notices",
     "rekeyed_for",
