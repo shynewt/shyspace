@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use iroh::PublicKey;
 use rusqlite::{OptionalExtension, params};
 
-use super::Store;
+use super::{Store, to_public_key};
 use crate::signing::{Scheme, SignerId};
 
 impl Store {
@@ -34,6 +34,46 @@ impl Store {
             }
             _ => Ok(()),
         }
+    }
+
+    /// Every pin, sorted, as the device map's digest binds them.
+    pub fn signing_keys(&self) -> Result<Vec<SignerId>> {
+        let mut statement = self
+            .db
+            .prepare("SELECT member, scheme, key_hash FROM member_signing_keys ORDER BY member, scheme")?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, u8>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (member, scheme, key_hash) = row?;
+            Ok(SignerId {
+                ed25519: to_public_key(member)?,
+                scheme: Scheme::from_number(scheme)?,
+                key_hash: key_hash
+                    .try_into()
+                    .ok()
+                    .context("a stored key hash isn't 32 bytes")?,
+            })
+        })
+        .collect()
+    }
+
+    /// The signer `member`'s MLS credential pinned, which their safety code
+    /// is made from. Everyone who was ever a member has one.
+    pub fn credential_signer(&self, member: &PublicKey) -> Result<SignerId> {
+        let scheme = Scheme::Ed25519MlDsa65;
+        let key_hash = self
+            .signing_key_hash(member, scheme)?
+            .context("no signing key is pinned for this member")?;
+        Ok(SignerId {
+            ed25519: *member,
+            scheme,
+            key_hash,
+        })
     }
 
     /// Pins `signer`'s key, unless the same pin is already there; a
@@ -95,5 +135,19 @@ mod tests {
             Some(alice.key_hash)
         );
         store.check_signing_key(&signer(2)).unwrap();
+    }
+
+    #[test]
+    fn pins_list_in_one_order_and_name_each_members_credential() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("db"), TEST_DB_KEY).unwrap();
+        let mut signers = vec![signer(1), signer(2), signer(3)];
+        for signer in signers.iter().rev() {
+            store.pin_signing_key(signer).unwrap();
+        }
+        signers.sort_unstable_by_key(|signer| *signer.ed25519.as_bytes());
+        assert_eq!(store.signing_keys().unwrap(), signers);
+        assert_eq!(store.credential_signer(&signers[1].ed25519).unwrap(), signers[1]);
+        assert!(store.credential_signer(&signer(4).ed25519).is_err());
     }
 }

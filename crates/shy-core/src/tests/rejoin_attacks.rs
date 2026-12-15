@@ -169,7 +169,7 @@ async fn the_admin_refuses_to_approve_a_removed_devices_key() {
             .store
             .record_join_request(
                 &invite.token,
-                &phone.me(),
+                &signer_of(&phone.inner.identity),
                 "Mallory",
                 false,
                 &postcard::to_stdvec(&request).unwrap(),

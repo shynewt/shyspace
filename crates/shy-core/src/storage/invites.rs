@@ -6,7 +6,10 @@ use iroh::PublicKey;
 use rusqlite::{OptionalExtension, params};
 
 use super::{Store, to_public_key};
-use crate::views::{Invite, InviteState, member_id, safety_code};
+use crate::{
+    signing::SignerId,
+    views::{Invite, InviteState, member_id, safety_code},
+};
 
 fn state_name(state: InviteState) -> &'static str {
     match state {
@@ -56,7 +59,7 @@ impl Store {
     /// are reported as expired.
     pub fn invites(&self, now_ms: i64) -> Result<Vec<Invite>> {
         let mut statement = self.db.prepare(
-            "SELECT token, label, created_ms, expires_ms, state, joiner, joiner_name, joiner_is_bot
+            "SELECT token, label, created_ms, expires_ms, state, joiner_signer, joiner_name, joiner_is_bot
              FROM invites ORDER BY created_ms DESC",
         )?;
         let rows = statement.query_map([], |row| {
@@ -73,7 +76,7 @@ impl Store {
         })?;
         rows.map(|row| {
             let (token, label, created_ms, expires_ms, state, joiner, joiner_name, joiner_is_bot) = row?;
-            let joiner = joiner.map(to_public_key).transpose()?;
+            let joiner = joiner.map(|bytes| SignerId::from_bytes(&bytes)).transpose()?;
             let mut state = parse_state(&state)?;
             if matches!(state, InviteState::Open | InviteState::Requested) && expires_ms <= now_ms {
                 state = InviteState::Expired;
@@ -85,7 +88,7 @@ impl Store {
                 expires_ms,
                 state,
                 requester_safety_code: joiner.as_ref().map(safety_code),
-                requester_id: joiner.map(|key| member_id(&key)),
+                requester_id: joiner.map(|signer| member_id(&signer.ed25519)),
                 requester_name: joiner_name,
                 requester_is_bot: joiner_is_bot.unwrap_or(false),
             })
@@ -105,17 +108,18 @@ impl Store {
     pub fn record_join_request(
         &self,
         token: &str,
-        joiner: &PublicKey,
+        joiner: &SignerId,
         name: &str,
         is_bot: bool,
         request: &[u8],
     ) -> Result<()> {
         self.db.execute(
-            "UPDATE invites SET state = ?, joiner = ?, joiner_name = ?, joiner_is_bot = ?, request = ?
-             WHERE token = ? AND state = ?",
+            "UPDATE invites SET state = ?, joiner = ?, joiner_signer = ?, joiner_name = ?, joiner_is_bot = ?,
+             request = ? WHERE token = ? AND state = ?",
             params![
                 state_name(InviteState::Requested),
-                joiner.as_bytes(),
+                joiner.ed25519.as_bytes(),
+                joiner.to_bytes(),
                 name,
                 is_bot,
                 request,

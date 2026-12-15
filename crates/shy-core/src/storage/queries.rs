@@ -324,7 +324,8 @@ impl Store {
         })?;
         let mut members: Vec<Member> = rows.collect::<Result<_, _>>()?;
         for member in &mut members {
-            member.safety_code = crate::views::safety_code(&crate::views::parse_member_id(&member.id)?);
+            let signer = self.credential_signer(&crate::views::parse_member_id(&member.id)?)?;
+            member.safety_code = crate::views::safety_code(&signer);
         }
         Ok(members)
     }

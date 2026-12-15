@@ -17,6 +17,7 @@ use super::{
 use crate::{
     config,
     ops::{new_random_id, now_ms},
+    signing::SignerId,
     storage::{OwedWelcome, Store},
     transport::bucket::InviteLinks,
     views::{self, Change, InviteState, parse_member_id, safety_code, shown_safety_code},
@@ -151,10 +152,10 @@ fn check_device_to_add(
     if fails_a_read {
         bail!("a simulated store read error while checking a device");
     }
-    if device != certificate.device {
+    if device.ed25519 != certificate.device {
         return broken("the device's request doesn't match its certificate".to_owned());
     }
-    if state.mls.is_member(&device)? {
+    if state.mls.is_member(&device.ed25519)? {
         return broken("this device is already a member".to_owned());
     }
     if !has_a_distinct_safety_code(state, &device)? {
@@ -173,7 +174,7 @@ fn check_device_to_add(
     }
     let from_epoch = state.mls.epoch()?;
     let mut members_after = state.mls.members()?;
-    members_after.push(device);
+    members_after.push(device.ed25519);
     let counted = state.store.count_certificates(
         workspace_id,
         from_epoch,
@@ -228,7 +229,7 @@ fn devices_in_group(state: &State, person: &iroh::PublicKey) -> Result<Vec<iroh:
 /// Same-named people are told apart by the start of their safety code, so
 /// no new key may share it with a member's device or with a person, even
 /// one whose first device is gone; trying keys can make one that does.
-pub(crate) fn ensure_a_distinct_safety_code(state: &State, key: &iroh::PublicKey) -> Result<()> {
+pub(crate) fn ensure_a_distinct_safety_code(state: &State, key: &SignerId) -> Result<()> {
     ensure!(
         has_a_distinct_safety_code(state, key)?,
         "this request's safety code starts like a member's ({}), which could let them pass for that \
@@ -240,7 +241,7 @@ pub(crate) fn ensure_a_distinct_safety_code(state: &State, key: &iroh::PublicKey
 
 /// Whether `key`'s safety code starts unlike every member's device and
 /// every person's.
-pub(crate) fn has_a_distinct_safety_code(state: &State, key: &iroh::PublicKey) -> Result<bool> {
+pub(crate) fn has_a_distinct_safety_code(state: &State, key: &SignerId) -> Result<bool> {
     let shown = shown_safety_code(&safety_code(key));
     let people = state
         .store
@@ -248,7 +249,7 @@ pub(crate) fn has_a_distinct_safety_code(state: &State, key: &iroh::PublicKey) -
         .into_iter()
         .map(|record| record.certificate.person);
     for existing in state.mls.members()?.into_iter().chain(people) {
-        if shown_safety_code(&safety_code(&existing)) == shown {
+        if shown_safety_code(&safety_code(&state.store.credential_signer(&existing)?)) == shown {
             return Ok(false);
         }
     }
@@ -350,11 +351,14 @@ impl Workspace {
             let request = JoinRequest::decode(&pending.request)?;
             let (claimed, key_package) = state.verify_key_package(&request.key_package, &request.binding)?;
             ensure!(
-                claimed == pending.joiner,
+                claimed.ed25519 == pending.joiner,
                 "the stored request doesn't match its requester"
             );
-            ensure!(!state.mls.is_member(&claimed)?, "this person is already a member");
-            ensure_never_in_the_workspace(&state, &claimed)?;
+            ensure!(
+                !state.mls.is_member(&claimed.ed25519)?,
+                "this person is already a member"
+            );
+            ensure_never_in_the_workspace(&state, &claimed.ed25519)?;
             ensure_a_distinct_safety_code(&state, &claimed)?;
 
             let from_epoch = state.mls.epoch()?;
@@ -370,11 +374,11 @@ impl Workspace {
             };
             let signed = self.sign_commit(&state, from_epoch, commit, Vec::new(), &[])?;
             state.save_commit_with(from_epoch, &signed, |store| {
-                store.put_delivery(&claimed, token, &postcard::to_stdvec(&delivery)?)?;
+                store.put_delivery(&claimed.ed25519, token, &postcard::to_stdvec(&delivery)?)?;
                 Workspace::mark_recovery_snapshot_stale(store)
             })?;
             state.finish_saved_commit(&self.inner.config)?;
-            self.seal_invite_grant(&mut state, &claimed, token, delivery)?;
+            self.seal_invite_grant(&mut state, &claimed.ed25519, token, delivery)?;
             (from_epoch, signed)
         };
         self.emit(Change::Members);
@@ -596,7 +600,7 @@ impl Workspace {
         let opened = postcard::to_stdvec(&request)?;
         let state = self.state();
         let (joiner, _) = state.verify_key_package(&request.key_package, &request.binding)?;
-        ensure_never_in_the_workspace(&state, &joiner)?;
+        ensure_never_in_the_workspace(&state, &joiner.ed25519)?;
         let name: String = request.name.trim().chars().take(MAX_REQUESTER_NAME).collect();
         ensure!(!name.is_empty(), "the request has no name");
         state
@@ -891,6 +895,7 @@ impl Workspace {
             },
             devices: added.devices_before.clone(),
             bound_frozen: added.bound_frozen_before.clone(),
+            signing_keys: state.store.signing_keys()?,
         };
         #[cfg(test)]
         let grant = self.tampered(grant);
@@ -904,6 +909,7 @@ impl Workspace {
             grant,
             devices: store.device_records()?,
             bound_frozen: store.bound_freezes()?,
+            signing_keys: store.signing_keys()?,
         };
         #[cfg(test)]
         let with_devices = self.tampered(with_devices);

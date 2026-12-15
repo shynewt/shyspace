@@ -4969,9 +4969,9 @@ fn seeded_key(seed: u64) -> iroh::SecretKey {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_joiner_whose_safety_code_starts_like_a_members_is_refused() {
-    let (bob_key, mallory_key) = (seeded_key(2479), seeded_key(9890));
+    let (bob_key, mallory_key) = (seeded_key(3504), seeded_key(21786));
     let shown =
-        |key: &iroh::SecretKey| crate::views::shown_safety_code(&crate::views::safety_code(&key.public()));
+        |key: &iroh::SecretKey| crate::views::shown_safety_code(&crate::views::safety_code(&signer_of(key)));
     assert_eq!(
         shown(&bob_key),
         shown(&mallory_key),
@@ -5036,7 +5036,7 @@ async fn a_forged_decline_is_ignored_and_the_join_goes_on() {
     admin.approve_invite(&token).await.unwrap();
     let bob = joining.await.unwrap().unwrap();
     assert_eq!(
-        bob.safety_code(),
+        bob.safety_code().unwrap(),
         code,
         "the key the admin approved is still there"
     );
@@ -8208,7 +8208,7 @@ async fn the_admin_cannot_attach_a_device_to_another_person() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_whose_code_starts_like_a_members_is_refused() {
-    let (grace_key, phone_key) = (seeded_key(2479), seeded_key(9890));
+    let (grace_key, phone_key) = (seeded_key(3504), seeded_key(21786));
     let (root, bucket, admin, bob) = admin_and_bob().await;
     let grace_dir = root.path().join("grace");
     data_dir(&grace_dir)
@@ -8308,7 +8308,7 @@ async fn the_admins_app_refuses_a_sixth_link_in_a_day() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_whose_code_starts_like_a_person_whose_first_device_is_gone_is_refused() {
-    let (grace_key, mallory_key) = (seeded_key(2479), seeded_key(9890));
+    let (grace_key, mallory_key) = (seeded_key(3504), seeded_key(21786));
     let (root, bucket, admin, _bob) = admin_and_bob().await;
     let grace_dir = root.path().join("grace");
     data_dir(&grace_dir)
@@ -9910,7 +9910,7 @@ async fn a_confirmed_link_whose_hand_over_cant_go_up_is_kept_and_finished_later(
 /// safety code starts like a member's, and tells it the link stopped.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_voucher_refuses_a_new_device_whose_safety_code_starts_like_a_members() {
-    let (grace_key, phone_key) = (seeded_key(2479), seeded_key(9890));
+    let (grace_key, phone_key) = (seeded_key(3504), seeded_key(21786));
     let (root, bucket, admin, bob) = admin_and_bob().await;
     let grace_dir = root.path().join("grace");
     data_dir(&grace_dir)
@@ -10013,7 +10013,7 @@ async fn a_refusals_outcome_waits_for_the_snapshot_that_holds_it() {
 /// the stop goes up once the bucket takes it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refusal_whose_stop_cant_go_up_stays_refused_until_it_does() {
-    let (grace_key, phone_key) = (seeded_key(2479), seeded_key(9890));
+    let (grace_key, phone_key) = (seeded_key(3504), seeded_key(21786));
     let root = tempfile::tempdir().unwrap();
     let (store, bucket, admin, bob, _carol) = on_a_flaky_store(root.path()).await;
     let grace_dir = root.path().join("grace");
@@ -10129,7 +10129,7 @@ async fn an_outcome_whose_upload_failed_goes_up_on_the_next_pass() {
 /// still told: the next poll of the new code puts the stop up.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_codes_stop_goes_up_after_a_new_code_replaces_it() {
-    let (grace_key, phone_key) = (seeded_key(2479), seeded_key(9890));
+    let (grace_key, phone_key) = (seeded_key(3504), seeded_key(21786));
     let root = tempfile::tempdir().unwrap();
     let (store, bucket, admin, bob, _carol) = on_a_flaky_store(root.path()).await;
     let grace_dir = root.path().join("grace");
@@ -10983,7 +10983,9 @@ async fn the_admin_refuses_a_key_package_whose_credential_pins_another_key() {
 /// Someone who can forge Carol's Ed25519 signatures, and a dishonest admin
 /// app, re-add Carol's key with an ML-DSA key of the forger's: the admin's
 /// own app refuses it, and every member refuses to follow the commit, so
-/// Carol's pin never changes and the forger never signs as her.
+/// Carol's pin never changes and the forger never signs as her. That holds
+/// for a member and a device that arrived after her removal too, so members
+/// don't split over it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_commit_re_adding_a_member_under_another_key_is_refused_by_every_member() {
     let (root, bucket, admin, bob) = admin_and_bob().await;
@@ -10992,6 +10994,9 @@ async fn a_commit_re_adding_a_member_under_another_key_is_refused_by_every_membe
     let carols_pin = signer_of(&carol.inner.identity);
     admin.remove_member(&carol.my_id()).await.unwrap();
     sync_all(&[&admin, &bob]).await;
+    let dave = join(&admin, &root.path().join("dave"), &bucket, "Dave", false).await;
+    let bobs_laptop = link_device(&admin, &bob, &root.path().join("bobs-laptop"), &bucket).await;
+    sync_all(&[&admin, &bob, &dave, &bobs_laptop]).await;
     let forger = SecretKey::generate();
     let forged_keys = crate::signing::SigningKeys::forged(&carol.inner.identity, &forger);
     let mls = crate::membership::mls::Mls::open(
@@ -11013,17 +11018,19 @@ async fn a_commit_re_adding_a_member_under_another_key_is_refused_by_every_membe
 
     let (from_epoch, signed) = stage_key_package_add_unchecked(&admin, &key_package, &binding);
     bucket.put_commit(from_epoch, signed).await.unwrap();
-    bob.sync().await;
 
-    assert_eq!(epoch_of(&bob), from_epoch);
-    let error = bob.status().error.unwrap();
-    assert!(error.contains("already pinned"), "{error}");
-    let pinned = bob
-        .state()
-        .store
-        .signing_key_hash(&carols_pin.ed25519, carols_pin.scheme)
-        .unwrap();
-    assert_eq!(pinned, Some(carols_pin.key_hash));
+    for member in [&bob, &dave, &bobs_laptop] {
+        member.sync().await;
+        assert_eq!(epoch_of(member), from_epoch);
+        let error = member.status().error.unwrap();
+        assert!(error.contains("already pinned"), "{error}");
+        let pinned = member
+            .state()
+            .store
+            .signing_key_hash(&carols_pin.ed25519, carols_pin.scheme)
+            .unwrap();
+        assert_eq!(pinned, Some(carols_pin.key_hash));
+    }
 }
 
 /// A key package from a fresh MLS store in `dir`, naming `keys`' signer
@@ -11170,4 +11177,91 @@ async fn every_member_pins_every_members_signing_key() {
             assert_eq!(pinned, Some(signer.key_hash));
         }
     }
+}
+
+/// A grant whose pins differ from the ones every member holds, one changed
+/// or one left out, is refused before the newcomer stores anything.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grant_with_other_pins_is_refused() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+    sync_all(&[&admin, &bob, &carol]).await;
+    admin.remove_member(&carol.my_id()).await.unwrap();
+    sync_all(&[&admin, &bob]).await;
+    let bobs = signer_of(&bob.inner.identity);
+    let carols = signer_of(&carol.inner.identity);
+    let elsewhere = signer_of(&SecretKey::generate()).key_hash;
+    let tampers: [crate::membership::admin::GrantTamper; 2] = [
+        Box::new(move |grant| {
+            let bob_pin = grant.signing_keys.iter_mut().find(|pin| **pin == bobs).unwrap();
+            bob_pin.key_hash = elsewhere;
+        }),
+        Box::new(move |grant| grant.signing_keys.retain(|pin| *pin != carols)),
+    ];
+    for (attempt, tamper) in tampers.into_iter().enumerate() {
+        let attempt_root = root.path().join(format!("attempt-{attempt}"));
+        std::fs::create_dir_all(&attempt_root).unwrap();
+        let (dir, joined) = join_with_tampered_grant(&admin, &attempt_root, &bucket, tamper).await;
+        assert_join_refused_and_cleared(&dir, joined);
+    }
+}
+
+/// Someone who can forge a joiner's Ed25519 signatures asks to join in
+/// their name with an ML-DSA key of their own: the admin is shown another
+/// safety code than the one the joiner reads out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_pinning_another_key_shows_another_safety_code() {
+    let (_root, _bucket, admin, _bob) = admin_and_bob().await;
+    let joiner = SecretKey::generate();
+    let joiners_code = crate::views::safety_code(&signer_of(&joiner));
+    let forged = crate::signing::SigningKeys::forged(&joiner, &SecretKey::generate()).signer_id();
+    let invite = admin
+        .create_test_invite("Joiner", Duration::from_secs(600))
+        .unwrap();
+    admin
+        .state()
+        .store
+        .record_join_request(&invite.token, &forged, "Joiner", false, b"request")
+        .unwrap();
+
+    let shown = admin
+        .invites()
+        .unwrap()
+        .into_iter()
+        .find(|shown| shown.token == invite.token)
+        .unwrap();
+
+    assert_eq!(
+        shown.requester_id.unwrap(),
+        crate::views::member_id(&forged.ed25519)
+    );
+    assert_ne!(shown.requester_safety_code.unwrap(), joiners_code);
+}
+
+/// A newcomer takes the pins of members removed before it joined from its
+/// grant, so it holds the same pins as everyone and follows the next commit.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newcomer_pins_members_removed_before_it_joined() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+    sync_all(&[&admin, &bob, &carol]).await;
+    admin.remove_member(&carol.my_id()).await.unwrap();
+    sync_all(&[&admin, &bob]).await;
+    let dave = join(&admin, &root.path().join("dave"), &bucket, "Dave", false).await;
+    sync_all(&[&admin, &bob, &dave]).await;
+
+    let carols = signer_of(&carol.inner.identity);
+    let pinned = dave
+        .state()
+        .store
+        .signing_key_hash(&carols.ed25519, carols.scheme)
+        .unwrap();
+    assert_eq!(pinned, Some(carols.key_hash));
+    assert_eq!(
+        dave.state().store.signing_keys().unwrap(),
+        bob.state().store.signing_keys().unwrap()
+    );
+    let erin = join(&admin, &root.path().join("erin"), &bucket, "Erin", false).await;
+    sync_all(&[&admin, &bob, &dave, &erin]).await;
+    assert_eq!(epoch_of(&dave), epoch_of(&admin));
 }

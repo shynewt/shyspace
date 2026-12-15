@@ -219,7 +219,7 @@ async fn the_admin_sees_the_safety_code_the_joiner_sees() {
     assert_eq!(request.requester_safety_code.as_deref(), Some(bob_code.as_str()));
     admin.approve_invite(&token).await.unwrap();
     let bob = joining.await.unwrap().unwrap();
-    assert_eq!(bob.safety_code(), bob_code);
+    assert_eq!(bob.safety_code().unwrap(), bob_code);
     // The member list shows the same code, to tell same-named members apart.
     sync_all(&[&admin, &bob]).await;
     let listed = admin

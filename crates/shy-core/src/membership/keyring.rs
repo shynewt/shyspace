@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::device::{BoundFreeze, DeviceRecord};
 use crate::{
     crypto::EpochKey,
+    signing::SignerId,
     storage::{DeviceSource, Store},
 };
 
@@ -89,16 +90,21 @@ impl KeyHistory {
         })
     }
 
-    /// Stores the history with the device map a grant or hand-over brought,
-    /// as given. A grant's are checked against the digest first: they are
-    /// then the device records, bound freezes and epochs every member holds.
+    /// Stores the history with the device map and pins a grant or hand-over
+    /// brought, as given. A grant's are checked against the digest first:
+    /// they are then the device records, bound freezes, pins and epochs
+    /// every member holds.
     pub fn store_with_devices(
         self,
         devices: &[DeviceRecord],
         bound_frozen: &[BoundFreeze],
+        signing_keys: &[SignerId],
         store: &Store,
     ) -> Result<()> {
         store.atomically(|store| {
+            for signer in signing_keys {
+                store.pin_signing_key(signer)?;
+            }
             for freeze in bound_frozen {
                 store.freeze_log(&freeze.member, freeze.last_seq, freeze.epoch)?;
             }

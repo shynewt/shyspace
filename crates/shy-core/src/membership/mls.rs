@@ -263,6 +263,11 @@ impl Mls {
         self.signer.public()
     }
 
+    /// This device's own signer, as its credential names it.
+    pub fn signer(&self) -> SignerId {
+        self.identity
+    }
+
     fn credential(&self) -> CredentialWithKey {
         CredentialWithKey {
             credential: BasicCredential::new(self.identity.to_bytes().to_vec()).into(),

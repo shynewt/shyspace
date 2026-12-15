@@ -16,7 +16,7 @@ use super::{
     keyring::KeyHistory,
     link::{BoundCode, LinkCode, LinkRequest, SignedCheck, Token},
 };
-use crate::{private::crypto::HPKE, transport::bucket::BucketConfig};
+use crate::{private::crypto::HPKE, signing::SignerId, transport::bucket::BucketConfig};
 
 const HANDOVER_INFO_DOMAIN: &str = "shyspace link handover v1";
 const HANDOVER_SIGNATURE_LABEL: &str = "shyspace link handover signature v1";
@@ -32,6 +32,9 @@ pub(crate) struct Handover {
     pub history: KeyHistory,
     pub devices: Vec<DeviceRecord>,
     pub bound_frozen: Vec<BoundFreeze>,
+    /// Every signing key pinned, so the new device can check hybrid
+    /// signatures before the admin adds it.
+    pub signing_keys: Vec<SignerId>,
     pub bucket: BucketConfig,
     /// When `bucket` was last changed, as in a grant.
     pub bucket_lamport: u64,
@@ -238,6 +241,7 @@ mod tests {
             history: KeyHistory { epochs: Vec::new() },
             devices: Vec::new(),
             bound_frozen: Vec::new(),
+            signing_keys: Vec::new(),
             bucket: BucketConfig {
                 endpoint: "https://s3.example".into(),
                 region: "eu".into(),
@@ -451,6 +455,7 @@ mod tests {
             history: KeyHistory { epochs: _ },
             devices: _,
             bound_frozen: _,
+            signing_keys: _,
             bucket: _,
             bucket_lamport: _,
         } = handover_for(&voucher.code, &voucher.code.voucher);

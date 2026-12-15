@@ -143,9 +143,12 @@ impl Workspace {
         // written, leaves it filled: it isn't filled twice.
         if store.meta(LINKING_PERSON_META)?.is_none() {
             store.atomically(|store| {
-                handover
-                    .history
-                    .store_with_devices(&handover.devices, &handover.bound_frozen, store)?;
+                handover.history.store_with_devices(
+                    &handover.devices,
+                    &handover.bound_frozen,
+                    &handover.signing_keys,
+                    store,
+                )?;
                 config.save_in_store(store)?;
                 config::update_bucket(store, &config.bucket, handover.bucket_lamport)?;
                 config::record_settings_op(store, config::NO_SETTINGS_OP)?;

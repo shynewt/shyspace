@@ -6,6 +6,8 @@ use anyhow::{Context, Result, ensure};
 use iroh::{PublicKey, SecretKey, Signature};
 use serde::{Deserialize, Serialize};
 
+use crate::signing::SignerId;
+
 const ACCEPTANCE_LABEL: &str = "shyspace device acceptance v1";
 const CERTIFICATE_LABEL: &str = "shyspace device certificate v1";
 const CERTIFICATE_HASH_CONTEXT: &str = "shyspace device certificate hash v1";
@@ -60,12 +62,14 @@ pub struct BoundFreeze {
 /// What every member hands MLS as the pre-shared key of a commit, so only
 /// devices holding the same map and history share the next epoch's keys.
 /// `records` is the map before the commit; `frozen` holds the freezes bound
-/// so far, the commit's own included (both are sorted here); `history_fold`
-/// is the fold through the epoch the commit leaves.
+/// so far, the commit's own included; `pins` are the signing keys pinned
+/// before the commit (all three are sorted here); `history_fold` is the
+/// fold through the epoch the commit leaves.
 pub fn map_digest(
     workspace_id: &str,
     records: &[DeviceRecord],
     frozen: &[BoundFreeze],
+    pins: &[SignerId],
     history_fold: &[u8; 32],
 ) -> Result<[u8; 32]> {
     let mut devices = records
@@ -86,7 +90,9 @@ pub fn map_digest(
         .map(|freeze| (*freeze.member.as_bytes(), freeze.last_seq, freeze.epoch))
         .collect();
     freezes.sort();
-    let bytes = postcard::to_stdvec(&(DEVICE_RULES, workspace_id, devices, freezes, history_fold))?;
+    let mut pins = pins.to_vec();
+    pins.sort_unstable_by_key(SignerId::to_bytes);
+    let bytes = postcard::to_stdvec(&(DEVICE_RULES, workspace_id, devices, freezes, pins, history_fold))?;
     Ok(blake3::derive_key(MAP_DIGEST_CONTEXT, &bytes))
 }
 
@@ -486,6 +492,12 @@ mod tests {
         assert!(forged.verify(WORKSPACE).is_err());
     }
 
+    fn pin(byte: u8) -> SignerId {
+        crate::signing::SigningKeys::derive(&SecretKey::from_bytes(&[byte; 32]))
+            .unwrap()
+            .signer_id()
+    }
+
     #[test]
     fn the_map_digest_ignores_order_and_changes_with_every_part() {
         let record = DeviceRecord {
@@ -505,11 +517,30 @@ mod tests {
             epoch: 9,
         };
         let history = [3; 32];
-        let digest = map_digest(WORKSPACE, &[record.clone(), other.clone()], &[freeze], &history).unwrap();
+        let pins = [pin(1), pin(2)];
+        let digest = map_digest(
+            WORKSPACE,
+            &[record.clone(), other.clone()],
+            &[freeze],
+            &pins,
+            &history,
+        )
+        .unwrap();
         assert_eq!(
-            map_digest(WORKSPACE, &[other.clone(), record.clone()], &[freeze], &history).unwrap(),
+            map_digest(
+                WORKSPACE,
+                &[other.clone(), record.clone()],
+                &[freeze],
+                &[pins[1], pins[0]],
+                &history
+            )
+            .unwrap(),
             digest
         );
+        let other_hash = SignerId {
+            key_hash: pin(3).key_hash,
+            ..pins[1]
+        };
         let later_epoch = DeviceRecord {
             added_epoch: 9,
             ..record.clone()
@@ -523,18 +554,46 @@ mod tests {
                 "workspace-2",
                 &[record.clone(), other.clone()],
                 &[freeze],
+                &pins,
                 &history,
             ),
-            map_digest(WORKSPACE, std::slice::from_ref(&record), &[freeze], &history),
-            map_digest(WORKSPACE, &[later_epoch, other.clone()], &[freeze], &history),
-            map_digest(WORKSPACE, &[record.clone(), other.clone()], &[], &history),
+            map_digest(
+                WORKSPACE,
+                std::slice::from_ref(&record),
+                &[freeze],
+                &pins,
+                &history,
+            ),
+            map_digest(
+                WORKSPACE,
+                &[later_epoch, other.clone()],
+                &[freeze],
+                &pins,
+                &history,
+            ),
+            map_digest(WORKSPACE, &[record.clone(), other.clone()], &[], &pins, &history),
+            map_digest(
+                WORKSPACE,
+                &[record.clone(), other.clone()],
+                &[freeze],
+                &pins[..1],
+                &history,
+            ),
+            map_digest(
+                WORKSPACE,
+                &[record.clone(), other.clone()],
+                &[freeze],
+                &[pins[0], other_hash],
+                &history,
+            ),
             map_digest(
                 WORKSPACE,
                 &[record.clone(), other.clone()],
                 &[later_freeze],
+                &pins,
                 &history,
             ),
-            map_digest(WORKSPACE, &[record, other], &[freeze], &[4; 32]),
+            map_digest(WORKSPACE, &[record, other], &[freeze], &pins, &[4; 32]),
         ] {
             assert_ne!(changed.unwrap(), digest);
         }

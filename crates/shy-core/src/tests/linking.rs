@@ -253,6 +253,41 @@ async fn junk_in_the_request_slot_is_ignored_and_the_real_request_still_works() 
     assert!(bob.pending_link().await.unwrap().is_some());
 }
 
+/// A request carrying another device's key package (and binding) is
+/// treated as junk: no safety code or check is made from a key the device
+/// doesn't hold, and the code stays open for the real request.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_with_another_devices_key_package_is_ignored() {
+    let (root, bucket, _admin, bob) = admin_and_bob().await;
+    let code = bob.create_test_link_code().await.unwrap();
+    let posted_key = posted_key(&bucket, &code).await;
+    let link = device_link(&bob);
+    let (enrollment, mut device_request) =
+        DeviceEnrollment::begin(data_dir(&root.path().join("phone")), link.clone())
+            .await
+            .unwrap();
+    let (_other, other_request) = DeviceEnrollment::begin(data_dir(&root.path().join("other")), link)
+        .await
+        .unwrap();
+    device_request.key_package = other_request.key_package;
+    device_request.binding = other_request.binding;
+    let (request, _) = enrollment
+        .link_request(&code, &device_request, Platform::Linux)
+        .unwrap();
+    bucket
+        .put_link_slot(
+            &code.token,
+            "request",
+            seal_link_request(&code, &posted_key, &request).unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(bob.pending_link().await.unwrap(), None);
+    ask_through(&code, &root.path().join("real-phone"), &bucket).await;
+    assert!(bob.pending_link().await.unwrap().is_some());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn none_of_these_ends_the_link_and_spends_the_code() {
     let (root, bucket, _admin, bob) = admin_and_bob().await;
@@ -347,6 +382,11 @@ async fn a_new_device_reads_what_was_handed_over_at_once_and_writes_nothing() {
     assert!(has_message(&reading, &general, "before the link"));
     assert_ne!(reading.me(), bob.me());
     assert_eq!(reading.my_person(), bob.me());
+    assert_eq!(
+        reading.state().store.signing_keys().unwrap(),
+        bob.state().store.signing_keys().unwrap(),
+        "every pin comes with the hand-over"
+    );
     let refused = format!("{:#}", reading.send_message(&general, "hello", None).unwrap_err());
     assert!(refused.contains("can read now"), "{refused}");
     let file = NewFile {

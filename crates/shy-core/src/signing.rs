@@ -135,6 +135,21 @@ impl SigningKeys {
     }
 }
 
+/// A signer travels as its [`SignerId::to_bytes`], so its scheme has one
+/// number everywhere.
+impl Serialize for SignerId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(&self.to_bytes())
+    }
+}
+
+impl<'de> Deserialize<'de> for SignerId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let bytes = <Vec<u8>>::deserialize(deserializer)?;
+        Self::from_bytes(&bytes).map_err(serde::de::Error::custom)
+    }
+}
+
 #[cfg(test)]
 impl SigningKeys {
     /// What someone who broke Ed25519 holds: the victim's Ed25519 key, but
@@ -755,6 +770,17 @@ mod tests {
         assert_eq!(bytes[32], 1);
         assert_eq!(&bytes[33..], &alice.key_hash);
         assert_eq!(SignerId::from_bytes(&bytes).unwrap(), alice);
+    }
+
+    #[test]
+    fn a_signer_id_travels_as_its_65_bytes() {
+        let alice = keys(1).signer_id();
+        let encoded = postcard::to_stdvec(&alice).unwrap();
+        assert_eq!(encoded, [&[65][..], &alice.to_bytes()].concat());
+        assert_eq!(postcard::from_bytes::<SignerId>(&encoded).unwrap(), alice);
+        let mut other_scheme = encoded;
+        other_scheme[33] = 2;
+        assert!(postcard::from_bytes::<SignerId>(&other_scheme).is_err());
     }
 
     #[test]

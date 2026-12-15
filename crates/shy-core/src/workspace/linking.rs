@@ -398,15 +398,26 @@ impl Workspace {
                 return Ok(None);
             }
         };
-        let is_distinct =
-            match crate::membership::admin::has_a_distinct_safety_code(&self.state(), &request.device) {
-                Ok(is_distinct) => is_distinct,
-                // The code stays usable: a passing error spends nothing.
-                Err(error) => {
-                    open.secrets = Some(secrets);
-                    return Err(error);
-                }
-            };
+        let signer = match self
+            .state()
+            .mls
+            .verify_key_package(&request.linked.key_package, &request.linked.binding)
+        {
+            Ok((signer, _)) if signer.ed25519 == request.device => signer,
+            // Not the device's own key package: junk, and the code stays open.
+            _ => {
+                open.secrets = Some(secrets);
+                return Ok(None);
+            }
+        };
+        let is_distinct = match crate::membership::admin::has_a_distinct_safety_code(&self.state(), &signer) {
+            Ok(is_distinct) => is_distinct,
+            // The code stays usable: a passing error spends nothing.
+            Err(error) => {
+                open.secrets = Some(secrets);
+                return Err(error);
+            }
+        };
         // The request opened: its code is the one shown from now on.
         if is_previous {
             links.current = links.previous.take();
@@ -713,6 +724,7 @@ impl Workspace {
             history,
             devices: state.store.device_records()?,
             bound_frozen: state.store.bound_freezes()?,
+            signing_keys: state.store.signing_keys()?,
             bucket: config::current_bucket(&state.store)?,
             bucket_lamport: config::bucket_lamport(&state.store)?,
         })

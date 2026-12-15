@@ -2,6 +2,9 @@
 
 Why things are the way they are. Add an entry when you make a choice that someone might later question. Newest first.
 
+## The device map's digest covers every pin, and a grant sends them all (2026-12)
+Members who held different pins would check hybrid signatures differently and split for good, so the digest every commit binds covers the pin table, as it covers device records and freezes. A newcomer's grant carries the table as the add left it, its own pin included, and the newcomer leaves its own out before checking the digest: the add brought that pin, so the digest made before it can't cover it. The other way, a second "pins before" copy kept for each owed welcome, would add state for nothing. Safety codes cover the pin too (v2), so every code changed with this release.
+
 ## Each member's ML-DSA key is pinned through the MLS tree, once (2026-12)
 An MLS credential names the member's Ed25519 key, the scheme and their ML-DSA key's hash (65 bytes), so every member learns every member's pin from the tree it already agrees on, with nothing new to send. A hybrid identity binding over the whole key package proves the joiner holds that key; signing only the MLS key would let someone who can forge Ed25519 put a binding they saw on init and encryption keys of their own. Pins are insert-only and keyed by member and scheme: a removed member's old signatures must keep verifying, and a pin that could change would let someone who forged Ed25519 re-add a member under a key of their own. The admin's pin lives in the same table rather than beside the workspace id, since it comes from the same tree and is written once just the same; a second scheme later adds rows, never changes the credential. Since members are pinned and looked up by their Ed25519 key alone, a commit that would put one key in two leaves, or change the key in a leaf, is refused before it is merged, rather than pinning one leaf and failing for good at the other.
 

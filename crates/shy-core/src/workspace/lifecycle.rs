@@ -241,7 +241,8 @@ impl DataDir {
     /// shows it while waiting, so the admin can check who is asking.
     pub async fn safety_code(&self) -> Result<String> {
         std::fs::create_dir_all(&self.path).with_context(|| format!("creating {}", self.path.display()))?;
-        Ok(safety_code(&self.open_local().await?.identity.public()))
+        let identity = self.open_local().await?.identity;
+        Ok(safety_code(&SigningKeys::derive(&identity)?.signer_id()))
     }
 
     pub(super) async fn open_local(&self) -> Result<Local> {
@@ -886,7 +887,7 @@ pub(super) fn admit(
     // Before anything is stored, written or announced: a map or history
     // the members don't share would split the workspace.
     check_join_epoch(&with_devices.grant.history, mls)?;
-    check_map_digest(facts.workspace_id, &with_devices, &accepted.map_digest)?;
+    check_map_digest(facts.workspace_id, &with_devices, mls, &accepted.map_digest)?;
     let GrantWithDevices {
         grant: Grant {
             history,
@@ -895,8 +896,9 @@ pub(super) fn admit(
         },
         devices,
         bound_frozen,
+        signing_keys,
     } = with_devices;
-    history.store_with_devices(&devices, &bound_frozen, &local.store)?;
+    history.store_with_devices(&devices, &bound_frozen, &signing_keys, &local.store)?;
     local.store.record_joined_epoch(mls.epoch()?)?;
     Ok(GrantedBucket {
         bucket,
@@ -935,10 +937,19 @@ fn check_join_epoch(history: &crate::membership::keyring::KeyHistory, mls: &Mls)
     Ok(())
 }
 
-/// Checks that the grant's device map, bound freezes and history before
-/// the join epoch are the ones the admin committed with, which every member
-/// also used, and that every record carries both of its signatures.
-fn check_map_digest(workspace_id: &str, granted: &GrantWithDevices, expected: &[u8; 32]) -> Result<()> {
+/// Checks that the grant's device map, bound freezes, pins and history
+/// before the join epoch are the ones the admin committed with, which every
+/// member also used, that every record carries both of its signatures, and
+/// that the pins agree with the group this device joined.
+fn check_map_digest(
+    workspace_id: &str,
+    granted: &GrantWithDevices,
+    mls: &Mls,
+    expected: &[u8; 32],
+) -> Result<()> {
+    let pins_before = granted
+        .pins_before_join(&mls.signer(), &mls.signers()?)
+        .context(GRANT_MISMATCH)?;
     let is_signed = granted
         .devices
         .iter()
@@ -948,15 +959,14 @@ fn check_map_digest(workspace_id: &str, granted: &GrantWithDevices, expected: &[
         workspace_id,
         &granted.devices,
         &granted.bound_frozen,
+        &pins_before,
         &history_fold,
     )?;
-    ensure!(
-        is_signed && digest == *expected,
-        "What the admin sent doesn't match this workspace, so the join can't finish. Ask the admin for a new \
-         invite."
-    );
+    ensure!(is_signed && digest == *expected, GRANT_MISMATCH);
     Ok(())
 }
+
+const GRANT_MISMATCH: &str = "What the admin sent doesn't match this workspace, so the join can't finish. Ask the admin for a new invite.";
 
 /// Forgets a join that can't go on: its key is spent, and the next try
 /// makes a new one.

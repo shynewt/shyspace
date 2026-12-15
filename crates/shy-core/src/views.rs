@@ -4,16 +4,18 @@ use anyhow::{Context, Result};
 use iroh::PublicKey;
 use serde::{Deserialize, Serialize};
 
-use crate::ops::EntityId;
+use crate::{ops::EntityId, signing::SignerId};
 
 pub fn member_id(member: &PublicKey) -> String {
     hex::encode(member.as_bytes())
 }
 
 /// A short code people compare out of band (by phone, in person) to be sure
-/// a join request comes from who they think: 20 digits from the identity key.
-pub fn safety_code(member: &PublicKey) -> String {
-    let digest = blake3::derive_key("shyspace safety code v1", member.as_bytes());
+/// a join request comes from who they think: 20 digits from the identity
+/// key and the signing key pinned with it, so someone who could forge the
+/// Ed25519 key but holds another ML-DSA key shows another code.
+pub fn safety_code(signer: &SignerId) -> String {
+    let digest = blake3::derive_key("shyspace safety code v2", &signer.to_bytes());
     let number = u128::from_be_bytes(digest[..16].try_into().expect("a 32-byte digest has 16 bytes"));
     let digits = format!("{:020}", number % 10u128.pow(20));
     digits
@@ -42,17 +44,34 @@ pub fn parse_member_id(id: &str) -> Result<PublicKey> {
 mod tests {
     use super::*;
 
+    fn signer(byte: u8) -> SignerId {
+        crate::signing::SigningKeys::derive(&iroh::SecretKey::from_bytes(&[byte; 32]))
+            .unwrap()
+            .signer_id()
+    }
+
     #[test]
     fn safety_codes_are_stable_twenty_digits() {
-        let key = iroh::SecretKey::from_bytes(&[7; 32]).public();
+        let key = signer(7);
         let code = safety_code(&key);
-        assert_eq!(code, safety_code(&key));
+        assert_eq!(code, "0151 1872 3916 0024 3696");
         assert_eq!(code.len(), 24);
         assert!(
             code.split(' ')
                 .all(|group| group.len() == 4 && group.chars().all(|c| c.is_ascii_digit()))
         );
-        assert_ne!(code, safety_code(&iroh::SecretKey::from_bytes(&[8; 32]).public()));
+        assert_ne!(code, safety_code(&signer(8)));
+    }
+
+    /// Someone who can forge a member's Ed25519 signatures, with an ML-DSA
+    /// key of their own, can't show that member's code.
+    #[test]
+    fn one_ed25519_key_with_two_pins_shows_two_codes() {
+        let pinning_another_key = SignerId {
+            key_hash: signer(8).key_hash,
+            ..signer(7)
+        };
+        assert_ne!(safety_code(&pinning_another_key), safety_code(&signer(7)));
     }
 }
 

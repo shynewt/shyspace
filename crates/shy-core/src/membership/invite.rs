@@ -15,7 +15,7 @@ use super::{
     device::{BoundFreeze, DeviceRecord},
     keyring::KeyHistory,
 };
-use crate::transport::bucket::BucketConfig;
+use crate::{signing::SignerId, transport::bucket::BucketConfig};
 
 const INVITE: CodeKind = CodeKind {
     tag: "shy",
@@ -137,14 +137,53 @@ pub(crate) struct Grant {
     pub bucket_lamport: u64,
 }
 
-/// The grant every newcomer gets: also the device map and the freezes its
-/// digest covers, which the newcomer checks against the digest in the answer
-/// before storing anything.
+/// The grant every newcomer gets: also the device map, the freezes and the
+/// pinned signing keys its digest covers, which the newcomer checks against
+/// the digest in the answer before storing anything.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct GrantWithDevices {
     pub grant: Grant,
     pub devices: Vec<DeviceRecord>,
     pub bound_frozen: Vec<BoundFreeze>,
+    /// Every pin as the add left them: the digest's, and the newcomer's own.
+    pub signing_keys: Vec<SignerId>,
+}
+
+impl GrantWithDevices {
+    /// The pins the digest binds: the grant's, but the newcomer's own,
+    /// which its add brought. Refuses a list naming a member twice or
+    /// pinning the newcomer to another key, and one that disagrees with any
+    /// credential in the group the newcomer joined (`tree`).
+    pub fn pins_before_join(&self, me: &SignerId, tree: &[SignerId]) -> Result<Vec<SignerId>> {
+        let mut named: Vec<_> = self
+            .signing_keys
+            .iter()
+            .map(|pin| (*pin.ed25519.as_bytes(), pin.scheme.number()))
+            .collect();
+        named.sort_unstable();
+        ensure!(
+            named.windows(2).all(|pair| pair[0] != pair[1]),
+            "the grant pins a member's key twice"
+        );
+        let is_mine = |pin: &SignerId| pin.ed25519 == me.ed25519 && pin.scheme == me.scheme;
+        ensure!(
+            self.signing_keys.iter().all(|pin| !is_mine(pin) || pin == me),
+            "the grant pins this device to another key"
+        );
+        let pins_before: Vec<SignerId> = self
+            .signing_keys
+            .iter()
+            .filter(|pin| !is_mine(pin))
+            .copied()
+            .collect();
+        for signer in tree {
+            ensure!(
+                signer == me || pins_before.contains(signer),
+                "the grant's pins don't match the group's credentials"
+            );
+        }
+        Ok(pins_before)
+    }
 }
 
 /// How a joiner reaches the admin before having bucket credentials.
@@ -183,6 +222,69 @@ mod tests {
         assert!(Invite::decode("hello").is_err());
         assert!(ensure_not_expired(&invite, 9).is_ok());
         assert!(ensure_not_expired(&invite, 10).is_err());
+    }
+
+    fn signer(byte: u8) -> SignerId {
+        crate::signing::SigningKeys::derive(&iroh::SecretKey::from_bytes(&[byte; 32]))
+            .unwrap()
+            .signer_id()
+    }
+
+    fn granting(signing_keys: Vec<SignerId>) -> GrantWithDevices {
+        GrantWithDevices {
+            grant: Grant {
+                history: KeyHistory { epochs: Vec::new() },
+                bucket: BucketConfig {
+                    endpoint: "https://s3.example".into(),
+                    region: "eu".into(),
+                    bucket: "acme".into(),
+                    access_key_id: "id".into(),
+                    secret_access_key: "secret".into(),
+                },
+                bucket_lamport: 0,
+            },
+            devices: Vec::new(),
+            bound_frozen: Vec::new(),
+            signing_keys,
+        }
+    }
+
+    #[test]
+    fn a_newcomer_takes_every_pin_but_its_own_from_a_grant_matching_its_group() {
+        let (me, ada, bob, gone) = (signer(1), signer(2), signer(3), signer(4));
+        let tree = [ada, bob, me];
+        let pins = granting(vec![gone, bob, me, ada])
+            .pins_before_join(&me, &tree)
+            .unwrap();
+        assert_eq!(pins, vec![gone, bob, ada]);
+        let without_mine = granting(vec![ada, bob]).pins_before_join(&me, &tree).unwrap();
+        assert_eq!(without_mine, vec![ada, bob]);
+    }
+
+    #[test]
+    fn a_grant_whose_pins_disagree_with_the_group_is_refused() {
+        let (me, ada, bob) = (signer(1), signer(2), signer(3));
+        let tree = [ada, bob, me];
+        let bob_elsewhere = SignerId {
+            key_hash: signer(9).key_hash,
+            ..bob
+        };
+        let me_elsewhere = SignerId {
+            key_hash: signer(9).key_hash,
+            ..me
+        };
+        for refused in [
+            vec![ada],
+            vec![ada, bob_elsewhere],
+            vec![ada, bob, bob_elsewhere],
+            vec![ada, bob, bob],
+            vec![ada, bob, me_elsewhere],
+        ] {
+            assert!(
+                granting(refused.clone()).pins_before_join(&me, &tree).is_err(),
+                "{refused:?}"
+            );
+        }
     }
 
     #[test]

@@ -143,10 +143,10 @@ impl State {
         &self,
         key_package: &[u8],
         binding: &[u8],
-    ) -> Result<(PublicKey, openmls::prelude::KeyPackage)> {
+    ) -> Result<(crate::signing::SignerId, openmls::prelude::KeyPackage)> {
         let (signer, key_package) = self.mls.verify_key_package(key_package, binding)?;
         self.store.check_signing_key(&signer)?;
-        Ok((signer.ed25519, key_package))
+        Ok((signer, key_package))
     }
 
     /// After a crash, forgets a staged commit that wasn't signed and saved,
@@ -287,7 +287,8 @@ impl State {
                 });
             }
         }
-        map_digest(workspace_id, &records, &freezes, &history_fold)
+        let pins = self.store.signing_keys()?;
+        map_digest(workspace_id, &records, &freezes, &pins, &history_fold)
     }
 
     fn record_members(&self) -> Result<()> {
@@ -584,8 +585,9 @@ impl Workspace {
         self.inner.person
     }
 
-    pub fn safety_code(&self) -> String {
-        crate::views::safety_code(&self.me())
+    pub fn safety_code(&self) -> Result<String> {
+        let keys = crate::signing::SigningKeys::derive(&self.inner.identity)?;
+        Ok(crate::views::safety_code(&keys.signer_id()))
     }
 
     pub fn name(&self) -> &str {

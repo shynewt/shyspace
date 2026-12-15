@@ -191,7 +191,7 @@ CREATE VIRTUAL TABLE search USING fts5(
 CREATE TABLE frozen_authors (member BLOB PRIMARY KEY, last_seq INTEGER NOT NULL);
 CREATE TABLE invites (
     token TEXT PRIMARY KEY, label TEXT NOT NULL, created_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL,
-    state TEXT NOT NULL, joiner BLOB, joiner_name TEXT, joiner_is_bot INTEGER, request BLOB);
+    state TEXT NOT NULL, joiner BLOB, joiner_signer BLOB, joiner_name TEXT, joiner_is_bot INTEGER, request BLOB);
 CREATE TABLE deliveries (joiner BLOB PRIMARY KEY, token TEXT NOT NULL, payload BLOB NOT NULL);
 CREATE TABLE message_edits (message TEXT PRIMARY KEY, text TEXT NOT NULL, lamport INTEGER NOT NULL);
 CREATE TABLE channel_names (
