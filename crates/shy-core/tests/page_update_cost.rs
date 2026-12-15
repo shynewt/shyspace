@@ -1,15 +1,17 @@
-//! A page update must cost memory and time in proportion to its size, even
+//! A page update must cost memory and work in proportion to its size, even
 //! when it is made of many tiny text pieces that yrs splits or joins (#185).
-//! Lives in its own test binary because it measures the whole process's
-//! memory.
+//! Work is counted inside yrs rather than timed, so a busy machine can't
+//! fail these tests (#294). Lives in its own test binary because it measures
+//! the whole process's memory.
 
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
 
 use shy_core::pages::{PageMerge, merge, read};
+use yrs::cost_counters::{self, Costs};
 
-/// Tests here run one at a time, so each measures only its own work. A
-/// failed test leaves the lock poisoned, which doesn't matter to the next.
+/// Tests here run one at a time, so the memory test measures only its own
+/// work. A failed test leaves the lock poisoned, which doesn't matter to the
+/// next.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 const CLIENT: u64 = 7;
@@ -115,31 +117,28 @@ fn deleting_own_pieces(mut update: Vec<u8>, clocks: std::ops::Range<u64>) -> Vec
     update
 }
 
-/// Time to merge `update` into an empty page and check its text's length.
-fn time_to_merge(update: &[u8], characters: u64) -> Duration {
-    time_to_merge_into(None, update, characters)
-}
-
-fn time_to_merge_into(page: Option<&[u8]>, update: &[u8], characters: u64) -> Duration {
-    let started = Instant::now();
+/// The work merging `update` into `page` takes, after checking that the page
+/// then has `characters` characters.
+fn cost_to_merge(page: Option<&[u8]>, update: &[u8], characters: u64) -> Costs {
+    cost_counters::take();
     let state = merge(page, update, CLIENT).expect("the update is accepted");
-    let took = started.elapsed();
+    let costs = cost_counters::take();
     assert_eq!(
         read(Some(&state)).expect("the page reads").len(),
         characters as usize
     );
-    took
+    costs
 }
 
-/// How long merging `update` takes compared with merging `baseline`: the
-/// faster of two tries each, taken in turns, so neither gets a colder start.
-fn times_to_merge(update: (&[u8], u64), baseline: (&[u8], u64)) -> (Duration, Duration) {
-    let mut fastest = (Duration::MAX, Duration::MAX);
-    for _ in 0..2 {
-        fastest.1 = fastest.1.min(time_to_merge(baseline.0, baseline.1));
-        fastest.0 = fastest.0.min(time_to_merge(update.0, update.1));
-    }
-    fastest
+/// Checks that `costs` grow at most in proportion to `size`, the number of
+/// pieces or characters involved. The patched yrs stays within a few times
+/// `size`; the versions these tests guard against did work in proportion to
+/// its square.
+fn assert_linear(costs: Costs, size: u64) {
+    assert!(
+        costs.pieces_moved <= 4 * size && costs.content_copied <= 4 * size,
+        "{costs:?} for {size} pieces or characters"
+    );
 }
 
 #[test]
@@ -157,20 +156,11 @@ fn many_short_runs_of_pieces_merge_in_linear_time() {
             (pair_start, previous_pair)
         }
     });
-    // The same pieces, each typed right after the first piece: nothing joins.
-    let separate = one_character_pieces(pieces, |clock| (0, (clock > 1).then(|| clock - 1)));
     assert!(joining_pairs.len() < 4_000_000, "fits in one page op");
 
-    let (with_joins, without_joins) = times_to_merge((&joining_pairs, pieces), (&separate, pieces));
-
     // yrs 0.28.1 shifted the rest of the client's piece list after every
-    // join: about five times as long as with no joins in a test build, twenty
-    // in a release build. Comparing the two keeps the check independent of
-    // the machine's speed.
-    assert!(
-        with_joins < without_joins * 2,
-        "{with_joins:?} with joins, {without_joins:?} without"
-    );
+    // join.
+    assert_linear(cost_to_merge(None, &joining_pairs, pieces), pieces);
 }
 
 #[test]
@@ -184,17 +174,12 @@ fn pieces_typed_and_deleted_in_one_update_merge_in_linear_time() {
         true => (clock - 1, None),
         false => (typed - 1, (clock > typed).then(|| clock - 1)),
     });
-    let run_deleted = deleting_own_pieces(kept.clone(), 0..typed);
+    let run_deleted = deleting_own_pieces(kept, 0..typed);
     assert!(run_deleted.len() < 4_000_000, "fits in one page op");
-
-    let (with_deletion, without_deletion) = times_to_merge((&run_deleted, pieces - typed), (&kept, pieces));
 
     // yrs 0.28.1 joined the deleted pieces one pair at a time, shifting the
     // rest of the client's piece list after each.
-    assert!(
-        with_deletion < without_deletion * 2,
-        "{with_deletion:?} with the deletion, {without_deletion:?} without"
-    );
+    assert_linear(cost_to_merge(None, &run_deleted, pieces - typed), pieces);
 }
 
 #[test]
@@ -207,63 +192,26 @@ fn deletions_that_split_many_pieces_merge_in_linear_time() {
     let deletions = 100_000;
     // One character of every other piece, so each deletion splits a piece.
     let splitting = deleting(&(0..deletions).map(|piece| (4 * piece + 1, 1)).collect::<Vec<_>>());
-    // The same pieces whole: nothing splits.
-    let whole = deleting(&(0..deletions).map(|piece| (4 * piece, 2)).collect::<Vec<_>>());
-    let left = 2 * pieces - deletions;
-
-    let mut fastest = (Duration::MAX, Duration::MAX);
-    for _ in 0..2 {
-        fastest.1 = fastest
-            .1
-            .min(time_to_merge_into(Some(&page), &whole, left - deletions));
-        fastest.0 = fastest.0.min(time_to_merge_into(Some(&page), &splitting, left));
-    }
-    let (with_splits, without_splits) = fastest;
 
     // yrs 0.28.1 shifted the rest of the client's piece list after every
     // split.
-    assert!(
-        with_splits < without_splits * 2,
-        "{with_splits:?} with splits, {without_splits:?} without"
-    );
+    let costs = cost_to_merge(Some(&page), &splitting, 2 * pieces - deletions);
+    assert_linear(costs, pieces);
 }
 
 #[test]
 fn deletions_inside_one_long_piece_merge_in_linear_time() {
     let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let deletions = 40_000;
-    let piece_length = 50;
-    let characters = deletions * piece_length;
+    let characters = deletions * 50;
     let pasted = typed_pieces(1, &vec![b'a'; characters as usize], |_| (None, None));
-    // The same text as many short pieces, each typed at the start of the
-    // page, so none join.
-    let short = vec![b'a'; piece_length as usize];
-    let typed = typed_pieces(deletions, &short, |clock| (None, Some(clock - piece_length)));
-    let long_page = merge(None, &pasted, CLIENT).expect("the update is accepted");
-    let short_page = merge(None, &typed, CLIENT).expect("the update is accepted");
-    // One character inside every stretch of `piece_length`.
-    let ranges: Vec<(u64, u64)> = (0..deletions)
-        .map(|stretch| (stretch * piece_length + 1, 1))
-        .collect();
-    let scattered = deleting(&ranges);
-    let left = characters - deletions;
-
-    let mut fastest = (Duration::MAX, Duration::MAX);
-    for _ in 0..2 {
-        fastest.1 = fastest
-            .1
-            .min(time_to_merge_into(Some(&short_page), &scattered, left));
-        fastest.0 = fastest
-            .0
-            .min(time_to_merge_into(Some(&long_page), &scattered, left));
-    }
-    let (in_one_piece, in_many_pieces) = fastest;
+    let page = merge(None, &pasted, CLIENT).expect("the update is accepted");
+    // One character inside every stretch of 50.
+    let ranges: Vec<(u64, u64)> = (0..deletions).map(|stretch| (stretch * 50 + 1, 1)).collect();
 
     // yrs 0.28.1 copied the rest of the piece's text at every split.
-    assert!(
-        in_one_piece < in_many_pieces * 2,
-        "{in_one_piece:?} in one piece, {in_many_pieces:?} in many"
-    );
+    let costs = cost_to_merge(Some(&page), &deleting(&ranges), characters - deletions);
+    assert_linear(costs, characters);
 }
 
 /// One piece of `text` for the client, starting at `clock` and typed at the
@@ -291,30 +239,28 @@ fn small_deletions_cost_nothing_for_text_they_leave_alone() {
     let deletions: Vec<Vec<u8>> = (0..edits as u64)
         .map(|edit| deleting(&[(3 * edit + 1, 1)]))
         .collect();
-    let time_to_replay = |with_long_piece: bool| {
+    let cost_to_replay = |with_long_piece: bool| {
         let mut replay = PageMerge::default();
         replay.add(&short, CLIENT).expect("the update is accepted");
         if with_long_piece {
             replay.add(&long, CLIENT).expect("the update is accepted");
         }
-        let started = Instant::now();
+        cost_counters::take();
         for deletion in &deletions {
             replay.add(deletion, CLIENT).expect("the update is accepted");
         }
-        started.elapsed()
+        cost_counters::take()
     };
 
-    let mut fastest = (Duration::MAX, Duration::MAX);
-    for _ in 0..2 {
-        fastest.1 = fastest.1.min(time_to_replay(false));
-        fastest.0 = fastest.0.min(time_to_replay(true));
-    }
-    let (with_long_piece, without) = fastest;
+    let with_long_piece = cost_to_replay(true);
+    let without = cost_to_replay(false);
 
     // An earlier version of the patched yrs copied every piece after the
-    // first split, split or not.
+    // first split, split or not. Now the long piece only moves along one
+    // place at each of the two splits per edit.
     assert!(
-        with_long_piece < without * 2 + Duration::from_millis(50),
+        with_long_piece.content_copied == without.content_copied
+            && with_long_piece.pieces_moved <= without.pieces_moved + 2 * edits as u64,
         "{with_long_piece:?} with a long piece after them, {without:?} without"
     );
 }

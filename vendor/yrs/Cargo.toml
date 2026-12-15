@@ -34,6 +34,7 @@ license = "MIT"
 repository = "https://github.com/y-crdt/y-crdt/"
 
 [features]
+cost-counters = []
 default = []
 small-client = []
 sync = []

@@ -80,6 +80,7 @@ impl ClientBlockList {
     }
 
     pub(crate) fn insert(&mut self, index: usize, cell: Block) {
+        cost_counters::note_pieces_moved(self.inner.len() - index);
         self.inner.insert(index, UnsafeCell::new(cell));
     }
 
@@ -109,6 +110,7 @@ impl ClientBlockList {
             return Vec::new();
         };
         let rest = self.inner.split_off(start);
+        cost_counters::note_pieces_moved(rest.len());
         self.inner.reserve(rest.len() + clocks.len());
         let mut clocks = clocks.iter().peekable();
         let mut rights = Vec::with_capacity(clocks.len());
@@ -163,9 +165,11 @@ impl ClientBlockList {
                 self.squash_into(kept, i);
             } else {
                 kept += 1;
+                cost_counters::note_pieces_moved(usize::from(kept != i));
                 self.inner.swap(kept, i);
             }
         }
+        cost_counters::note_pieces_moved(self.inner.len() - 1 - *last.end());
         self.inner.drain(kept + 1..=*last.end());
     }
 
@@ -187,6 +191,7 @@ impl ClientBlockList {
 
         let merged = pos - start;
         if merged > 0 {
+            cost_counters::note_pieces_moved(self.inner.len() - 1 - pos);
             self.inner.drain(start + 1..=pos);
         }
         merged
@@ -212,6 +217,7 @@ impl ClientBlockList {
                 self.squash_into(kept, i);
             } else {
                 kept += 1;
+                cost_counters::note_pieces_moved(usize::from(kept != i));
                 self.inner.swap(kept, i);
             }
         }
@@ -314,6 +320,7 @@ impl BlockStore {
                             let mut id = block.id();
                             id.clock += block.len();
                             let skip = Block::Skip(BlockRange::new(id, diff_end));
+                            cost_counters::note_pieces_moved(list.inner.len() - index - 1);
                             list.inner.insert(index + 1, UnsafeCell::new(skip));
                         }
                         self.skips.remove_range(&block.range());

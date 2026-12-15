@@ -65,6 +65,8 @@ apple-native-keyring-store = { version = "1", features = ["protected"] }
 [dev-dependencies]
 async-trait = "0.1"
 rusqlite = { version = "0.37", features = ["hooks"] }
+# Counts yrs's work in tests; the feature stays out of every other build.
+yrs = { version = "=0.28.1", features = ["cost-counters"] }
 
 [lints]
 workspace = true

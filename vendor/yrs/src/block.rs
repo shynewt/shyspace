@@ -1,5 +1,6 @@
 use crate::block_store::BlockStore;
 use crate::branch::{Branch, BranchPtr};
+use crate::cost_counters;
 use crate::doc::{DocAddr, OffsetKind};
 use crate::encoding::read::Error;
 use crate::gc::GCCollector;
@@ -2166,6 +2167,7 @@ impl ItemContent {
     pub(crate) fn splice(&mut self, offset: usize, encoding: OffsetKind) -> Option<ItemContent> {
         match self {
             ItemContent::Any(value) => {
+                cost_counters::note_content_copied(value.len());
                 let (left, right) = value.split_at(offset);
                 let left = left.to_vec();
                 let right = right.to_vec();
@@ -2173,6 +2175,7 @@ impl ItemContent {
                 Some(ItemContent::Any(right))
             }
             ItemContent::String(string) => {
+                cost_counters::note_content_copied(string.len_utf8());
                 // compute offset given in unicode code points into byte position
                 let (left, right) = split_str(&string, offset, encoding);
                 let left: SplittableString = left.as_ref().into();
@@ -2187,6 +2190,7 @@ impl ItemContent {
                 Some(right)
             }
             ItemContent::JSON(value) => {
+                cost_counters::note_content_copied(value.len());
                 let (left, right) = value.split_at(offset);
                 let left = left.to_vec();
                 let right = right.to_vec();
@@ -2217,6 +2221,7 @@ impl ItemContent {
             return Vec::new();
         }
         if let (ItemContent::String(string), OffsetKind::Utf16) = (&mut *self, encoding) {
+            cost_counters::note_content_copied(string.len_utf8());
             let mut parts = split_str_utf16_many(string.as_str(), offsets).into_iter();
             if let Some(first) = parts.next() {
                 *string = first;
@@ -2243,6 +2248,7 @@ impl ItemContent {
         //TODO: change `other` to Self (not ref) and return type to Option<Self> (none if merge suceeded)
         match (self, other) {
             (ItemContent::Any(v1), ItemContent::Any(v2)) => {
+                cost_counters::note_content_copied(v2.len());
                 v1.append(&mut v2.clone());
                 true
             }
@@ -2251,10 +2257,12 @@ impl ItemContent {
                 true
             }
             (ItemContent::JSON(v1), ItemContent::JSON(v2)) => {
+                cost_counters::note_content_copied(v2.len());
                 v1.append(&mut v2.clone());
                 true
             }
             (ItemContent::String(v1), ItemContent::String(v2)) => {
+                cost_counters::note_content_copied(v2.len_utf8());
                 v1.push_str(v2.as_str());
                 true
             }

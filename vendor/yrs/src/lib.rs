@@ -615,6 +615,7 @@
 mod alt;
 pub mod block;
 mod block_store;
+pub mod cost_counters;
 pub mod doc;
 mod event;
 mod id_map;
