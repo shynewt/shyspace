@@ -49,6 +49,7 @@ test("an update notice names whose app sent what this version can't read, withou
     last_sync_ms: Date.now(),
     error: null,
     removed: false,
+    likely_removed: false,
     needs_update: true,
     needs_update_from: from,
   });
@@ -79,6 +80,7 @@ test("a workspace you were removed from says so, rather than connecting forever"
     last_sync_ms: null,
     error: null,
     removed: true,
+    likely_removed: false,
     needs_update: false,
     needs_update_from: [],
   };
@@ -88,12 +90,36 @@ test("a workspace you were removed from says so, rather than connecting forever"
   await expect(page.getByText("Connecting…")).toHaveCount(0);
 });
 
+test("a device that may have been removed says so calmly, rather than showing a sync problem", async ({ page }) => {
+  const turnedAway = {
+    peers: 0,
+    last_sync_ms: null,
+    error: "The workspace admin's device no longer accepts this device. Most likely it was removed.",
+    removed: false,
+    likely_removed: true,
+    needs_update: false,
+    needs_update_from: [],
+  };
+  await answerWith(page, "status", turnedAway, { kind: "sync" });
+  await page
+    .getByRole("dialog", { name: "This device may have been removed" })
+    .getByRole("button", { name: "Keep reading" })
+    .click();
+
+  await page.getByText("May have been removed", { exact: true }).hover();
+  await expect(page.getByRole("tooltip")).toHaveText(
+    "The workspace admin's device no longer accepts this device, most likely because it was removed. It stopped syncing, and tries again when shyspace starts again.",
+  );
+  await expect(page.getByText("Sync problem")).toHaveCount(0);
+});
+
 test("syncing through the bucket alone looks calm, not like a warning", async ({ page }) => {
   const idle = {
     peers: 0,
     last_sync_ms: Date.now(),
     error: null,
     removed: false,
+    likely_removed: false,
     needs_update: false,
     needs_update_from: [],
   };

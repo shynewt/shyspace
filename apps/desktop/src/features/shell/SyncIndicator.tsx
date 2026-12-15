@@ -44,6 +44,14 @@ function describeStatus(
       detail: "You were removed from this workspace. This device keeps what it had and no longer syncs it.",
     };
   }
+  if (status.likely_removed) {
+    return {
+      tone: "idle",
+      label: "May have been removed",
+      detail:
+        "The workspace admin's device no longer accepts this device, most likely because it was removed. It stopped syncing, and tries again when shyspace starts again.",
+    };
+  }
   if (status.error) return { tone: "error", label: "Sync problem", detail: status.error };
   if (status.needs_update) {
     return { tone: "error", label: "Update shyspace", detail: unreadableNotice(status.needs_update_from, members) };

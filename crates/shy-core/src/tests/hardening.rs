@@ -5327,10 +5327,13 @@ mod storage_key_handoff {
     use iroh::SecretKey;
 
     use super::{
-        super::key_rotation::{FIRST_KEY, Provider, admin_bob_carol, change_key},
+        super::{
+            key_handoff::Peers,
+            key_rotation::{FIRST_KEY, Provider, admin_bob_carol, change_key},
+        },
         *,
     };
-    use crate::sync::key_handoff::{KeyAnswer, KeyRequest};
+    use crate::sync::key_handoff::{KeyAnswer, KeyRequest, KeyState};
 
     fn key_in_use(member: &Workspace) -> String {
         member.storage_settings().unwrap().access_key_id
@@ -5549,6 +5552,36 @@ mod storage_key_handoff {
         assert!(
             !rations.may_answer(carol, 1, now),
             "a page refused isn't followed on"
+        );
+    }
+
+    /// A member can refuse to know a device whose key stopped working, but
+    /// only the admin's refusal counts: a hostile member refusing falsely,
+    /// with everyone else out of reach, can't make the device think it was
+    /// removed and stop asking.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_member_refusing_falsely_cant_make_a_device_look_removed() {
+        let provider = Provider::new();
+        let (_root, admin, bob, carol) = admin_bob_carol(&provider).await;
+        change_key(&admin, "second").await;
+        provider.delete_key(FIRST_KEY);
+
+        let only_bob_refusing = Peers::new(&carol, &[]).refusing_falsely(&bob);
+        for _ in 0..3 {
+            assert_eq!(
+                carol.recover_storage_key(&only_bob_refusing).await.unwrap(),
+                KeyState::Refused
+            );
+        }
+        assert!(!carol.status().likely_removed);
+
+        carol
+            .receive_heartbeat(&admin.heartbeat(PresenceState::Online).unwrap())
+            .unwrap();
+        let admin_back = Peers::new(&carol, &[&admin]).refusing_falsely(&bob);
+        assert_eq!(
+            carol.recover_storage_key(&admin_back).await.unwrap(),
+            KeyState::Recovered
         );
     }
 

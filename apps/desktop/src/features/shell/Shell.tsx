@@ -1,7 +1,7 @@
 import { UserX } from "lucide-react";
 import { motion } from "motion/react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, type Session } from "../../lib/api";
+import { api, type Session, type SyncStatus } from "../../lib/api";
 import { useMembersWithCurrentStatus } from "../../lib/members";
 import type { SettingsTarget } from "../../lib/settings";
 import { SHORTCUTS } from "../../lib/shortcuts";
@@ -225,14 +225,35 @@ export function Shell({ session }: { session: Session }) {
           onNavigate={setSettingsTarget}
           onClose={() => setSettingsTarget(null)}
         />
-        <RemovedNotice isRemoved={status?.removed ?? false} />
+        <RemovedNotice notice={removedNotice(status)} />
       </HuddleProvider>
     </WorkspaceContext.Provider>
   );
 }
 
-/** Says you were removed, and offers to leave (so a new invite can bring you back here) or keep reading. */
-function RemovedNotice({ isRemoved }: { isRemoved: boolean }) {
+const REMOVED_NOTICES = {
+  removed: {
+    title: "You were removed from this workspace",
+    description:
+      "You can still read what you already had, but new messages and edits use keys you no longer receive. To come back with a new invite, leave it first.",
+  },
+  likelyRemoved: {
+    title: "This device may have been removed",
+    description:
+      "The workspace admin's device no longer accepts this device, so it stopped syncing. You can still read what you already had. To come back with a new invite, leave it first.",
+  },
+};
+
+type RemovedNoticeText = (typeof REMOVED_NOTICES)[keyof typeof REMOVED_NOTICES];
+
+function removedNotice(status: SyncStatus | undefined): RemovedNoticeText | null {
+  if (status?.removed) return REMOVED_NOTICES.removed;
+  if (status?.likely_removed) return REMOVED_NOTICES.likelyRemoved;
+  return null;
+}
+
+/** Says you were (or most likely were) removed, and offers to leave (so a new invite can bring you back here) or keep reading. */
+function RemovedNotice({ notice }: { notice: RemovedNoticeText | null }) {
   const [isDismissed, setDismissed] = useState(false);
   const [isLeaving, setLeaving] = useState(false);
   const { workspaces, shownId } = useWorkspaces();
@@ -240,10 +261,10 @@ function RemovedNotice({ isRemoved }: { isRemoved: boolean }) {
   return (
     <>
       <Dialog
-        open={isRemoved && !isDismissed && !isLeaving}
+        open={notice !== null && !isDismissed && !isLeaving}
         onOpenChange={(open) => !open && setDismissed(true)}
-        title="You were removed from this workspace"
-        description="You can still read what you already had, but new messages and edits use keys you no longer receive. To come back with a new invite, leave it first."
+        title={notice?.title ?? ""}
+        description={notice?.description ?? ""}
         width={380}
       >
         <div className="flex justify-center">

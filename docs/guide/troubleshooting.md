@@ -47,7 +47,7 @@ The workspace on this device was saved in a format this version of Shyspace can'
 
 ## Someone can't sync after a key change
 
-If the old key was deleted before their app moved to the new one, their app can't reach the bucket. It gets the new key from another member as soon as one is online, without anyone doing anything; until then their app says the storage key on this device no longer works. If their app says it has been away too long to get the new key, they choose **Leave workspace…** on their computer, then join again with a new invite. Their old membership stays listed until you remove it, and removing it starts another key change. Next time, wait until everyone shows **Moved** before you delete the old key.
+If the old key was deleted before their app moved to the new one, their app can't reach the bucket. It gets the new key from another member as soon as one is online, without anyone doing anything; until then their app says the storage key on this device no longer works. If their app says it has been away too long to get the new key, they choose **Leave workspace…** on their computer, then join again with a new invite. If it says the device **May have been removed**, your app turned it away as no longer a member: most likely it was removed while away. It stops syncing and tries again the next time shyspace starts; to come back, they leave the workspace and join again with a new invite. Their old membership stays listed until you remove it, and removing it starts another key change. Next time, wait until everyone shows **Moved** before you delete the old key.
 
 ## "The old key still works"
 

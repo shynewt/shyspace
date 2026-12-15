@@ -433,6 +433,15 @@ export class FakeBackend {
     this.notify({ kind: "removed" });
   }
 
+  /** The workspace whose admin's device refused this device, as the core concludes when its key stops working. */
+  private likelyRemovedFrom: string | null = null;
+
+  /** The shown workspace's admin's device refuses this device, and its bucket key no longer works. */
+  refuseMeAsLikelyRemoved(): void {
+    this.likelyRemovedFrom = this.session?.workspace_id ?? null;
+    this.notify({ kind: "sync" });
+  }
+
   removeMeFromPrivateChannel(name: string): void {
     this.private.receiveChange(this.chat.channelNamed(name).id, { removed: this.me() });
   }
@@ -901,6 +910,7 @@ export class FakeBackend {
           last_sync_ms: Date.now(),
           error: null,
           removed: this.removedFrom !== null && this.removedFrom === this.session?.workspace_id,
+          likely_removed: this.likelyRemovedFrom !== null && this.likelyRemovedFrom === this.session?.workspace_id,
           needs_update: false,
           needs_update_from: [],
         };

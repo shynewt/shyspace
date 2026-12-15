@@ -100,7 +100,7 @@ impl Admitted {
     }
 }
 
-const NOT_A_MEMBER: VarInt = VarInt::from_u32(403);
+pub(super) const NOT_A_MEMBER: VarInt = VarInt::from_u32(403);
 
 /// Only current members may be connected to us, in either direction, so
 /// outsiders and removed members can't watch traffic or flood us with junk to
@@ -185,25 +185,29 @@ impl Net {
         topic: [u8; 32],
         incoming: mpsc::Sender<Incoming>,
         extra: Option<&ExtraProtocols>,
+        members: &[PublicKey],
     ) -> Result<Self> {
         Self::start_with(
             Endpoint::builder(presets::N0).secret_key(identity),
             topic,
             incoming,
             extra,
+            members,
         )
         .await
     }
 
-    /// Binds `endpoint` and runs gossip on it. Allows no one until
-    /// `set_members` is called, and members only over X25519MLKEM768.
+    /// Binds `endpoint` and runs gossip on it, allowing `members` from the
+    /// first connection on, and only over X25519MLKEM768.
     pub(crate) async fn start_with(
         endpoint: endpoint::Builder,
         topic: [u8; 32],
         incoming: mpsc::Sender<Incoming>,
         extra: Option<&ExtraProtocols>,
+        members: &[PublicKey],
     ) -> Result<Self> {
         let members_only = MembersOnly::default();
+        members_only.set_members(members);
         let endpoint = endpoint
             .crypto_provider(super::member_tls::crypto_provider())
             .hooks(members_only.clone())
@@ -366,11 +370,14 @@ mod tests {
     use iroh::address_lookup::memory::MemoryLookup;
 
     use super::*;
+    use crate::transport::key_handoff::NotAMember;
 
     async fn local_net(lookup: &MemoryLookup) -> (PublicKey, Net, mpsc::Receiver<Incoming>) {
         let (sender, receiver) = mpsc::channel(16);
         let builder = Endpoint::builder(presets::Minimal).address_lookup(lookup.clone());
-        let net = Net::start_with(builder, [7; 32], sender, None).await.unwrap();
+        let net = Net::start_with(builder, [7; 32], sender, None, &[])
+            .await
+            .unwrap();
         let endpoint = net.router.endpoint();
         lookup.add_endpoint_info(endpoint.addr());
         (endpoint.id(), net, receiver)
@@ -499,7 +506,7 @@ mod tests {
         let (sender, _receiver) = mpsc::channel(16);
         let builder = Endpoint::builder(presets::Minimal).address_lookup(lookup.clone());
         let extra = ExtraProtocols::new(|_, router| router.accept(ECHO_ALPN, Echo));
-        let net = Net::start_with(builder, [7; 32], sender, Some(&extra))
+        let net = Net::start_with(builder, [7; 32], sender, Some(&extra), &[])
             .await
             .unwrap();
         let endpoint = net.router.endpoint();
@@ -758,8 +765,94 @@ mod tests {
         outsider.set_members(&[alice_id, outsider_id]);
         let mut asks = answer_key_requests(alice_inbox, Some(KeyAnswer::TooFarBehind));
 
-        assert!(outsider.ask_for_storage_key(alice_id, &ASKED).await.is_err());
+        let error = outsider
+            .ask_for_storage_key(alice_id, &ASKED)
+            .await
+            .expect_err("an outsider gets no answer");
+
+        assert!(error.downcast_ref::<NotAMember>().is_some(), "{error:#}");
         assert!(asks.try_recv().is_err(), "the workspace never saw the request");
+    }
+
+    /// A member that won't answer refuses for other reasons than membership,
+    /// and one that can't be reached refuses nothing: neither says the asker
+    /// is no longer a member.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_refusing_a_non_member_says_the_asker_isnt_a_member() {
+        let lookup = MemoryLookup::new();
+        let (alice_id, alice, alice_inbox) = local_net(&lookup).await;
+        let (bob_id, bob, _bob_inbox) = local_net(&lookup).await;
+        let (gone_id, gone, _gone_inbox) = local_net(&lookup).await;
+        alice.set_members(&[alice_id, bob_id]);
+        bob.set_members(&[alice_id, bob_id, gone_id]);
+        let _asks = answer_key_requests(alice_inbox, None);
+        gone.shutdown().await;
+
+        let declined = bob
+            .ask_for_storage_key(alice_id, &ASKED)
+            .await
+            .expect_err("declined");
+        let unreachable = bob
+            .ask_for_storage_key(gone_id, &ASKED)
+            .await
+            .expect_err("unreachable");
+
+        assert!(declined.downcast_ref::<NotAMember>().is_none(), "{declined:#}");
+        assert!(
+            unreachable.downcast_ref::<NotAMember>().is_none(),
+            "{unreachable:#}"
+        );
+    }
+
+    /// A device starting up admits its members from the first connection,
+    /// so it never refuses one of them as not a member.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_net_admits_the_members_it_starts_with_at_once() {
+        let lookup = MemoryLookup::new();
+        let (bob_id, bob, _bob_inbox) = local_net(&lookup).await;
+        let alice_key = SecretKey::generate();
+        let alice_id = alice_key.public();
+        bob.set_members(&[alice_id, bob_id]);
+        let (sender, alice_inbox) = mpsc::channel(16);
+        let builder = Endpoint::builder(presets::Minimal)
+            .address_lookup(lookup.clone())
+            .secret_key(alice_key);
+        let alice = Net::start_with(builder, [7; 32], sender, None, &[alice_id, bob_id])
+            .await
+            .unwrap();
+        lookup.add_endpoint_info(alice.router.endpoint().addr());
+        let _asks = answer_key_requests(alice_inbox, Some(KeyAnswer::TooFarBehind));
+
+        let answer = bob.ask_for_storage_key(alice_id, &ASKED).await;
+
+        assert_eq!(answer.unwrap(), KeyAnswer::TooFarBehind);
+    }
+
+    /// A member removed while connected is cut off with the same refusal.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_member_removed_while_asking_is_told_it_isnt_a_member() {
+        let lookup = MemoryLookup::new();
+        let (alice_id, alice, mut alice_inbox) = local_net(&lookup).await;
+        let (bob_id, bob, _bob_inbox) = local_net(&lookup).await;
+        alice.set_members(&[alice_id, bob_id]);
+        bob.set_members(&[alice_id, bob_id]);
+        let alice = Arc::new(alice);
+        let removing = alice.clone();
+        tokio::spawn(async move {
+            while let Some(incoming) = alice_inbox.recv().await {
+                if let Incoming::KeyRequest(request) = incoming {
+                    removing.set_members(&[alice_id]);
+                    drop(request);
+                }
+            }
+        });
+
+        let error = bob
+            .ask_for_storage_key(alice_id, &ASKED)
+            .await
+            .expect_err("removed while asking");
+
+        assert!(error.downcast_ref::<NotAMember>().is_some(), "{error:#}");
     }
 
     /// The answering side reset the stream or closed the connection as refused.

@@ -170,7 +170,9 @@ mod tests {
     async fn local_net(lookup: &MemoryLookup) -> (PublicKey, Net) {
         let (sender, _receiver) = mpsc::channel(16);
         let builder = Endpoint::builder(presets::Minimal).address_lookup(lookup.clone());
-        let net = Net::start_with(builder, [7; 32], sender, None).await.unwrap();
+        let net = Net::start_with(builder, [7; 32], sender, None, &[])
+            .await
+            .unwrap();
         let id = net.endpoint().id();
         lookup.add_endpoint_info(net.endpoint().addr());
         (id, net)

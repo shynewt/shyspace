@@ -50,6 +50,8 @@ const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(25);
 /// How often commit slots, fork proofs and peers are looked at between sweeps.
 const SLOW_DUTIES_EVERY: Duration = Duration::from_secs(10 * 60);
 const KEY_REFUSED: &str = "The storage key on this device no longer works. It gets the new one from another member once one is online.";
+const KEY_REFUSED_BY_ADMIN: &str =
+    "The workspace admin's device no longer accepts this device. Most likely it was removed.";
 const KEY_TOO_FAR_BEHIND: &str = "This device has been away too long to get the new storage key from another member. Ask the admin for a new invite.";
 /// Batches bursts of writes (like typing) into one bucket upload.
 const PUSH_DEBOUNCE: Duration = Duration::from_millis(600);
@@ -75,6 +77,10 @@ pub struct SyncStatus {
     pub last_sync_ms: Option<i64>,
     pub error: Option<String>,
     pub removed: bool,
+    /// The bucket refuses this device's key, and the admin's device refused
+    /// it as not a member: most likely it was removed while away.
+    /// It stopped syncing until the workspace opens again.
+    pub likely_removed: bool,
     /// A teammate's newer version sent a change this one can't read, and
     /// their later changes wait for it until this app is updated; or the
     /// admin's newer version made a commit this one can't follow.
@@ -82,6 +88,12 @@ pub struct SyncStatus {
     /// Whose apps sent those changes (member ids), so a false alarm (junk
     /// signed on purpose) points at its source.
     pub needs_update_from: Vec<String>,
+}
+
+impl SyncStatus {
+    pub(crate) fn has_stopped(&self) -> bool {
+        self.removed || self.likely_removed
+    }
 }
 
 impl Workspace {
@@ -177,7 +189,7 @@ impl Workspace {
                     _ = tokio::time::sleep(wait) => {}
                     _ = stopped.changed() => break,
                 }
-                if beater.status().removed {
+                if beater.status().has_stopped() {
                     break;
                 }
                 // Someone whose heartbeats stopped is now unreachable, or
@@ -191,6 +203,8 @@ impl Workspace {
                     Err(error) => warn!("could not check who is reachable: {error:#}"),
                 }
             }
+            #[cfg(test)]
+            beater.note_loop_ended("heartbeat");
         });
 
         // What we write goes up on its own, not behind a long pull.
@@ -236,7 +250,7 @@ impl Workspace {
                     false => PassKind::Check,
                 };
                 let has_found_new = syncer.pass(kind).await;
-                if syncer.status().removed {
+                if syncer.status().has_stopped() {
                     break;
                 }
                 let wait = syncer.cadence().stretch(pacing.after_check(has_found_new));
@@ -251,7 +265,27 @@ impl Workspace {
                     NextCheck::Stopped => break,
                 }
             }
+            #[cfg(test)]
+            syncer.note_loop_ended("sync");
         });
+    }
+
+    #[cfg(test)]
+    fn note_loop_ended(&self, name: &'static str) {
+        self.inner
+            .ended_loops
+            .lock()
+            .expect("ended loops lock")
+            .push(name);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_loop_ended(&self, name: &str) -> bool {
+        self.inner
+            .ended_loops
+            .lock()
+            .expect("ended loops lock")
+            .contains(&name)
     }
 
     /// Waits `wait`, looking every `SHORT_WAIT` for reasons to check sooner:
@@ -367,6 +401,21 @@ impl Workspace {
     /// it is when it opens again.
     pub(crate) fn mark_removed(&self) {
         self.status_lock().removed = true;
+        self.close_net();
+    }
+
+    /// Stops syncing as a removal does, but only until the workspace opens
+    /// again: the device couldn't read its removal, so this is a guess.
+    pub(crate) fn mark_likely_removed(&self) {
+        {
+            let mut status = self.status_lock();
+            status.likely_removed = true;
+            status.error = Some(KEY_REFUSED_BY_ADMIN.to_owned());
+        }
+        self.close_net();
+    }
+
+    fn close_net(&self) {
         if let Some(net) = self.take_net() {
             self.inner.runtime.spawn(async move { net.shutdown().await });
         }
@@ -392,13 +441,13 @@ impl Workspace {
     async fn pass(&self, kind: PassKind) -> bool {
         let has_found_new = self.locked_pass(kind).await;
         if self.is_admin()
-            && !self.status().removed
+            && !self.status().has_stopped()
             && let Err(error) = self.act_on_device_changes().await
         {
             warn!("couldn't act on device changes yet: {error:#}");
         }
         if !self.is_reading_only()
-            && !self.status().removed
+            && !self.status().has_stopped()
             && let Err(error) = self.tend_pending_links().await
         {
             warn!("couldn't tend this device's confirmed links yet: {error:#}");
@@ -411,6 +460,11 @@ impl Workspace {
         // A pass that waited for the lock while the workspace was closing
         // has nothing left to do.
         if *self.inner.stopped.borrow() {
+            return false;
+        }
+        // Nothing to learn until the workspace opens again, and the status
+        // keeps saying why.
+        if self.status().likely_removed {
             return false;
         }
         if self.is_reading_only() {
@@ -442,7 +496,7 @@ impl Workspace {
             }
             Err(error) => errors.push(error),
         }
-        if !self.status().removed {
+        if !self.status().has_stopped() {
             let is_slow_due = matches!(kind, PassKind::Sweep) || self.take_slow_duties_if_due();
             let mut has_snapshot = true;
             if self.is_admin() {
@@ -524,6 +578,7 @@ impl Workspace {
                 Ok(KeyState::Recovered) => self.inner.wake.notify_one(),
                 Ok(KeyState::Refused) => errors.insert(0, anyhow::anyhow!(KEY_REFUSED)),
                 Ok(KeyState::TooFarBehind) => errors.insert(0, anyhow::anyhow!(KEY_TOO_FAR_BEHIND)),
+                Ok(KeyState::LikelyRemoved) => errors.insert(0, anyhow::anyhow!(KEY_REFUSED_BY_ADMIN)),
                 Err(error) => errors.push(error),
             }
         }

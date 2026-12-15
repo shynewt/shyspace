@@ -375,6 +375,8 @@ export type SyncStatus = {
   last_sync_ms: number | null;
   error: string | null;
   removed: boolean;
+  /** The admin's device refused this device as not a member and its bucket key stopped working; it stopped syncing until it opens again. */
+  likely_removed: boolean;
   needs_update: boolean;
   /** Member ids of the teammates whose apps sent what this version can't read. */
   needs_update_from: string[];

@@ -12,13 +12,13 @@ use std::{
 use anyhow::{Context, Result};
 use iroh::{
     Endpoint, PublicKey,
-    endpoint::{Connection, RecvStream, SendStream, VarInt},
+    endpoint::{Connection, ConnectionError, RecvStream, SendStream, VarInt},
     protocol::{AcceptError, ProtocolHandler},
 };
 use tokio::sync::{mpsc, oneshot};
 use tracing::{debug, warn};
 
-use super::gossip::Incoming;
+use super::gossip::{Incoming, NOT_A_MEMBER};
 use crate::{
     ops::MAX_OP_BYTES,
     sync::key_handoff::{KeyAnswer, KeyRequest, MAX_HANDOFF_COMMITS, MAX_PAGE_COMMIT_BYTES},
@@ -40,6 +40,19 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_OPEN: usize = 8;
 pub(super) const REFUSED: VarInt = VarInt::from_u32(2);
 const ANSWERED: VarInt = VarInt::from_u32(1);
+
+/// The member's device refused the connection as it refuses anyone who
+/// isn't a current member there.
+#[derive(Debug)]
+pub struct NotAMember;
+
+impl std::fmt::Display for NotAMember {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("refused as not a member of this workspace")
+    }
+}
+
+impl std::error::Error for NotAMember {}
 
 /// A request for the workspace, with where its answer goes; `None` means
 /// it isn't answered.
@@ -157,6 +170,8 @@ impl ProtocolHandler for KeyHandoff {
 }
 
 /// Asks `member`'s device for the storage settings and reads its answer.
+/// Fails with [`NotAMember`] in the chain when that device refused us as
+/// not a member.
 pub async fn ask_for_storage_key(
     endpoint: &Endpoint,
     member: PublicKey,
@@ -164,14 +179,28 @@ pub async fn ask_for_storage_key(
 ) -> Result<KeyAnswer> {
     let bytes = postcard::to_stdvec(request)?;
     tokio::time::timeout(ASK_TIMEOUT, async {
+        // The members-only hooks refuse once their side of the handshake
+        // ends, after ours: the refusal closes the connection we hold.
         let connection = endpoint.connect(member, KEY_HANDOFF_ALPN).await?;
-        let (mut send, mut receive) = connection.open_bi().await?;
-        send.write_all(&bytes).await?;
-        send.finish()?;
-        let answer = receive.read_to_end(MAX_ANSWER_BYTES).await.context("no answer")?;
-        connection.close(ANSWERED, b"read");
-        Ok(postcard::from_bytes(&answer)?)
+        let answer = ask_on(&connection, &bytes).await;
+        match connection.close_reason() {
+            Some(reason) if is_not_a_member(&reason) => answer.context(NotAMember),
+            _ => answer,
+        }
     })
     .await
     .context("asking for the storage settings took too long")?
+}
+
+async fn ask_on(connection: &Connection, request: &[u8]) -> Result<KeyAnswer> {
+    let (mut send, mut receive) = connection.open_bi().await?;
+    send.write_all(request).await?;
+    send.finish()?;
+    let answer = receive.read_to_end(MAX_ANSWER_BYTES).await.context("no answer")?;
+    connection.close(ANSWERED, b"read");
+    Ok(postcard::from_bytes(&answer)?)
+}
+
+fn is_not_a_member(closed: &ConnectionError) -> bool {
+    matches!(closed, ConnectionError::ApplicationClosed(close) if close.error_code == NOT_A_MEMBER)
 }

@@ -25,7 +25,11 @@ use crate::{
     membership::follow::CommitOutcome,
     ops::{Envelope, Op},
     storage::Store,
-    transport::{gossip::Net, heads::is_refused, key_handoff::KeyRequestIn},
+    transport::{
+        gossip::Net,
+        heads::is_refused,
+        key_handoff::{KeyRequestIn, NotAMember},
+    },
     views::{Change, PresenceState, member_id},
     workspace::Workspace,
 };
@@ -95,6 +99,10 @@ pub struct KeyRound {
     /// Members who said we're too far behind; believed only after a full
     /// round, and if every member who answered said so.
     too_far_behind: HashSet<PublicKey>,
+    /// Whether the admin's device refused us as not a member. Only the
+    /// admin changes membership, so its view is never behind; another
+    /// member's refusal may be, or may be a lie, and counts for nothing.
+    is_refused_by_admin: bool,
 }
 
 /// Where a device stands with its bucket key after trying to recover it.
@@ -108,6 +116,9 @@ pub(crate) enum KeyState {
     Refused,
     /// Refused, and members said this device is too far behind.
     TooFarBehind,
+    /// Refused, and the admin's device refused this device as not a
+    /// member: most likely it was removed while away. It stopped asking.
+    LikelyRemoved,
 }
 
 /// Asks one member for the storage settings.
@@ -313,7 +324,7 @@ impl Workspace {
     /// When the bucket refuses our key, asks members who haven't been asked
     /// this round for the current settings, until one works.
     pub(crate) async fn recover_storage_key(&self, asker: &impl KeyAsker) -> Result<KeyState> {
-        if self.is_admin() || self.status().removed || self.is_key_working().await {
+        if self.is_admin() || self.status().has_stopped() || self.is_key_working().await {
             self.key_round().take();
             return Ok(KeyState::Working);
         }
@@ -330,6 +341,9 @@ impl Workspace {
                         "{} couldn't hand over the storage settings: {error:#}",
                         member_id(&member)
                     );
+                    if member == self.inner.config.admin && error.downcast_ref::<NotAMember>().is_some() {
+                        self.key_round().is_refused_by_admin = true;
+                    }
                     // Everyone gets one try a round; after that, members who
                     // seem offline are retried one a pass, as each can take
                     // the whole timeout.
@@ -351,7 +365,7 @@ impl Workspace {
                 Ok(_) => {}
                 Err(error) => warn!("ignoring storage settings from {}: {error:#}", member_id(&member)),
             }
-            if self.status().removed {
+            if self.status().has_stopped() {
                 return Ok(KeyState::Working);
             }
         }
@@ -361,10 +375,20 @@ impl Workspace {
             .into_iter()
             .filter(|member| *member != me)
             .collect();
-        Ok(match self.key_round().says_too_far_behind(&others) {
-            true => KeyState::TooFarBehind,
-            false => KeyState::Refused,
-        })
+        let state = {
+            let round = self.key_round();
+            if round.is_refused_by_admin {
+                KeyState::LikelyRemoved
+            } else if round.says_too_far_behind(&others) {
+                KeyState::TooFarBehind
+            } else {
+                KeyState::Refused
+            }
+        };
+        if state == KeyState::LikelyRemoved {
+            self.mark_likely_removed();
+        }
+        Ok(state)
     }
 
     pub(crate) fn key_request(&self) -> Result<KeyRequest> {

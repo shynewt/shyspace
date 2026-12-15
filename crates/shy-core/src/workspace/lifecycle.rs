@@ -632,12 +632,19 @@ impl Workspace {
         let net = match networking {
             Networking::Online => {
                 let topic = gossip_topic(&config.workspace_id);
+                // Before the endpoint takes a connection: until then it
+                // would refuse every member as not one.
+                let members = match state.mls.is_active() {
+                    true => state.mls.members()?,
+                    false => Vec::new(),
+                };
                 Some(
                     Net::start(
                         identity.clone(),
                         topic,
                         incoming_sender,
                         options.protocols.as_ref(),
+                        &members,
                     )
                     .await?,
                 )
@@ -728,6 +735,8 @@ impl Workspace {
                 #[cfg(test)]
                 audience_pause: Mutex::default(),
                 #[cfg(test)]
+                ended_loops: Mutex::default(),
+                #[cfg(test)]
                 removal_pause: Mutex::default(),
                 #[cfg(test)]
                 drop_segment_transaction: Default::default(),
@@ -749,8 +758,7 @@ impl Workspace {
         if let Err(error) = workspace.finish_view_work() {
             warn!("the views will catch up with a removal at the next pass: {error:#}");
         }
-        if let Some(net) = workspace.net() {
-            net.set_members(&workspace.current_members()?);
+        if workspace.net().is_some() {
             workspace.spawn_background(incoming);
         }
         Ok(workspace)

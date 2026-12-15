@@ -1,7 +1,7 @@
 //! A member who missed a bucket key change while offline gets the new key
 //! from another member once the old one is deleted (#259).
 
-use std::sync::Mutex;
+use std::{sync::Mutex, time::Duration};
 
 use anyhow::{Context, Result};
 use iroh::PublicKey;
@@ -15,16 +15,21 @@ use crate::{
     sync::key_handoff::{
         KeyAnswer, KeyAsker, KeyRequest, KeyState, MAX_HANDOFF_COMMITS, MAX_PAGE_COMMIT_BYTES,
     },
+    transport::key_handoff::NotAMember,
     views::PresenceState,
+    workspace::Networking,
 };
 
-/// Members `asker` can reach, answering as their app would.
+/// Members `asker` can reach, answering as their app would: refusing the
+/// connection of anyone they don't count as a member.
 pub struct Peers<'a> {
     asker: PublicKey,
     reachable: Vec<&'a Workspace>,
     max_commits: usize,
     /// Members who answer this, whatever they hold.
     lies: Vec<(PublicKey, KeyAnswer)>,
+    /// Members who refuse the asker as not a member, whatever they hold.
+    false_refusals: Vec<PublicKey>,
     asked: Mutex<Vec<PublicKey>>,
 }
 
@@ -35,8 +40,14 @@ impl<'a> Peers<'a> {
             reachable: reachable.to_vec(),
             max_commits: MAX_HANDOFF_COMMITS,
             lies: Vec::new(),
+            false_refusals: Vec::new(),
             asked: Mutex::default(),
         }
+    }
+
+    pub fn refusing_falsely(mut self, member: &Workspace) -> Self {
+        self.false_refusals.push(member.me());
+        self
     }
 
     fn times_asked(&self, member: &Workspace) -> usize {
@@ -51,11 +62,17 @@ impl KeyAsker for Peers<'_> {
         if let Some((_, lie)) = self.lies.iter().find(|(liar, _)| *liar == member) {
             return Ok(lie.clone());
         }
+        if self.false_refusals.contains(&member) {
+            return Err(NotAMember.into());
+        }
         let peer = self
             .reachable
             .iter()
             .find(|peer| peer.me() == member)
             .context("not online")?;
+        if !peer.current_members()?.contains(&self.asker) {
+            return Err(NotAMember.into());
+        }
         peer.key_answer_within(&self.asker, &request, self.max_commits, MAX_PAGE_COMMIT_BYTES)
     }
 }
@@ -287,8 +304,170 @@ async fn a_member_removed_while_away_is_handed_nothing() {
         .recover_storage_key(&Peers::new(&dave, &[&admin, &bob]))
         .await
         .unwrap();
-    assert_eq!(state, KeyState::Refused);
+    assert_eq!(state, KeyState::LikelyRemoved);
     assert_eq!(key_in_use(&dave), FIRST_KEY);
+}
+
+/// Carol, removed while away, after the admin changed the key and deleted
+/// the old one; Bob followed the removal.
+async fn carol_removed_while_away(
+    provider: &Provider,
+) -> (tempfile::TempDir, Workspace, Workspace, Workspace) {
+    let (root, admin, bob, carol) = admin_bob_carol(provider).await;
+    admin.remove_member(&carol.my_id()).await.unwrap();
+    change_key(&admin, "second").await;
+    sync_all(&[&admin, &bob]).await;
+    provider.delete_key(FIRST_KEY);
+    (root, admin, bob, carol)
+}
+
+/// Refused by the bucket, and as not a member by the admin's device, whose
+/// view of membership is never behind: most likely the device was removed
+/// while away.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_refused_by_the_bucket_and_the_admin_is_likely_removed() {
+    let provider = Provider::new();
+    let (root, admin, bob, carol) = carol_removed_while_away(&provider).await;
+
+    let state = carol
+        .recover_storage_key(&Peers::new(&carol, &[&admin, &bob]))
+        .await
+        .unwrap();
+
+    assert_eq!(state, KeyState::LikelyRemoved);
+    let status = carol.status();
+    assert!(status.likely_removed && !status.removed, "{status:?}");
+    drop(carol);
+    let carol = Workspace::open_with(
+        &data_dir(&root.path().join("carol")),
+        provider.connector(),
+        Networking::Offline,
+    )
+    .await
+    .unwrap();
+    assert!(!carol.status().likely_removed, "it tries again once it opens");
+}
+
+/// Being out of reach says nothing about membership: a device the admin
+/// didn't refuse keeps asking.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_nobody_could_be_reached_from_isnt_likely_removed() {
+    let provider = Provider::new();
+    let (_root, _admin, _bob, carol) = carol_removed_while_away(&provider).await;
+    let nobody = Peers::new(&carol, &[]);
+
+    assert_eq!(
+        carol.recover_storage_key(&nobody).await.unwrap(),
+        KeyState::Refused
+    );
+    assert!(!carol.status().likely_removed);
+}
+
+/// A member who hasn't learned of a newly added device refuses it as not
+/// a member; with the admin away, that says nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_behind_refusing_a_new_device_isnt_believed() {
+    let provider = Provider::new();
+    let (root, admin, bob, _carol) = admin_bob_carol(&provider).await;
+    let dave = dave(root.path(), &admin, &provider).await;
+    change_key(&admin, "second").await;
+    provider.delete_key(FIRST_KEY);
+    assert!(
+        !bob.current_members().unwrap().contains(&dave.me()),
+        "Bob is behind"
+    );
+
+    let only_bob = Peers::new(&dave, &[&bob]);
+    for _ in 0..3 {
+        assert_eq!(
+            dave.recover_storage_key(&only_bob).await.unwrap(),
+            KeyState::Refused
+        );
+    }
+    assert!(!dave.status().likely_removed);
+}
+
+/// Devices removed together still count each other as members and answer
+/// each other; the admin's refusal settles it anyway.
+#[tokio::test(flavor = "multi_thread")]
+async fn devices_removed_together_answering_each_other_are_likely_removed() {
+    let provider = Provider::new();
+    let (root, admin, bob, carol) = admin_bob_carol(&provider).await;
+    let dave = dave(root.path(), &admin, &provider).await;
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    admin.remove_member(&carol.my_id()).await.unwrap();
+    admin.remove_member(&dave.my_id()).await.unwrap();
+    change_key(&admin, "second").await;
+    sync_all(&[&admin, &bob]).await;
+    provider.delete_key(FIRST_KEY);
+
+    for (asker, other) in [(&carol, &dave), (&dave, &carol)] {
+        let peers = Peers::new(asker, &[&admin, &bob, other]);
+        assert_eq!(
+            asker.recover_storage_key(&peers).await.unwrap(),
+            KeyState::LikelyRemoved
+        );
+        assert_eq!(peers.times_asked(other), 1, "the other answered");
+    }
+}
+
+/// Like a removal, it stops: the network closes, the sync and heartbeat
+/// loops end, and a sync asked for afterwards does nothing, so the status
+/// keeps saying why.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_likely_removed_stops_syncing() {
+    let provider = Provider::new();
+    let (root, admin, bob, carol) = carol_removed_while_away(&provider).await;
+    drop(carol);
+    let carol = Workspace::open_with(
+        &data_dir(&root.path().join("carol")),
+        provider.connector(),
+        Networking::Online,
+    )
+    .await
+    .unwrap();
+    let net = carol.net().expect("Carol opened online");
+    // Online, so the admin is asked first in this call, whatever Carol's
+    // own sync loop tried meanwhile.
+    carol
+        .receive_heartbeat(&admin.heartbeat(PresenceState::Online).unwrap())
+        .unwrap();
+
+    let state = carol
+        .recover_storage_key(&Peers::new(&carol, &[&admin, &bob]))
+        .await
+        .unwrap();
+
+    assert_eq!(state, KeyState::LikelyRemoved);
+    assert!(carol.net().is_none());
+    let closed = tokio::time::timeout(Duration::from_secs(10), net.endpoint().closed()).await;
+    assert!(closed.is_ok(), "Carol's endpoint stayed open");
+    assert_eq!(carol.status().peers, 0);
+    carol.inner.wake.notify_one();
+    carol.inner.heartbeat_now.notify_one();
+    let ended = tokio::time::timeout(Duration::from_secs(30), async {
+        while !(carol.has_loop_ended("sync") && carol.has_loop_ended("heartbeat")) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(
+        ended.is_ok(),
+        "sync loop ended: {}, heartbeat loop ended: {}",
+        carol.has_loop_ended("sync"),
+        carol.has_loop_ended("heartbeat")
+    );
+
+    let before = carol.status();
+    carol.sync().await;
+    let after = carol.status();
+    assert!(after.likely_removed);
+    assert_eq!(after.error, before.error);
+    assert_eq!(
+        after.error.as_deref(),
+        Some("The workspace admin's device no longer accepts this device. Most likely it was removed.")
+    );
+    assert_eq!(after.last_sync_ms, before.last_sync_ms);
 }
 
 #[tokio::test(flavor = "multi_thread")]

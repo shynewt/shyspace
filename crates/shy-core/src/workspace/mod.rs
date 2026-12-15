@@ -462,6 +462,9 @@ pub(crate) struct Inner {
     /// call: it says so on the first channel, then waits on the second.
     #[cfg(test)]
     pub audience_pause: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+    /// The background loops that have ended, by name.
+    #[cfg(test)]
+    pub ended_loops: Mutex<Vec<&'static str>>,
     /// Pauses the next removal after it collected the removed devices'
     /// logs, before it reads where to freeze them.
     #[cfg(test)]
