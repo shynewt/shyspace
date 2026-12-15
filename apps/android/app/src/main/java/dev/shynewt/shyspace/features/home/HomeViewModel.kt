@@ -35,6 +35,8 @@ sealed interface HomeState {
         val openFailures: List<OpenFailure>,
         /** Whether this phone has its private channels and direct messages yet. */
         val privateAccess: PrivateAccess = PrivateAccess.READY,
+        /** Whether this phone was, or most likely was, removed from the workspace. */
+        val removal: Removal? = null,
     ) : HomeState
 
     /**
@@ -46,6 +48,14 @@ sealed interface HomeState {
         val removable: List<Removable> = emptyList(),
         val removeError: String? = null,
     ) : HomeState
+}
+
+enum class Removal {
+    /** This phone followed its own removal. */
+    REMOVED,
+
+    /** The admin's device turned this phone away, so it stopped syncing: most likely it was removed while away. */
+    LIKELY_REMOVED,
 }
 
 /** A workspace on this phone that couldn't open. */
@@ -127,7 +137,7 @@ class HomeViewModel(private val core: ShyCore) : ViewModel() {
         shown = handle
         showing = viewModelScope.launch {
             handle.changes().collect { change ->
-                if (change is Change.Channels || change is Change.Messages || change is Change.Members || change is Change.Sync) {
+                if (change is Change.Channels || change is Change.Messages || change is Change.Members || change is Change.Sync || change is Change.Removed) {
                     handle.withWorkspace { workspace -> showReady(workspace, failures) }
                 }
             }
@@ -145,6 +155,11 @@ class HomeViewModel(private val core: ShyCore) : ViewModel() {
             members = members,
             openFailures = failures,
             privateAccess = privateAccess,
+            removal = when {
+                workspace.isRemoved() -> Removal.REMOVED
+                workspace.isLikelyRemoved() -> Removal.LIKELY_REMOVED
+                else -> null
+            },
         )
     }
 

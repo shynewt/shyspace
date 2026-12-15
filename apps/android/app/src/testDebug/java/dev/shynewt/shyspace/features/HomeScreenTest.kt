@@ -32,6 +32,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import dev.shynewt.shyspace.R
 import dev.shynewt.shyspace.features.home.privateAccessLine
+import dev.shynewt.shyspace.features.home.Removal
+import dev.shynewt.shyspace.features.home.removalLine
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.isDialog
 import uniffi.shy_core.PrivateAccess
 
 @RunWith(RobolectricTestRunner::class)
@@ -244,6 +248,54 @@ class HomeScreenTest {
         compose.onNodeWithText("Remove from this device").performClick()
         compose.onNodeWithText("Remove").performClick()
         assertEquals(listOf("w1"), removed)
+    }
+
+    private fun inDialog(text: String) = hasText(text) and hasAnyAncestor(isDialog())
+
+    @Test
+    fun aRemovedPhoneIsToldOnceAndCanKeepReading() {
+        showHomeWith(listOf(sampleChannel("general")), emptyList())
+
+        shown = (shown as HomeState.Ready).copy(privateAccess = PrivateAccess.REMOVED, removal = Removal.REMOVED)
+        compose.onNodeWithText("You were removed from this workspace").assertIsDisplayed()
+        compose.onNodeWithText("Keep reading").performClick()
+
+        compose.onNodeWithText("You were removed from this workspace").assertDoesNotExist()
+        compose.onNodeWithText("This phone was removed from the workspace.").assertExists()
+        compose.onNodeWithText("Remove from this device").assertExists()
+    }
+
+    @Test
+    fun aPhoneThatMayHaveBeenRemovedCanRemoveTheWorkspaceFromTheNotice() {
+        val removed = mutableListOf<String>()
+        showHomeWith(listOf(sampleChannel("general")), emptyList(), onRemove = { removed += it })
+
+        shown = (shown as HomeState.Ready).copy(removal = Removal.LIKELY_REMOVED)
+        compose.onNodeWithText("This phone may have been removed").assertIsDisplayed()
+        compose.onNode(inDialog("Remove from this device")).performClick()
+        compose.onNodeWithText("Remove Acme from this device?").assertIsDisplayed()
+        compose.onNodeWithText("Remove").performClick()
+
+        assertEquals(listOf("w1"), removed)
+    }
+
+    @Test
+    fun aDismissedNoticeShowsAgainOnceTheRemovalIsFollowed() {
+        showHomeWith(listOf(sampleChannel("general")), emptyList())
+        shown = (shown as HomeState.Ready).copy(removal = Removal.LIKELY_REMOVED)
+        compose.onNodeWithText("Keep reading").performClick()
+        compose.onNodeWithText("This phone may have been removed from the workspace.").assertExists()
+
+        shown = (shown as HomeState.Ready).copy(privateAccess = PrivateAccess.REMOVED, removal = Removal.REMOVED)
+
+        compose.onNodeWithText("You were removed from this workspace").assertIsDisplayed()
+    }
+
+    @Test
+    fun eachRemovalSaysWhatHappened() {
+        assertEquals(R.string.phone_likely_removed, removalLine(Removal.LIKELY_REMOVED))
+        assertEquals(null, removalLine(Removal.REMOVED))
+        assertEquals(null, removalLine(null))
     }
 
     @Test

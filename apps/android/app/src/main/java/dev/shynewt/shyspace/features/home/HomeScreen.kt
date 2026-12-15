@@ -44,6 +44,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -138,7 +139,7 @@ private fun ChannelList(
                     )
                 }
             }
-            privateAccessLine(state.privateAccess)?.let { line ->
+            (privateAccessLine(state.privateAccess) ?: removalLine(state.removal))?.let { line ->
                 item {
                     Text(
                         stringResource(line),
@@ -148,7 +149,7 @@ private fun ChannelList(
                     )
                 }
             }
-            if (state.privateAccess == PrivateAccess.REMOVED) {
+            if (state.privateAccess == PrivateAccess.REMOVED || state.removal != null) {
                 item {
                     OutlinedButton(onClick = { isConfirmingRemove = true }, modifier = Modifier.padding(horizontal = 12.dp)) {
                         Text(stringResource(R.string.remove_from_device), color = LocalShyColors.current.palette.dangerText)
@@ -162,6 +163,15 @@ private fun ChannelList(
             }
             items(direct, key = { it.id }) { channel -> ChannelRow(channel, state.members, onOpen = onOpenChannel) }
         }
+    }
+    // Shown once for each state; dismissed, the line and button above stay.
+    var dismissedRemoval by rememberSaveable(state.workspaceId) { mutableStateOf<Removal?>(null) }
+    if (state.removal != null && state.removal != dismissedRemoval && !isConfirmingRemove) {
+        RemovedNotice(
+            removal = state.removal,
+            onRemove = { isConfirmingRemove = true },
+            onKeepReading = { dismissedRemoval = state.removal },
+        )
     }
     if (isConfirmingRemove) {
         ConfirmRemoveFromDevice(
@@ -289,6 +299,26 @@ private fun OpenFailed(state: HomeState.Failed, onRetry: () -> Unit, onRemove: (
     }
 }
 
+/** Says this phone was, or most likely was, removed, and offers to remove the workspace from it, so a new invite can bring it back. */
+@Composable
+private fun RemovedNotice(removal: Removal, onRemove: () -> Unit, onKeepReading: () -> Unit) {
+    val (title, detail) = when (removal) {
+        Removal.REMOVED -> R.string.removed_title to R.string.removed_detail
+        Removal.LIKELY_REMOVED -> R.string.likely_removed_title to R.string.likely_removed_detail
+    }
+    AlertDialog(
+        onDismissRequest = onKeepReading,
+        title = { Text(stringResource(title)) },
+        text = { Text(stringResource(detail)) },
+        confirmButton = {
+            TextButton(onClick = onRemove) {
+                Text(stringResource(R.string.remove_from_device), color = LocalShyColors.current.palette.dangerText)
+            }
+        },
+        dismissButton = { TextButton(onClick = onKeepReading) { Text(stringResource(R.string.keep_reading)) } },
+    )
+}
+
 @Composable
 private fun ConfirmRemoveFromDevice(workspaceName: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
@@ -312,6 +342,12 @@ typealias WorkspaceCreator = @Composable (
     isCreating: Boolean,
     onCreate: (workspaceName: String, memberName: String, bucket: BucketSettings) -> Unit,
 ) -> Unit
+
+/** What Home says while this phone may have been removed; the removal it followed has its own line (see [privateAccessLine]). */
+internal fun removalLine(removal: Removal?): Int? = when (removal) {
+    Removal.LIKELY_REMOVED -> R.string.phone_likely_removed
+    Removal.REMOVED, null -> null
+}
 
 /** What Home says while this phone waits for its private channels and direct messages; null once it has them. */
 internal fun privateAccessLine(access: PrivateAccess): Int? = when (access) {

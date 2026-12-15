@@ -89,6 +89,12 @@
     <string name="private_arrive_once_added">Private channels and DMs arrive once your workspace adds this phone.</string>
     <string name="private_arrive_shortly">Private channels and DMs arrive shortly.</string>
     <string name="phone_removed">This phone was removed from the workspace.</string>
+    <string name="phone_likely_removed">This phone may have been removed from the workspace.</string>
+    <string name="removed_title">You were removed from this workspace</string>
+    <string name="removed_detail">You can still read what you already had, but new messages and edits use keys you no longer receive. To come back with a new invite, remove it from this phone first.</string>
+    <string name="likely_removed_title">This phone may have been removed</string>
+    <string name="likely_removed_detail">The workspace admin\'s device no longer accepts this phone, so it stopped syncing. You can still read what you already had. To come back with a new invite, remove it from this phone first.</string>
+    <string name="keep_reading">Keep reading</string>
     <string name="privacy">Privacy</string>
     <string name="hide_screen_content">Hide screen content</string>
     <string name="setting_not_saved">Couldn\'t save this change; the setting stays as it was.</string>

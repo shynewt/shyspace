@@ -478,6 +478,16 @@ async fn a_workspace_made_here_is_not_reading_only() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_made_here_is_neither_removed_nor_likely_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_in(&dir, &Arc::new(AppKeystore::default()));
+    let acme = create_acme(&app).await;
+
+    assert!(!acme.is_removed());
+    assert!(!acme.is_likely_removed());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn your_only_device_is_listed_and_the_core_says_why_it_cant_be_removed() {
     let dir = tempfile::tempdir().unwrap();
     let app = app_in(&dir, &Arc::default());

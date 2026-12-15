@@ -118,6 +118,18 @@ impl ShyWorkspace {
         self.inner.is_reading_only()
     }
 
+    /// Whether this device followed its own removal from the workspace: it
+    /// keeps what it has, and syncs and changes nothing.
+    pub fn is_removed(&self) -> bool {
+        self.inner.status().removed
+    }
+
+    /// Whether the admin's device turned this one away: most likely it was
+    /// removed while away. It stopped syncing until the workspace opens again.
+    pub fn is_likely_removed(&self) -> bool {
+        self.inner.status().likely_removed
+    }
+
     /// Marks `channel` read up to its newest message.
     pub async fn mark_channel_read(&self, channel: String) -> Result<(), ShyError> {
         let workspace = self.inner.clone();
