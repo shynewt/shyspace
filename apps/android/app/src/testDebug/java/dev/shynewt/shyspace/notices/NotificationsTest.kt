@@ -140,7 +140,7 @@ class NotificationsTest {
         hiding.apply(acme, hiding.shownIn(acme.id).filter { it.tag.endsWith("m2") }, update)
 
         assertEquals("Grace in #plans", shown("${acme.id}/message:m1").title())
-        assertEquals("Grace mentioned you in Plan", shown("${acme.id}/page:page-id").title())
+        assertEquals("Grace mentioned you in Plan", shown("${acme.id}/page:page-id/by:grace-id").title())
         assertTrue(children().all { it.notification.text() == "New message" })
         val everything = active().flatMap { notification ->
             val extras = notification.notification.extras
@@ -260,8 +260,28 @@ class NotificationsTest {
 
         notifications.showAlert(acme, alert)
 
-        assertEquals("Grace mentioned you in Plan", shown("${acme.id}/page:page-id").title())
+        assertEquals("Grace mentioned you in Plan", shown("${acme.id}/page:page-id/by:grace-id").title())
         assertEquals(listOf(Shown.PageMention("page-id", "grace-id")), notifications.shownIn(acme.id).map { it.shown })
+    }
+
+    @Test
+    fun eachMembersMentionInAPageShowsOnItsOwn() = runTest {
+        val byGrace = AlertSubject.PageMention(
+            page = "page-id", pageTitle = "Plan", author = "grace-id", authorName = "Grace", preview = "see here", position = byteArrayOf(),
+        )
+        val byMallory = byGrace.copy(author = "mallory-id", authorName = "Mallory", preview = "look here")
+
+        for ((index, mention) in listOf(byGrace, byMallory).withIndex()) {
+            val receipt = AlertReceipt(AlertKind.PAGE_MENTION, "page-id", index.toLong(), true, emptyList())
+            notifications.showAlert(acme, PendingAlert(mention, 0u, isLoud = true, receivedMs = index.toLong(), receipt = receipt))
+        }
+
+        assertEquals(
+            setOf(Shown.PageMention("page-id", "grace-id"), Shown.PageMention("page-id", "mallory-id")),
+            notifications.shownIn(acme.id).map { it.shown }.toSet(),
+        )
+        assertEquals("Grace mentioned you in Plan", shown("${acme.id}/page:page-id/by:grace-id").title())
+        assertGroupsWhole()
     }
 
     @Test

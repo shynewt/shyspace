@@ -336,9 +336,10 @@ class ShyNotifications(
             is AlertSubject.PageMention -> subject.page
         }
 
+        /** As the core keeps them: a page's mentions by one member, so no member's takes another's place. */
         private fun tagOf(workspaceId: String, subject: AlertSubject) = when (subject) {
             is AlertSubject.Message -> "$workspaceId/message:${subject.message}"
-            is AlertSubject.PageMention -> "$workspaceId/page:${subject.page}"
+            is AlertSubject.PageMention -> "$workspaceId/page:${subject.page}/by:${subject.author}"
         }
 
         private fun groupOf(workspaceId: String, subject: AlertSubject) = "$workspaceId/${conversationOf(subject)}"
