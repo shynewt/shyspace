@@ -394,7 +394,10 @@ impl Workspaces {
                     // closes.
                     workspaces.close_reading_workspace(&workspace_id);
                     match joined {
-                        Ok(joined) => (LinkSlot::Idle, StepOutcome::Opened(joined)),
+                        Ok(joined) => {
+                            workspaces.follow_online(&joined).await;
+                            (LinkSlot::Idle, StepOutcome::Opened(joined))
+                        }
                         Err(error) => (LinkSlot::Idle, failed(&error)),
                     }
                 });
@@ -498,7 +501,7 @@ impl Workspaces {
             }
             Some(ResumedLink::Reading(linking, reading)) => {
                 self.set_link_slot(held(linking, Some(reading.clone())));
-                Ok(Some(ResumedLinkStep::Reading(self.add_open(reading)?)))
+                Ok(Some(ResumedLinkStep::Reading(self.place_open(reading)?)))
             }
         }
     }
@@ -672,7 +675,7 @@ impl Workspaces {
     }
 
     fn open_for_step(&self, id: u64, reading: Workspace) -> Result<Workspace> {
-        self.while_step_runs(id, || self.add_open(reading))
+        self.while_step_runs(id, || self.place_open(reading))
     }
 
     /// Puts the joined workspace in the reading one's place, under one lock,

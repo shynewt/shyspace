@@ -377,6 +377,16 @@ fn has_message(member: &Workspace, channel: &str, text: &str) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_device_still_linking_stays_offline_when_asked_to_go_online() {
+    let (root, bucket, _admin, bob) = admin_and_bob().await;
+    let (_code, _linking, reading) = reading_device(&bob, &root.path().join("phone"), &bucket).await;
+
+    reading.go_online().await.unwrap();
+
+    assert!(reading.net().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_new_device_reads_what_was_handed_over_at_once_and_writes_nothing() {
     let (root, bucket, admin, bob) = admin_and_bob().await;
     let general = channel_id(&admin, "general");
@@ -2514,6 +2524,31 @@ async fn a_linked_device_holds_the_admins_history_fold_before_and_after_it_joins
         let folds = history_folds(&admin);
         assert_eq!(folds.len(), handed_over.len() + 1);
         assert_eq!(history_folds(&joined), folds);
+    })
+    .await;
+}
+
+/// The phone's screens came up while it waited to be added: the workspace
+/// it joins goes online like the others.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_whose_app_went_online_while_linking_joins_online() {
+    within(async {
+        let (root, bucket, admin, bob) = admin_and_bob().await;
+        let device = app_on_new_device(root.path(), &bucket);
+        let code = bob.create_test_link_code().await.unwrap();
+        let CheckOnNewDevice::Code(shown) = begin_in_app(&device, &bob, &code).await else {
+            panic!("the number to show");
+        };
+        bob.confirm_link(&shown).await.unwrap();
+        let reading = device.wait_for_link_handover().await.unwrap();
+        device.go_online().await.unwrap();
+        assert!(reading.net().is_none(), "reading talks to nobody");
+        bob.sync().await;
+        admin.sync().await;
+
+        let joined = device.wait_until_linked(Networking::Offline).await.unwrap();
+
+        assert!(joined.net().is_some());
     })
     .await;
 }

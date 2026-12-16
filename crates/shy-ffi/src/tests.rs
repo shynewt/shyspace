@@ -90,6 +90,27 @@ async fn a_new_app_has_no_workspaces() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_app_that_went_online_keeps_its_workspaces_working_and_makes_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_in(&dir, &Arc::new(AppKeystore::default()));
+    let acme = create_acme(&app).await;
+
+    app.go_online().await.unwrap();
+    let beta = app
+        .create_workspace("Beta".into(), "Ada".into(), unused_bucket())
+        .await
+        .unwrap();
+
+    for workspace in [&acme, &beta] {
+        let general = general_of(workspace).await;
+        workspace
+            .send_message(general, "hello".into(), None)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_created_workspace_has_a_general_channel_to_write_in() {
     let dir = tempfile::tempdir().unwrap();
     let app = app_in(&dir, &Arc::new(AppKeystore::default()));

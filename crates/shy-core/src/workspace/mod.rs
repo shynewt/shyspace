@@ -17,6 +17,7 @@ mod linking;
 pub(crate) mod linking_store;
 mod look;
 mod my_devices;
+mod online;
 mod page_mentions;
 mod pages_live;
 mod pending_alerts;
@@ -355,6 +356,10 @@ pub(crate) struct Inner {
     pub connect: Connector,
     /// Taken and closed once this device follows its own removal.
     net: Mutex<Option<Arc<Net>>>,
+    /// Served next to gossip whenever the network starts.
+    pub protocols: Option<ExtraProtocols>,
+    /// Held while the network starts after opening, so it starts once.
+    pub going_online: tokio::sync::Mutex<()>,
     pub huddle_media: Option<Arc<dyn HuddleMedia>>,
     pub(crate) device_settings: Option<Arc<DeviceSettingsFile>>,
     pub events: broadcast::Sender<Change>,
@@ -518,6 +523,10 @@ pub(crate) struct Inner {
     /// logs, before it reads where to freeze them.
     #[cfg(test)]
     pub removal_pause: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+    /// Pauses the next going online once its network started, before the
+    /// workspace keeps it.
+    #[cfg(test)]
+    pub online_pause: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
     /// Pauses the next clearing of a run-out link code after it deleted the
     /// code's slots, before it forgets the code.
     #[cfg(test)]

@@ -36,6 +36,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        app.goOnline()
         // Before the first frame too, not only once composition runs.
         if (app.settings.hidesScreenContent.value) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         if (savedInstanceState == null) opening.value = ShyNotifications.openedBy(intent)

@@ -16,7 +16,10 @@ pub use linking::{LinkPutAside, LinkStop, ResumedLinkStep};
 
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -163,6 +166,8 @@ pub struct Workspaces {
     connect: Connector,
     /// The open workspaces, the selected one first, then by last use.
     open: Mutex<Vec<Workspace>>,
+    /// Set by `go_online`: each workspace opened from then on goes online.
+    is_online: AtomicBool,
     /// `workspaces.json`, shared with the workspaces for the choices that are
     /// the device's (its huddle devices).
     settings_file: Arc<DeviceSettingsFile>,
@@ -212,6 +217,7 @@ impl Workspaces {
             keys,
             connect,
             open: Mutex::default(),
+            is_online: AtomicBool::new(false),
             settings_file,
             link: Mutex::default(),
             step_ends: Mutex::default(),
@@ -322,7 +328,7 @@ impl Workspaces {
             self.with_device_settings(options),
         )
         .await?;
-        self.add_open(workspace)
+        self.add_open(workspace).await
     }
 
     /// Joins with an invite, into a new folder of its own.
@@ -343,7 +349,7 @@ impl Workspaces {
             cancel,
         )
         .await?;
-        self.add_open(workspace)
+        self.add_open(workspace).await
     }
 
     /// Restores the admin from a recovery kit, into a new folder of its own.
@@ -361,7 +367,7 @@ impl Workspaces {
             self.with_device_settings(options),
         )
         .await?;
-        self.add_open(workspace)
+        self.add_open(workspace).await
     }
 
     /// Deletes a workspace from this device for good, closing it first: its
@@ -605,6 +611,7 @@ impl Workspaces {
             {
                 Ok(workspace) => {
                     self.open_lock().push(workspace.clone());
+                    self.follow_online(&workspace).await;
                     opened.workspaces.push(workspace);
                 }
                 Err(error) => opened.failed.push((workspace_id, error)),
@@ -612,6 +619,24 @@ impl Workspaces {
         }
         self.pace();
         Ok(opened)
+    }
+
+    /// Brings every open workspace online (`Workspace::go_online`), and
+    /// each one opened from now on: for an app that opens them without
+    /// network in the background, once its screens show. One that fails
+    /// doesn't stop the others; the failures are reported together, and the
+    /// next call tries them again.
+    pub async fn go_online(&self) -> Result<()> {
+        // Before reading the open ones: one added meanwhile then sees it.
+        self.is_online.store(true, Ordering::SeqCst);
+        let mut failures = Vec::new();
+        for workspace in self.open_workspaces() {
+            if let Err(error) = workspace.go_online().await {
+                failures.push(format!("{}: {error:#}", workspace.workspace_id()));
+            }
+        }
+        ensure!(failures.is_empty(), "couldn't go online: {}", failures.join("; "));
+        Ok(())
     }
 
     /// Takes every workspace out of the open ones, for the caller to shut
@@ -867,10 +892,29 @@ impl Workspaces {
         }
     }
 
-    /// Opens a workspace just made here and selects it.
+    /// Opens `workspace` as `place_open` does, then brings it online if the
+    /// app is.
+    async fn add_open(&self, workspace: Workspace) -> Result<Workspace> {
+        let workspace = self.place_open(workspace)?;
+        self.follow_online(&workspace).await;
+        Ok(workspace)
+    }
+
+    /// Brings `workspace` online once it is among the open ones, if the app
+    /// went online. One that can't stays open offline: opening it worked,
+    /// and the next `go_online` tries again.
+    async fn follow_online(&self, workspace: &Workspace) {
+        if !self.is_online.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Err(error) = workspace.go_online().await {
+            tracing::warn!("a workspace stays offline until the app goes online again: {error:#}");
+        }
+    }
+
     /// Opens `workspace` in place of any open one with its id, so none is
     /// listed twice, and selects it.
-    fn add_open(&self, workspace: Workspace) -> Result<Workspace> {
+    fn place_open(&self, workspace: Workspace) -> Result<Workspace> {
         let workspace_id = workspace.workspace_id().to_owned();
         self.place_last(&workspace_id)?;
         {

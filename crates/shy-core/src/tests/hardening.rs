@@ -9764,6 +9764,23 @@ async fn private_writes_wait_while_a_removals_rebuild_is_pending() {
 
 // ---- Certificates that count as strangers, as every member sees them ----
 
+/// A device going online reads who is in the workspace before its network
+/// starts. Someone removed meanwhile must not get in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_removed_while_a_device_goes_online_cant_connect_to_it() {
+    let (_root, _bucket, admin, bob, carol) = bob_and_carol().await;
+    let (going, resume) = going_online_held(&bob).await;
+
+    admin.remove_member(&carol.my_id()).await.unwrap();
+    bob.sync().await;
+    resume.send(()).unwrap();
+    going.await.unwrap().unwrap();
+
+    let net = bob.net().expect("Bob went online");
+    assert!(!net.admits(&carol.me()), "Carol was let in after her removal");
+    assert!(net.admits(&admin.me()));
+}
+
 /// Bob and Carol in Ada's workspace, all up to date.
 async fn bob_and_carol() -> (tempfile::TempDir, Bucket, Workspace, Workspace, Workspace) {
     let (root, bucket, admin, bob) = admin_and_bob().await;

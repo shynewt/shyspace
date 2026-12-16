@@ -16,6 +16,7 @@ mod fixture_stores;
 mod fixtures;
 mod forged_ops;
 mod forks;
+mod going_online;
 mod hardening;
 mod huddle_ring;
 mod huddle_sounds;

@@ -38,7 +38,7 @@ pub(crate) fn peers_to_dial(
 
 impl Workspace {
     /// Lets only current members gossip with us; local, so done every pass.
-    pub(super) fn refresh_gossip_members(&self) -> Result<()> {
+    pub(crate) fn refresh_gossip_members(&self) -> Result<()> {
         if let Some(net) = self.net() {
             net.set_members(&self.current_members()?);
         }

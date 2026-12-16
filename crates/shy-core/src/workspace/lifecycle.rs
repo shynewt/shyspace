@@ -50,6 +50,8 @@ const SIGNER_META: &str = "mls_signer_public";
 const PENDING_PROFILE_META: &str = "pending_profile";
 const LOCK_FILE: &str = "shyspace.lock";
 const ANSWER_POLL: Duration = Duration::from_secs(2);
+/// What the network hands the workspace, waiting to be taken in.
+pub(super) const INCOMING_QUEUE: usize = 1024;
 
 /// Stops a join that is still waiting for the admin's answer. Once the
 /// answer has arrived the join finishes, so nothing is ever left half joined.
@@ -624,7 +626,7 @@ impl Workspace {
         state.recover_staged_commit()?;
         state.record_epoch(&config)?;
         let is_removed = mode == WorkspaceMode::Member && !state.mls.has_this_device()?;
-        let (incoming_sender, incoming) = mpsc::channel(1024);
+        let (incoming_sender, incoming) = mpsc::channel(INCOMING_QUEUE);
         let options: WorkspaceOptions = options.into();
         // A linking device has no endpoint: it may talk to nobody yet, and a
         // removed one to nobody any more.
@@ -676,6 +678,8 @@ impl Workspace {
                 bucket: RwLock::new(bucket),
                 connect,
                 net: Mutex::new(net.map(Arc::new)),
+                protocols: options.protocols.clone(),
+                going_online: tokio::sync::Mutex::new(()),
                 events: broadcast::channel(1024).0,
                 wake: Notify::new(),
                 sync_lock: tokio::sync::Mutex::new(()),
@@ -751,6 +755,8 @@ impl Workspace {
                 ended_loops: Mutex::default(),
                 #[cfg(test)]
                 removal_pause: Mutex::default(),
+                #[cfg(test)]
+                online_pause: Mutex::default(),
                 #[cfg(test)]
                 code_clearing_pause: Mutex::default(),
                 #[cfg(test)]
@@ -1083,6 +1089,6 @@ pub(super) fn prepare_empty_dir(dir: &Path) -> Result<()> {
 
 /// The gossip topic is derived from the workspace id, so only people who know
 /// the id (from an invite) find the swarm. Content is encrypted regardless.
-fn gossip_topic(workspace_id: &str) -> [u8; 32] {
+pub(super) fn gossip_topic(workspace_id: &str) -> [u8; 32] {
     blake3::derive_key("shyspace gossip topic v1", workspace_id.as_bytes())
 }

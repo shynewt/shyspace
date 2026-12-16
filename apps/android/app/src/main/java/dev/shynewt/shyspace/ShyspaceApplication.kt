@@ -32,7 +32,9 @@ class ShyspaceApplication : Application() {
     val core: ShyCore by lazy {
         PlatformTls.usePhoneTrustStore(this)
         val keys = AndroidDeviceKeyStore(noBackupFilesDir.resolve(AppFiles.DEVICE_KEYS), KeystoreSealer())
-        ShyCore(ShyApp(noBackupFilesDir.resolve(AppFiles.WORKSPACES).path, keys, Networking.ONLINE))
+        // Offline until the screens show: a push or a background check has seconds, and
+        // shouldn't tell anyone the phone is around.
+        ShyCore(ShyApp(noBackupFilesDir.resolve(AppFiles.WORKSPACES).path, keys, Networking.OFFLINE))
     }
 
     /** Linking this phone, beyond the link screen: the wait to be added, and resuming after a restart. */
@@ -71,6 +73,13 @@ class ShyspaceApplication : Application() {
         )
     }
 
+    /** Brings the workspaces online, those open and those opened later. A failure is logged; the next start tries again. */
+    fun goOnline() {
+        background.launch {
+            coreCall({ reason -> Log.e(LOG_TAG, "the workspaces couldn't go online: $reason") }) { core.app.goOnline() }
+        }
+    }
+
     /** Registers for notices as the workspaces on the phone now need. A failure in the core is logged; uncaught here, it would end the app. */
     fun refreshNotices() {
         background.launch {
@@ -87,3 +96,5 @@ internal object AppFiles {
     const val NOTICE_SETTINGS = "notices.preferences_pb"
     const val NOTICE_INBOX = "notices"
 }
+
+private const val LOG_TAG = "shyspace"

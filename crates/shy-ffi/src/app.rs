@@ -113,6 +113,14 @@ impl ShyApp {
         .await
     }
 
+    /// Brings every open workspace online, and each one opened from now
+    /// on: for an app made with `Networking::Offline` so pushes and
+    /// background checks open them without network, once its screens show.
+    pub async fn go_online(&self) -> Result<(), ShyError> {
+        let workspaces = self.workspaces.clone();
+        run(async move { workspaces.go_online().await }).await
+    }
+
     /// Whether `text` is a whole link code that hasn't run out, so a screen
     /// can take it at once; the core's words for the person if not.
     pub fn read_link_code(&self, text: String) -> Result<(), ShyError> {

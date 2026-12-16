@@ -467,7 +467,7 @@ impl Workspace {
         self.close_net();
     }
 
-    fn close_net(&self) {
+    pub(crate) fn close_net(&self) {
         if let Some(net) = self.take_net() {
             self.inner.runtime.spawn(async move { net.shutdown().await });
         }

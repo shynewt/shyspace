@@ -68,6 +68,63 @@ fn names(workspaces: &Workspaces) -> Vec<String> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn going_online_brings_every_open_workspace_online() {
+    let device = Device::new();
+    let workspaces = device.workspaces();
+    let acme = workspaces
+        .create("Acme", profile(), test_bucket_config(), Networking::Offline)
+        .await
+        .unwrap();
+    let beta = workspaces
+        .create("Beta", profile(), test_bucket_config(), Networking::Offline)
+        .await
+        .unwrap();
+    assert!(
+        acme.net().is_none() && beta.net().is_none(),
+        "offline until asked"
+    );
+
+    workspaces.go_online().await.unwrap();
+
+    assert!(acme.net().is_some());
+    assert!(beta.net().is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_made_after_going_online_is_online() {
+    let device = Device::new();
+    let workspaces = device.workspaces();
+    workspaces.go_online().await.unwrap();
+
+    let acme = workspaces
+        .create("Acme", profile(), test_bucket_config(), Networking::Offline)
+        .await
+        .unwrap();
+
+    assert!(acme.net().is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn workspaces_opened_after_going_online_are_online() {
+    let device = Device::new();
+    let made = device.workspaces();
+    made.create("Acme", profile(), test_bucket_config(), Networking::Offline)
+        .await
+        .unwrap();
+    for workspace in made.close_all().await {
+        workspace.shutdown().await.unwrap();
+    }
+    drop(made);
+    let workspaces = device.workspaces();
+    workspaces.go_online().await.unwrap();
+
+    let opened = workspaces.open_all(|| Networking::Offline.into()).await.unwrap();
+
+    assert!(opened.failed.is_empty(), "{:?}", opened.failed);
+    assert!(opened.workspaces[0].net().is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn each_workspace_lives_in_its_own_folder_in_the_order_arranged() {
     let device = Device::new();
     let workspaces = device.workspaces();

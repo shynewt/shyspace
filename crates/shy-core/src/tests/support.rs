@@ -863,6 +863,22 @@ pub fn device_certificate(
     .unwrap()
 }
 
+/// Starts `member` going online and holds it once its network started,
+/// before the workspace keeps it. Sending on the returned sender lets it on.
+pub async fn going_online_held(member: &Workspace) -> (JoinHandle<Result<()>>, std::sync::mpsc::Sender<()>) {
+    let (paused, wait_paused) = std::sync::mpsc::channel();
+    let (resume, wait_resume) = std::sync::mpsc::channel();
+    *member.inner.online_pause.lock().unwrap() = Some((paused, wait_resume));
+    let going = {
+        let member = member.clone();
+        tokio::spawn(async move { member.go_online().await })
+    };
+    tokio::task::spawn_blocking(move || wait_paused.recv().unwrap())
+        .await
+        .unwrap();
+    (going, resume)
+}
+
 /// Links a new device in `dir` to `voucher`'s person: the device asks, the
 /// voucher vouches, the admin adds it, and the device finishes joining.
 pub async fn link_device(admin: &Workspace, voucher: &Workspace, dir: &Path, bucket: &Bucket) -> Workspace {
