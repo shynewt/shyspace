@@ -925,6 +925,9 @@ pub struct HuddlePeer {
 pub struct Inbox {
     /// Unread mentions of you and new replies in threads you follow, newest first.
     pub attention: Vec<InboxItem>,
+    /// How many unread mentions of you and new replies in threads you follow
+    /// there are in all; `attention` lists only the newest.
+    pub attention_count: u32,
     /// Channels with unread messages.
     pub channels: Vec<Channel>,
     /// Unread mentions of you in pages, newest first: the latest from each

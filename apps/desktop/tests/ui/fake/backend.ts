@@ -1201,10 +1201,9 @@ export class FakeBackend {
   /** As the core counts a workspace's badge: the Inbox outside DMs, mentions in pages, unread unmuted DMs, and due reminders. */
   private shownBadge(): Omit<WorkspaceBadge, "workspace_id"> {
     const channels = this.answer("channels", undefined) as Channel[];
-    const inbox = this.answer("inbox", undefined) as Inbox;
     const dms = new Set(channels.filter((channel) => channel.kind === "dm").map((channel) => channel.id));
-    const outsideDms = inbox.attention.filter((item) => !dms.has(item.message.channel)).length;
-    const inPages = inbox.page_mention_count;
+    const outsideDms = this.chat.attention().filter((item) => !dms.has(item.message.channel)).length;
+    const inPages = this.pageMentions.unread().length;
     const inDms = channels
       .filter((channel) => channel.kind === "dm" && channel.notify !== "nothing")
       .reduce((total, channel) => total + channel.unread, 0);

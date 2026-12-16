@@ -97,6 +97,36 @@ async fn the_inbox_shows_only_the_newest_hundred() {
     assert_eq!(texts, newest_first);
 }
 
+/// Past the newest hundred it lists, the inbox still counts every mention
+/// and followed reply, and the badge every one outside DMs, however many in
+/// DMs crowd the list.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_inbox_and_the_badge_count_past_the_hundred_listed() {
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    let general = channel_id(&admin, "general");
+    let dm = bob.open_dm(&[admin.my_id()]).unwrap();
+    let before = admin.badge().unwrap().attention;
+    let mention = mentions::member_link("Ada", &admin.my_id());
+    for number in 0..105 {
+        bob.send_message(&general, &format!("{mention} number {number}"), None)
+            .unwrap();
+    }
+    for number in 0..3 {
+        bob.send_message(&dm, &format!("{mention} in a DM {number}"), None)
+            .unwrap();
+    }
+    sync_all(&[&admin, &bob]).await;
+
+    let inbox = admin.inbox().unwrap();
+    assert_eq!(inbox.attention.len(), 100, "the inbox lists only the newest");
+    assert_eq!(inbox.attention_count, 105 + 3);
+    assert_eq!(
+        admin.badge().unwrap().attention,
+        before + 105 + 3,
+        "every mention outside DMs, and every unread DM message"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_muted_channel_waits_in_the_inbox_only_when_it_mentions_you() {
     let (_root, _bucket, admin, bob) = admin_and_bob().await;

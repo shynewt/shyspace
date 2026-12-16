@@ -262,7 +262,10 @@ export type PageMention = {
   mentioned_ms: number;
 };
 export type Inbox = {
+  /** The newest unread mentions of you and new replies in threads you follow. */
   attention: InboxItem[];
+  /** How many there are in all. */
+  attention_count: number;
   channels: Channel[];
   /** The newest unread mentions of you in pages. */
   page_mentions: PageMention[];

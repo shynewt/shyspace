@@ -89,7 +89,7 @@ function InboxLink() {
       view={{ kind: "inbox" }}
       icon={<InboxIcon size={15} />}
       label="Inbox"
-      unread={(inbox?.attention.length ?? 0) + (inbox?.page_mention_count ?? 0) + unseenNotices}
+      unread={(inbox?.attention_count ?? 0) + (inbox?.page_mention_count ?? 0) + unseenNotices}
     />
   );
 }

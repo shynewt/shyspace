@@ -133,7 +133,7 @@ fun ShyspaceNavigation(core: ShyCore, settings: AppSettings, linkKeeper: LinkKee
         }
     }
     val tabBar: @Composable (MainTab) -> Unit = { selected ->
-        MainTabBar(selected, activityCount = activityState.attention.size, onSelect = { tabs.select(it) })
+        MainTabBar(selected, activityCount = activityState.attentionCount, onSelect = { tabs.select(it) })
     }
     ScreenHost(lastInput) {
         NavDisplay(

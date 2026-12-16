@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import uniffi.shy_core.Change
 import uniffi.shy_core.Channel
+import uniffi.shy_core.Inbox
 import uniffi.shy_core.InboxItem
 import uniffi.shy_ffi.ShyWorkspace
 
@@ -20,6 +21,8 @@ data class ActivityState(
     val workspaceId: String? = null,
     /** Mentions of you and new replies in threads you follow, newest first. */
     val attention: List<InboxItem> = emptyList(),
+    /** How many of those wait in all; [attention] lists only the newest. */
+    val attentionCount: Int = 0,
     /** Channels with unread messages; the core leaves out muted ones unless they mention you. */
     val unreadChannels: List<Channel> = emptyList(),
     /** Each attention message's text as shown, by message id. */
@@ -69,13 +72,7 @@ class ActivityViewModel(private val core: ShyCore) : ViewModel() {
     private suspend fun reload(workspace: ShyWorkspace) {
         val inbox = coreCall(::showError) { workspace.inbox() } ?: return
         val previews = coreCall(::showError) { workspace.plainTexts(inbox.attention.map { it.message.text }) } ?: return
-        mutableState.value = ActivityState(
-            workspaceId = workspace.workspaceId(),
-            attention = inbox.attention,
-            unreadChannels = inbox.channels,
-            previews = inbox.attention.map { it.message.id }.zip(previews).toMap(),
-            isLoading = false,
-        )
+        mutableState.value = activityStateOf(workspace.workspaceId(), inbox, previews)
     }
 
     override fun onCleared() = stopFollowing()
@@ -91,3 +88,13 @@ class ActivityViewModel(private val core: ShyCore) : ViewModel() {
         mutableState.update { it.copy(isLoading = false, error = reason) }
     }
 }
+
+/** [inbox] as the Activity tab shows it, with [previews] of its listed messages' text, in order. */
+fun activityStateOf(workspaceId: String, inbox: Inbox, previews: List<String>) = ActivityState(
+    workspaceId = workspaceId,
+    attention = inbox.attention,
+    attentionCount = inbox.attentionCount.toInt(),
+    unreadChannels = inbox.channels,
+    previews = inbox.attention.map { it.message.id }.zip(previews).toMap(),
+    isLoading = false,
+)

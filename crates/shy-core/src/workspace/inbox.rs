@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use super::{State, Workspace, follows_by_default};
 use crate::{
     storage::Reply,
-    views::{Change, Channel, Inbox, InboxItem, InboxReason, NotifyLevel},
+    views::{Change, Channel, ChannelKind, Inbox, InboxItem, InboxReason, NotifyLevel},
 };
 
 const MAX_ATTENTION: usize = 100;
@@ -28,25 +28,13 @@ struct Wanted {
 
 impl Workspace {
     pub fn inbox(&self) -> Result<Inbox> {
-        let (attention, channels) = self.chat_attention()?;
-        let state = self.state();
-        Ok(Inbox {
-            attention,
-            channels,
-            page_mentions: self.unread_page_mentions(&state)?,
-            page_mention_count: u32::try_from(state.store.unread_page_mention_count()?).unwrap_or(u32::MAX),
-        })
-    }
-
-    /// The inbox's mentions and followed replies, and its unread channels:
-    /// muted ones only while they mention you.
-    pub(super) fn chat_attention(&self) -> Result<(Vec<InboxItem>, Vec<Channel>)> {
         let channels = self.channels()?;
         let state = self.state();
         let mut wanted = Vec::new();
         for channel in &channels {
             wanted.extend(self.attention_in(&state, channel)?);
         }
+        let attention_count = u32::try_from(wanted.len()).unwrap_or(u32::MAX);
         wanted.sort_by(|left: &Wanted, right: &Wanted| {
             (right.lamport, &right.device).cmp(&(left.lamport, &left.device))
         });
@@ -55,13 +43,30 @@ impl Workspace {
             .into_iter()
             .map(|wanted| self.inbox_item(&state, wanted))
             .collect::<Result<_>>()?;
-        let unread = channels
+        // Muted channels only while they mention you.
+        let channels = channels
             .into_iter()
             .filter(|channel| {
                 channel.unread > 0 && (channel.notify != NotifyLevel::Nothing || channel.unread_mentions > 0)
             })
             .collect();
-        Ok((attention, unread))
+        Ok(Inbox {
+            attention,
+            attention_count,
+            channels,
+            page_mentions: self.unread_page_mentions(&state)?,
+            page_mention_count: u32::try_from(state.store.unread_page_mention_count()?).unwrap_or(u32::MAX),
+        })
+    }
+
+    /// How many mentions and followed replies wait for you outside DMs.
+    pub(super) fn attention_outside_dms(&self, channels: &[Channel]) -> Result<usize> {
+        let state = self.state();
+        let mut count = 0;
+        for channel in channels.iter().filter(|channel| channel.kind != ChannelKind::Dm) {
+            count += self.attention_in(&state, channel)?.len();
+        }
+        Ok(count)
     }
 
     /// Moves every read position, in channels and threads, to the newest message.
@@ -90,8 +95,8 @@ impl Workspace {
         Ok(())
     }
 
-    /// What in `channel` needs attention, not yet loaded: the inbox shows
-    /// only the newest of it across every channel.
+    /// What in `channel` needs attention, not yet loaded: the inbox lists
+    /// only the newest of it across every channel, and counts the rest.
     fn attention_in(&self, state: &State, channel: &Channel) -> Result<Vec<Wanted>> {
         let my_id = self.my_id();
         let mut wanted = Vec::new();

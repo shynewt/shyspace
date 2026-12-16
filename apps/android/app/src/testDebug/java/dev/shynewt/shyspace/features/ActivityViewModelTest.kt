@@ -3,6 +3,8 @@ package dev.shynewt.shyspace.features
 import dev.shynewt.shyspace.MainThreadRule
 import dev.shynewt.shyspace.createAcme
 import dev.shynewt.shyspace.features.activity.ActivityViewModel
+import dev.shynewt.shyspace.features.activity.activityStateOf
+import dev.shynewt.shyspace.sampleMessage
 import dev.shynewt.shyspace.testCore
 import org.junit.Assert.assertFalse
 import dev.shynewt.shyspace.unusedBucket
@@ -15,6 +17,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import uniffi.shy_core.Inbox
+import uniffi.shy_core.InboxItem
+import uniffi.shy_core.InboxReason
 
 class ActivityViewModelTest {
     @get:Rule
@@ -36,6 +41,19 @@ class ActivityViewModelTest {
         assertEquals(acme.workspaceId(), loaded.workspaceId)
         assertNull(loaded.error)
         assertTrue("your own messages are never waiting for you", loaded.attention.isEmpty() && loaded.unreadChannels.isEmpty())
+    }
+
+    @Test
+    fun theTabCountsEveryMentionAndReplyNotOnlyTheNewestListed() {
+        val listed = List(100) { index ->
+            InboxItem(sampleMessage("m$index", "Grace", "@Ada look"), "general", threadRoot = null, reason = InboxReason.MENTION)
+        }
+        val inbox = Inbox(attention = listed, attentionCount = 105u, channels = emptyList(), pageMentions = emptyList(), pageMentionCount = 0u)
+
+        val shown = activityStateOf("acme", inbox, listed.map { it.message.text })
+
+        assertEquals(100, shown.attention.size)
+        assertEquals(105, shown.attentionCount)
     }
 
     @Test

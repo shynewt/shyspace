@@ -478,8 +478,23 @@ export class FakeChat {
     }));
   }
 
-  /** Like the core: unread mentions, then new replies in followed threads. */
+  /** Like the core: lists the newest 100 of what needs you, and counts it all. */
   private inbox(): Inbox {
+    const attention = this.attention();
+    return {
+      attention: attention.slice(0, 100),
+      attention_count: attention.length,
+      // As the core: muted channels only while they mention you.
+      channels: this.channelViews().filter(
+        (channel) => channel.unread > 0 && (channel.notify !== "nothing" || channel.unread_mentions > 0),
+      ),
+      page_mentions: [],
+      page_mention_count: 0,
+    };
+  }
+
+  /** Like the core: unread mentions, then new replies in followed threads, newest first. */
+  attention(): InboxItem[] {
     const me = this.context.me();
     const items: InboxItem[] = [];
     for (const channel of this.channels) {
@@ -516,15 +531,7 @@ export class FakeChat {
       }
     }
     items.sort((left, right) => compareMessages(right.message, left.message));
-    return {
-      attention: items,
-      // As the core: muted channels only while they mention you.
-      channels: this.channelViews().filter(
-        (channel) => channel.unread > 0 && (channel.notify !== "nothing" || channel.unread_mentions > 0),
-      ),
-      page_mentions: [],
-      page_mention_count: 0,
-    };
+    return items;
   }
 
   private markAllRead(): void {

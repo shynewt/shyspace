@@ -23,17 +23,7 @@ impl Workspace {
     /// the window badge do.
     pub fn badge(&self) -> Result<WorkspaceBadge> {
         let channels = self.channels()?;
-        let is_dm = |channel: &str| {
-            channels
-                .iter()
-                .any(|candidate| candidate.id == channel && candidate.kind == ChannelKind::Dm)
-        };
-        let outside_dms = self
-            .chat_attention()?
-            .0
-            .iter()
-            .filter(|item| !is_dm(&item.message.channel))
-            .count();
+        let outside_dms = self.attention_outside_dms(&channels)?;
         let page_mentions = self.state().store.unread_page_mention_count()?;
         let now = now_ms()?;
         let due = self
