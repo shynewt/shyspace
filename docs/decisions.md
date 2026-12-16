@@ -290,3 +290,6 @@ The phone registers for notices as soon as it is added, through the first of: th
 
 ## Phones receive notices before any device sends them (2026-12)
 Sending a notice needs every member's devices to learn each phone's push address, which takes a new op, so sending comes in a later version than receiving. Phones still register now, so the receiving side is in place the day devices start sending. Until then `ARE_NOTICES_SENT` is false: the app's line says notifications can be hours late while the phone is idle, the app doesn't offer ntfy, which would bring nothing yet but its own notification, and it checks every 15 minutes, since those checks bring every alert.
+
+## A phone's saved alert sounds up to an hour after its message was written (2026-12)
+A phone finds most messages in a background check, which comes every 15 minutes or more, so a 10-minute rule left about a third of them silent, and nearly all after an idle hour. A saved alert now sounds when its message was written at most an hour before it arrived; older ones, like a backlog after a night offline, show quietly. This holds for every saved alert, whichever sync brought it, since the store doesn't keep which one did. The desktop's rule is separate and unchanged: a message alerts there only if it was written in the last 10 minutes.

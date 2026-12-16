@@ -22,7 +22,7 @@ use crate::{
     Networking, Workspace,
     ops::{Envelope, Op, OpBody, new_owned_id, now_ms},
     transport::bucket::Bucket,
-    views::{AlertSubject, NotifyLevel, PendingAlert, PendingAlerts},
+    views::{AlertSubject, Change, NotifyLevel, PendingAlert, PendingAlerts},
 };
 
 const DEADLINE: Duration = Duration::from_secs(20);
@@ -107,6 +107,27 @@ async fn a_message_written_long_before_it_arrived_waits_quietly() {
     let alerts = admin.pending_alerts().unwrap();
     assert_eq!(previews(&alerts), vec!["written offline"]);
     assert!(!alerts.alerts[0].is_loud);
+}
+
+/// A phone's background check comes every 15 minutes or more, so a
+/// message it finds within the hour of being written still sounds. The
+/// desktop's rule doesn't change: no `Change::Alert` past 10 minutes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_found_within_an_hour_of_being_written_waits_as_a_loud_alert() {
+    let (_root, _bucket, admin, bob) = checked_admin_and_bob().await;
+    let general = channel_id(&admin, "general");
+    let mut changes = admin.subscribe();
+
+    admin
+        .receive(Backdated::new(&bob).message(&general, "written a while ago", 50 * MINUTE_MS))
+        .unwrap();
+
+    let alerts = admin.pending_alerts().unwrap();
+    assert_eq!(previews(&alerts), vec!["written a while ago"]);
+    assert!(alerts.alerts[0].is_loud);
+    while let Ok(change) = changes.try_recv() {
+        assert!(!matches!(change, Change::Alert { .. }), "{change:?}");
+    }
 }
 
 /// A late message arriving after a new one doesn't quiet the new one.

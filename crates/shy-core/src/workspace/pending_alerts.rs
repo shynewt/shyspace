@@ -17,6 +17,12 @@ use crate::{
 
 const MAX_RETURNED_CONVERSATIONS: usize = 20;
 
+/// How long before it arrived a message may have been written and still
+/// sound: a phone checks every 15 minutes or more, so most messages are
+/// minutes old when a check finds them. Wider than the desktop's
+/// `ALERT_WINDOW_MS`, which decides whether a message alerts at all.
+const LOUD_IF_WRITTEN_WITHIN_MS: i64 = 60 * 60 * 1000;
+
 /// One conversation's alerts while they're read.
 struct Folding {
     newest: Option<(AlertSubject, i64)>,
@@ -112,7 +118,7 @@ impl Workspace {
                 continue;
             };
             folding.is_loud |= now.saturating_sub(row.received_ms) <= ALERT_WINDOW_MS
-                && row.received_ms.saturating_sub(row.written_ms) <= ALERT_WINDOW_MS;
+                && row.received_ms.saturating_sub(row.written_ms) <= LOUD_IF_WRITTEN_WITHIN_MS;
             match folding.newest {
                 None => folding.newest = Some((subject, row.received_ms)),
                 Some(_) => folding.more += 1,
