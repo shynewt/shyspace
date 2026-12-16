@@ -7,6 +7,10 @@
 set -euo pipefail
 
 desktop_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# pnpm passes on the `--` in `pnpm test:ui:webkit -- <file> -g <name>`, and after one
+# Playwright reads every argument as a file filter, the -g too, and then runs the whole suite.
+if [[ "${1:-}" == "--" ]]; then shift; fi
 playwright_version="$(cd "$desktop_dir" && node -p 'require("./node_modules/@playwright/test/package.json").version')"
 
 # The image has no pnpm, which the config's test server command uses. Every
