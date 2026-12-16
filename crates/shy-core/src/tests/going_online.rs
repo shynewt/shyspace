@@ -25,8 +25,10 @@ async fn admin_offline() -> (tempfile::TempDir, Bucket, Workspace) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_workspace_opened_offline_goes_online_once_when_asked() {
     let (_root, _bucket, ada) = admin_offline().await;
+    assert!(!ada.is_online());
 
     ada.go_online().await.unwrap();
+    assert!(ada.is_online());
     let net = ada.net().expect("online once asked");
     ada.go_online().await.unwrap();
 

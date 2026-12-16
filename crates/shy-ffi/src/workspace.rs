@@ -76,6 +76,12 @@ impl ShyWorkspace {
         self.inner.name().to_owned()
     }
 
+    /// Whether this workspace talks with the other members' devices: not
+    /// before the app goes online, or once it's closed or removed.
+    pub fn is_online(&self) -> bool {
+        self.inner.is_online()
+    }
+
     pub async fn channels(&self) -> Result<Vec<Channel>, ShyError> {
         let workspace = self.inner.clone();
         run_blocking(move || workspace.channels()).await

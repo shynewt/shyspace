@@ -80,7 +80,7 @@ class ShyspaceApplication : Application() {
         )
     }
 
-    /** Brings the workspaces online, those open and those opened later. A failure is logged; the next start tries again. */
+    /** Brings the workspaces online, those open and those opened later. A failure is logged; the next time a screen shows tries again. */
     fun goOnline() {
         background.launch {
             coreCall({ reason -> Log.e(LOG_TAG, "the workspaces couldn't go online: $reason") }) { core.app.goOnline() }

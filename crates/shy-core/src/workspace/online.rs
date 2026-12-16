@@ -51,6 +51,12 @@ impl Workspace {
         self.refresh_gossip_members()
     }
 
+    /// Whether its network is up, so it talks with the other members'
+    /// devices.
+    pub fn is_online(&self) -> bool {
+        self.net().is_some()
+    }
+
     fn may_go_online(&self) -> bool {
         self.inner.mode == WorkspaceMode::Member
             && !self.status().has_stopped()

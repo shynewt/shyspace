@@ -97,12 +97,15 @@ async fn an_app_that_went_online_keeps_its_workspaces_working_and_makes_more() {
     let dir = tempfile::tempdir().unwrap();
     let app = app_in(&dir, &Arc::new(AppKeystore::default()));
     let acme = create_acme(&app).await;
+    assert!(!acme.is_online(), "the app starts offline");
 
     app.go_online().await.unwrap();
     let beta = app
         .create_workspace("Beta".into(), "Ada".into(), unused_bucket())
         .await
         .unwrap();
+
+    assert!(acme.is_online() && beta.is_online());
 
     for workspace in [&acme, &beta] {
         let general = general_of(workspace).await;
