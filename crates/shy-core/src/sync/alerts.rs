@@ -219,7 +219,7 @@ impl Workspace {
     }
 
     /// Whether `message` is a reply in a thread this member follows.
-    fn follows_thread_of(
+    pub(crate) fn follows_thread_of(
         &self,
         state: &State,
         message: &str,

@@ -361,6 +361,9 @@ pub(crate) struct Inner {
     /// Wakes the sync loop early: after a local write or a peer's nudge.
     pub wake: Notify,
     pub sync_lock: tokio::sync::Mutex<()>,
+    /// When the latest pass that caught up started, by this device's clock;
+    /// in memory only.
+    pub caught_up_pass_started_ms: Mutex<Option<i64>>,
     /// Starts an upload of our new ops, apart from the sync pass, so a long
     /// catch-up doesn't hold back what we write.
     pub push_now: Notify,

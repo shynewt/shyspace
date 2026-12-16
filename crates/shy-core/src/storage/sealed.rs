@@ -124,6 +124,14 @@ impl Store {
         Ok(false)
     }
 
+    /// Whether `author`'s op at `seq` is sealed and waits for its key here.
+    pub(crate) fn is_waiting_sealed(&self, author: &PublicKey, seq: u64) -> Result<bool> {
+        self.exists(
+            "SELECT 1 FROM sealed_pending WHERE author = ? AND seq = ?",
+            params![author.as_bytes().as_slice(), i64::try_from(seq)?],
+        )
+    }
+
     pub fn is_private_applied(&self, author: &PublicKey, seq: u64) -> Result<bool> {
         Ok(self
             .db

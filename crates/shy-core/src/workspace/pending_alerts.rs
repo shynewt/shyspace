@@ -47,9 +47,10 @@ impl Workspace {
     /// chose not to.
     pub fn confirm_alerts(&self, receipts: &[AlertReceipt]) -> Result<()> {
         let state = self.state();
+        let now = now_ms()?;
         state.store.atomically(|store| {
             for receipt in receipts {
-                store.confirm_pending_alerts(receipt.kind, &receipt.conversation, receipt.through)?;
+                store.confirm_pending_alerts(receipt.kind, &receipt.conversation, receipt.through, now)?;
             }
             Ok(())
         })

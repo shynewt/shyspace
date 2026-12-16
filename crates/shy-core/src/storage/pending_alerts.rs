@@ -1,12 +1,13 @@
 //! Alerts this device earned and its app hasn't confirmed: one row per
 //! message or page mention, written in the transaction of the op that
 //! earned it. Bounded, so a member flooding can neither grow the table nor
-//! push out everyone else's alerts.
+//! push out everyone else's alerts. Once confirmed, an alert is remembered
+//! as shown for as long as a notice about it could arrive.
 
 use anyhow::Result;
 use rusqlite::params;
 
-use super::Store;
+use super::{SEEN_NOTICE_LIFETIME_MS, Store};
 use crate::views::AlertKind;
 
 pub(crate) const MAX_ALERTS_PER_CONVERSATION: u32 = 20;
@@ -15,6 +16,7 @@ pub(crate) const MAX_ALERT_CONVERSATIONS: u32 = 50;
 pub(crate) const MAX_ALERT_CONVERSATIONS_PER_AUTHOR: u32 = 10;
 /// How long an alert the app never confirms is kept.
 pub(crate) const PENDING_ALERT_LIFETIME_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+const MAX_SHOWN_ALERTS: u32 = 2_000;
 /// Set once this device has finished a background check: until then only
 /// recent messages earn an alert, so catching up on history never does.
 const HAS_CHECKED_META: &str = "has_checked_in_background";
@@ -200,18 +202,56 @@ impl Store {
         Ok(())
     }
 
-    /// Forgets `conversation`'s alerts up to `through`.
+    /// Whether an alert for the message `id` waits for the app.
+    pub(crate) fn has_message_alert(&self, id: &str) -> Result<bool> {
+        self.exists(
+            "SELECT 1 FROM pending_alerts WHERE kind = ? AND item = ?",
+            params![kind_number(AlertKind::Message), id],
+        )
+    }
+
+    /// Forgets `conversation`'s alerts up to `through`, remembering them as
+    /// shown at `now_ms`.
     pub(crate) fn confirm_pending_alerts(
         &self,
         kind: AlertKind,
         conversation: &str,
         through: i64,
+        now_ms: i64,
     ) -> Result<()> {
+        let kind = kind_number(kind);
+        self.db.execute(
+            "INSERT OR REPLACE INTO shown_alerts (kind, item, shown_ms)
+             SELECT kind, item, ? FROM pending_alerts WHERE kind = ? AND conversation = ? AND id <= ?",
+            params![now_ms, kind, conversation, through],
+        )?;
         self.db.execute(
             "DELETE FROM pending_alerts WHERE kind = ? AND conversation = ? AND id <= ?",
-            params![kind_number(kind), conversation, through],
+            params![kind, conversation, through],
+        )?;
+        self.keep_shown_alerts_bounded(now_ms)
+    }
+
+    /// Forgets the expired and, past the bound, the oldest.
+    fn keep_shown_alerts_bounded(&self, now_ms: i64) -> Result<()> {
+        self.db.execute(
+            "DELETE FROM shown_alerts WHERE shown_ms < ?",
+            [now_ms.saturating_sub(SEEN_NOTICE_LIFETIME_MS)],
+        )?;
+        self.db.execute(
+            "DELETE FROM shown_alerts WHERE rowid IN
+                (SELECT rowid FROM shown_alerts ORDER BY shown_ms DESC, rowid DESC LIMIT -1 OFFSET ?)",
+            [MAX_SHOWN_ALERTS],
         )?;
         Ok(())
+    }
+
+    /// Whether the app confirmed an alert for `item` lately.
+    pub(crate) fn was_alert_shown(&self, kind: AlertKind, item: &str) -> Result<bool> {
+        self.exists(
+            "SELECT 1 FROM shown_alerts WHERE kind = ? AND item = ?",
+            params![kind_number(kind), item],
+        )
     }
 
     /// Whether the read position under `marker` (a channel, or a thread's

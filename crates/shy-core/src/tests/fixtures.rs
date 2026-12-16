@@ -89,6 +89,7 @@ const NOT_IN_THE_SCENARIO_YET: &[&str] = &[
     "table pending_ops",
     "table pending_outcomes",
     "table rekeyed_for",
+    "table shown_alerts",
     "table shown_link_codes",
     "table sidebar_placement",
     "table thread_follows",

@@ -733,19 +733,24 @@ pub enum NoticeOutcome {
     Show {
         notice: ShownNotice,
     },
-    /// Nothing to show yet: sync, then show the saved alerts that sync earned.
+    /// Nothing to show yet: sync, judge it again
+    /// (`Workspace::receive_notice_after_sync`), then show the saved alerts
+    /// that sync earned.
     Sync,
     Drop,
 }
 
-/// A notice to show now, before the phone syncs the message it names.
+/// A notice to show now.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct ShownNotice {
-    /// Always a message. Its preview is the author's claim, not checked
-    /// against a stored message, and empty when `is_place_unknown`.
+    /// Always a message. Its preview is the author's claim until
+    /// `Workspace::check_shown` checks it against the stored message, and
+    /// empty when `is_place_unknown`; after a sync that brought the
+    /// message, it is the stored one's.
     pub subject: AlertSubject,
-    /// How many more messages this notice stands for.
+    /// How many more messages it stands for, by its author's word; none
+    /// when it shows the stored message.
     pub more: u16,
     pub should_sound: bool,
     /// When the author wrote it, by their clock, and never later than now.
@@ -753,6 +758,44 @@ pub struct ShownNotice {
     /// The conversation isn't known here yet, so it couldn't be checked:
     /// show who wrote, not what ("New message").
     pub is_place_unknown: bool,
+    /// Unless a check updates it first, the app removes it after this long
+    /// (Android's `setTimeoutAfter`), so a claim no sync could check
+    /// doesn't stay.
+    pub remove_after_ms: i64,
+}
+
+/// What a notification still showing on the phone stands for.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum Shown {
+    /// A message, and what showed it.
+    Message { message: EntityId, from: ShownFrom },
+    /// A saved alert for a mention of this person in a page, by `author`.
+    PageMention { page: EntityId, author: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum ShownFrom {
+    /// A notice that arrived by push: its author's claim.
+    Notice,
+    /// A saved alert: the stored message.
+    SavedAlert,
+}
+
+/// What to do, after a sync, with a notification showing a message.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum ShownCheck {
+    /// Show the message as stored now, in place of everything it showed,
+    /// a notice's claimed count of more messages too.
+    Update {
+        subject: AlertSubject,
+    },
+    Remove,
+    /// Its message hasn't arrived yet: check again after the next sync.
+    NotYet,
 }
 
 /// What changed, so listeners refresh only the affected view.

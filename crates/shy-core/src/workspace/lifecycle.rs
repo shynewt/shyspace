@@ -679,6 +679,7 @@ impl Workspace {
                 events: broadcast::channel(1024).0,
                 wake: Notify::new(),
                 sync_lock: tokio::sync::Mutex::new(()),
+                caught_up_pass_started_ms: Mutex::new(None),
                 push_now: Notify::new(),
                 push_lock: tokio::sync::Mutex::new(()),
                 answers_sent: Default::default(),

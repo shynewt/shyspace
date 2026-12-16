@@ -8,7 +8,7 @@ use shy_core::{
     Networking,
     private::person_secrets::PrivateAccess,
     sync::SyncStatus,
-    views::{Change, Management, NoticeOutcome},
+    views::{AlertSubject, Change, Management, NoticeOutcome, Shown, ShownCheck, ShownFrom},
 };
 use tokio::sync::mpsc;
 
@@ -597,7 +597,47 @@ async fn a_push_that_isnt_a_notice_for_this_device_is_dropped() {
         NoticeOutcome::Drop
     );
     assert_eq!(
-        acme.receive_notice_unsynced(junk).await.unwrap(),
+        acme.receive_notice_after_sync(junk).await.unwrap(),
         NoticeOutcome::Drop
     );
+}
+
+/// A shown message is checked by id and by what showed it: one stored
+/// here shows as stored, one never stored goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn shown_messages_are_checked_after_a_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_in(&dir, &Arc::new(AppKeystore::default()));
+    let acme = create_acme(&app).await;
+    let general = acme.channels().await.unwrap()[0].id.clone();
+    let stored = acme
+        .send_message(general.clone(), "hi".into(), None)
+        .await
+        .unwrap();
+    let never_stored = format!("{stored}-never");
+    let shown = |message: &str, from| Shown::Message {
+        message: message.to_owned(),
+        from,
+    };
+
+    let checks = acme
+        .check_shown(vec![
+            shown(&stored, ShownFrom::SavedAlert),
+            shown(&stored, ShownFrom::Notice),
+            shown(&never_stored, ShownFrom::Notice),
+        ])
+        .await
+        .unwrap();
+
+    let previews: Vec<Option<&str>> = checks
+        .iter()
+        .map(|check| match check {
+            ShownCheck::Update {
+                subject: AlertSubject::Message { preview, .. },
+            } => Some(preview.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(previews, vec![Some("hi"), Some("hi"), None]);
+    assert_eq!(checks[2], ShownCheck::Remove);
 }

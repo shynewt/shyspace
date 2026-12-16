@@ -14598,13 +14598,18 @@ async fn notice_setting() -> (
     Workspace,
     crate::notices::format::Notice,
 ) {
-    use super::{notice_registration::registered, notices::notice_of_last};
+    use super::{
+        notice_registration::registered,
+        notices::{mentioning, notice_of_last},
+    };
     let (root, bucket, admin, bob) = admin_and_bob().await;
     let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
     sync_all(&[&admin, &bob, &carol]).await;
     registered(&bob);
     let general = channel_id(&admin, "general");
-    let message = admin.send_message(&general, "lunch?", None).unwrap();
+    let message = admin
+        .send_message(&general, &mentioning(&bob, "lunch?"), None)
+        .unwrap();
     let notice = notice_of_last(
         &admin,
         &general,
@@ -14649,7 +14654,7 @@ async fn a_notice_from_a_device_unknown_here_never_shows() {
         is_dropped(bob.receive_notice(&wire).unwrap()),
         "one sync a minute"
     );
-    assert!(is_dropped(bob.receive_notice_unsynced(&wire).unwrap()));
+    assert!(is_dropped(bob.receive_notice_after_sync(&wire).unwrap()));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -14694,22 +14699,46 @@ async fn a_notice_older_than_a_week_is_dropped() {
     ));
 }
 
-/// The same notice twice shows once, and one for a message already synced
-/// never shows: its saved alert covers it.
+/// The same notice twice shows once. One for a message already synced
+/// shows the stored message, never its claim, and nothing once the saved
+/// alert for that message showed.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_replayed_notice_shows_once() {
-    use super::notices::sealed;
+    use super::notices::{notice_of_last, sealed, shown};
     let (_root, _bucket, admin, bob, _carol, honest) = notice_setting().await;
     let wire = sealed(&admin, &bob, &honest);
 
     assert!(!is_dropped(bob.receive_notice(&wire).unwrap()));
     assert!(is_dropped(bob.receive_notice(&wire).unwrap()), "seen");
     let next = admin.send_message(&honest.channel, "again", None).unwrap();
-    let synced = super::notices::notice_of_last(&admin, &honest.channel, &next, honest.reason);
+    let synced = sealed(
+        &admin,
+        &bob,
+        &notice_of_last(&admin, &honest.channel, &next, honest.reason),
+    );
     sync_all(&[&admin, &bob]).await;
+    let crate::views::AlertSubject::Message { preview, .. } =
+        shown(bob.receive_notice(&synced).unwrap()).subject
+    else {
+        panic!("a message");
+    };
+    assert_eq!(preview, "again", "the stored message, not the claim");
+    assert!(is_dropped(bob.receive_notice(&synced).unwrap()), "seen");
+
+    let last = admin.send_message(&honest.channel, "and again", None).unwrap();
+    let confirmed = notice_of_last(&admin, &honest.channel, &last, honest.reason);
+    sync_all(&[&admin, &bob]).await;
+    let receipts: Vec<_> = bob
+        .pending_alerts()
+        .unwrap()
+        .alerts
+        .into_iter()
+        .map(|alert| alert.receipt)
+        .collect();
+    bob.confirm_alerts(&receipts).unwrap();
     assert!(
-        is_dropped(bob.receive_notice(&sealed(&admin, &bob, &synced)).unwrap()),
-        "applied"
+        is_dropped(bob.receive_notice(&sealed(&admin, &bob, &confirmed)).unwrap()),
+        "its saved alert showed"
     );
 }
 
@@ -14846,20 +14875,23 @@ async fn a_member_flooding_notices_is_cut_off() {
         .count();
     assert_eq!(shown, 20);
 
-    let carols = |number: u64| Notice {
+    let carols = |number: u64, reason: Reason| Notice {
         author: carol.me(),
         seq: 1_000 + number,
         message: crate::ops::new_owned_id(&carol.me()),
-        reason: Reason::GroupMention,
+        reason,
         ..honest.clone()
     };
-    assert!(!is_dropped(
-        bob.receive_notice(&sealed(&carol, &bob, &carols(0))).unwrap()
-    ));
+    let from_carol = |number: u64, reason: Reason| {
+        bob.receive_notice(&sealed(&carol, &bob, &carols(number, reason)))
+            .unwrap()
+    };
+    assert!(!is_dropped(from_carol(0, Reason::Mention)));
     assert!(
-        is_dropped(bob.receive_notice(&sealed(&carol, &bob, &carols(1))).unwrap()),
-        "group mention"
+        !is_dropped(from_carol(1, Reason::GroupMention)),
+        "a mention isn't a group mention"
     );
+    assert!(is_dropped(from_carol(2, Reason::GroupMention)), "group mention");
 }
 
 /// A notice for a message already deleted here never shows, even before
@@ -14901,7 +14933,7 @@ async fn a_dm_claimed_in_a_channel_not_known_here_is_dropped() {
     };
 
     assert!(is_dropped(
-        bob.receive_notice_unsynced(&sealed(&admin, &bob, &unknown))
+        bob.receive_notice_after_sync(&sealed(&admin, &bob, &unknown))
             .unwrap()
     ));
 }
@@ -14977,4 +15009,107 @@ async fn a_notice_turns_too_old_before_its_record_as_shown_goes() {
         bob.receive_notice_at(&sealed(&admin, &bob, &nearly_a_week_old), now)
             .unwrap()
     ));
+}
+
+/// What a notice claimed gives way after the sync: a notice naming a
+/// message its author's log doesn't hold, one naming the author's real
+/// message at another place in their log or in another channel, and one
+/// whose message was deleted, all go.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shown_notice_the_log_doesnt_back_is_removed_after_the_sync() {
+    use super::notices::{from_notices, mentioning, notice_of_last, sealed};
+    use crate::views::ShownCheck;
+    let (_root, _bucket, admin, bob, _carol, honest) = notice_setting().await;
+    sync_all(&[&admin, &bob]).await;
+    let older = honest.message.clone();
+    let invented = admin
+        .send_message(&honest.channel, &mentioning(&bob, "real words"), None)
+        .unwrap();
+    let invented_notice = crate::notices::format::Notice {
+        message: crate::ops::new_owned_id(&admin.me()),
+        preview: "words never written".into(),
+        ..notice_of_last(&admin, &honest.channel, &invented, honest.reason)
+    };
+    let random = admin.create_channel("random").unwrap();
+    let moved = admin
+        .send_message(&random, &mentioning(&bob, "elsewhere"), None)
+        .unwrap();
+    let moved_notice = notice_of_last(&admin, &honest.channel, &moved, honest.reason);
+    let deleted = admin
+        .send_message(&honest.channel, &mentioning(&bob, "oops"), None)
+        .unwrap();
+    let deleted_notice = notice_of_last(&admin, &honest.channel, &deleted, honest.reason);
+    let renamed = crate::notices::format::Notice {
+        message: older.clone(),
+        preview: "words never written".into(),
+        seq: deleted_notice.seq + 1,
+        ..deleted_notice.clone()
+    };
+    for notice in [&invented_notice, &moved_notice, &deleted_notice, &renamed] {
+        assert!(!is_dropped(
+            bob.receive_notice(&sealed(&admin, &bob, notice)).unwrap()
+        ));
+    }
+    admin.delete_message(&deleted).unwrap();
+    sync_all(&[&admin, &bob]).await;
+
+    let checks = bob
+        .check_shown(&from_notices(&[
+            &invented_notice.message,
+            &moved,
+            &deleted,
+            &older,
+        ]))
+        .unwrap();
+
+    assert_eq!(checks, vec![ShownCheck::Remove; 4]);
+}
+
+/// A notice can't stay by claiming a place in its author's log that the
+/// log never reaches: the next sync that catches up removes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_claiming_a_place_far_ahead_goes_at_the_next_caught_up_sync() {
+    use super::notices::{from_notices, sealed};
+    use crate::views::ShownCheck;
+    let (_root, _bucket, admin, bob, _carol, honest) = notice_setting().await;
+    let far_ahead = crate::notices::format::Notice {
+        seq: honest.seq + 1_000,
+        ..honest
+    };
+    assert!(!is_dropped(
+        bob.receive_notice(&sealed(&admin, &bob, &far_ahead)).unwrap()
+    ));
+    let shown = from_notices(&[&far_ahead.message]);
+    assert_eq!(bob.check_shown(&shown).unwrap(), vec![ShownCheck::NotYet]);
+
+    let synced = bob.sync_once(std::time::Duration::from_secs(20)).await.unwrap();
+
+    assert!(synced.is_complete);
+    assert_eq!(bob.check_shown(&shown).unwrap(), vec![ShownCheck::Remove]);
+}
+
+/// With no sync to check it, a claim still goes after a day, and at once
+/// if this device's clock went back past when it showed, which would
+/// otherwise keep every later sync from counting.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claim_no_sync_checks_goes_after_a_day_or_when_the_clock_goes_back() {
+    use super::notices::{from_notices, sealed};
+    use crate::views::ShownCheck;
+    let (_root, _bucket, admin, bob, _carol, honest) = notice_setting().await;
+    let shown_ms = crate::ops::now_ms().unwrap();
+    assert!(!is_dropped(
+        bob.receive_notice_at(&sealed(&admin, &bob, &honest), shown_ms)
+            .unwrap()
+    ));
+    let shown = from_notices(&[&honest.message]);
+    let check_at = |now_ms: i64| bob.check_shown_at(&shown, now_ms).unwrap();
+    const MINUTE_MS: i64 = 60 * 1000;
+
+    assert_eq!(check_at(shown_ms + 23 * 60 * MINUTE_MS), vec![ShownCheck::NotYet]);
+    assert_eq!(check_at(shown_ms - MINUTE_MS / 2), vec![ShownCheck::NotYet]);
+    assert_eq!(
+        check_at(shown_ms + 24 * 60 * MINUTE_MS + 1),
+        vec![ShownCheck::Remove]
+    );
+    assert_eq!(check_at(shown_ms - 2 * MINUTE_MS), vec![ShownCheck::Remove]);
 }

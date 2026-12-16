@@ -6,7 +6,7 @@ use crate::{
     links::app_link,
     ops::{OpBody, now_ms},
     pages::Edit,
-    views::{AlertSubject, Change, NotifyLevel, StatusUpdate},
+    views::{AlertSubject, Change, NotifyLevel, Shown, ShownCheck, StatusUpdate},
     workspace::Workspace,
 };
 
@@ -129,6 +129,50 @@ async fn a_page_mention_waits_as_an_alert_until_the_page_is_opened() {
 
     admin.mark_page_mentions_read(&page).unwrap();
     assert!(admin.pending_alerts().unwrap().alerts.is_empty());
+}
+
+/// A page mention's notification follows the mention: after a sync it
+/// shows its current line while unread, and goes once the page is read or
+/// deleted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shown_page_mention_goes_once_read_or_deleted() {
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    let read = shared_page(&admin, &bob, "# Plan").await;
+    let deleted = shared_page(&admin, &bob, "# Notes").await;
+    for page in [&read, &deleted] {
+        bob.edit_page(
+            page,
+            Edit::Append(&format!("Ask {} about keys", mention_of(&admin))),
+        )
+        .unwrap();
+    }
+    sync_all(&[&admin, &bob]).await;
+    let shown: Vec<_> = [&read, &deleted]
+        .into_iter()
+        .map(|page| Shown::PageMention {
+            page: page.clone(),
+            author: bob.my_id(),
+        })
+        .collect();
+
+    let checks = admin.check_shown(&shown).unwrap();
+    for check in &checks {
+        let ShownCheck::Update {
+            subject: AlertSubject::PageMention { preview, .. },
+        } = check
+        else {
+            panic!("the mention as it stands: {checks:?}");
+        };
+        assert!(preview.starts_with("Ask @"), "{preview}");
+    }
+
+    admin.mark_page_mentions_read(&read).unwrap();
+    bob.delete_page(&deleted).unwrap();
+    sync_all(&[&admin, &bob]).await;
+    assert_eq!(
+        admin.check_shown(&shown).unwrap(),
+        vec![ShownCheck::Remove, ShownCheck::Remove]
+    );
 }
 
 /// Confirming an alert the app showed leaves one for a mention that came

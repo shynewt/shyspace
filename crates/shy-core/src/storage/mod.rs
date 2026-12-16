@@ -52,7 +52,7 @@ pub use files::{BlobRemoval, StoredFile};
 pub(crate) use forks::{CheckedFork, FORK_PROOF_FORMAT, NewerClaim, ProofKind};
 pub use invites::PendingRequest;
 pub(crate) use notice_registration::PushEndpoint;
-pub(crate) use notice_seen::{SEEN_NOTICE_LIFETIME_MS, SeenNotice};
+pub(crate) use notice_seen::{SEEN_NOTICE_LIFETIME_MS, SeenNotice, SeenNoticeClaim};
 pub use page_mentions::PageMentionSpot;
 pub(crate) use pending_alerts::{EarnedAlert, PENDING_ALERT_LIFETIME_MS, PendingAlertRow};
 pub use pending_links::PendingLink;

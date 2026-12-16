@@ -32,6 +32,7 @@ const MIGRATIONS: &[&str] = &[
     NOTICE_REGISTRATION,
     FILES_IN_MESSAGE_ORDER,
     NOTICE_SEEN,
+    SHOWN_ALERTS,
 ];
 
 /// Each message's files in log order, so a reader ranks only that
@@ -120,16 +121,27 @@ CREATE TABLE notice_registration (
 "#;
 
 /// The notices this device showed, by the author device and seq of the
-/// message op each named; this device only. Times are this device's clock.
+/// message op each named; this device only. `reason` is the one claimed:
+/// 0 a DM, 1 a mention, 2 a reply in a followed thread, 3 a group
+/// mention. Times are this device's clock.
 const NOTICE_SEEN: &str = r#"
 CREATE TABLE notice_seen (
     author BLOB NOT NULL, seq INTEGER NOT NULL, message TEXT NOT NULL, channel TEXT NOT NULL,
-    is_group_mention INTEGER NOT NULL, is_sounded INTEGER NOT NULL, shown_ms INTEGER NOT NULL,
+    reason INTEGER NOT NULL, is_sounded INTEGER NOT NULL, shown_ms INTEGER NOT NULL,
     PRIMARY KEY (author, seq));
 CREATE INDEX notice_seen_by_author ON notice_seen (author, shown_ms);
 CREATE INDEX notice_seen_by_channel ON notice_seen (channel, shown_ms);
 CREATE INDEX notice_seen_by_message ON notice_seen (message);
 CREATE INDEX notice_seen_by_time ON notice_seen (shown_ms);
+"#;
+
+/// Alerts this device's app confirmed in the last week, so a notice about
+/// the same message never shows it again; this device only. `kind` and
+/// `item` as in `pending_alerts`; `shown_ms` is this device's clock.
+const SHOWN_ALERTS: &str = r#"
+CREATE TABLE shown_alerts (
+    kind INTEGER NOT NULL, item TEXT NOT NULL, shown_ms INTEGER NOT NULL, PRIMARY KEY (kind, item));
+CREATE INDEX shown_alerts_by_time ON shown_alerts (shown_ms);
 "#;
 
 /// Alerts this device earned and its app hasn't confirmed yet; this device

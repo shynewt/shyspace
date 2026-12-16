@@ -1,19 +1,22 @@
-//! Judging a notice that arrived by push, before the phone has synced the
-//! message it names. Everything in it is its author's claim: it shows only
-//! from a current member other than you, about a message they own, in a
-//! conversation you both belong to and want to hear from, within the rate
-//! limits.
+//! Judging a notice that arrived by push, before the phone syncs the
+//! message it names and again after. Everything in it is its author's
+//! claim: it shows only from a current member other than you, about a
+//! message they own, in a conversation you both belong to and want to hear
+//! from, within the rate limits.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use iroh::PublicKey;
 
-use super::format::{Notice, Reason};
+use super::{
+    format::{Notice, Reason},
+    shown::MAX_CLAIM_SHOWN_MS,
+};
 use crate::{
     ops::{is_owned_by, now_ms},
     private::ids::{PrivateKind, is_message_in, is_private_id, private_kind},
     storage::{Ending, SEEN_NOTICE_LIFETIME_MS, SeenNotice},
-    sync::alerts::ALERT_WINDOW_MS,
-    views::{AlertSubject, NoticeOutcome, NotifyLevel, ShownNotice},
+    sync::alerts::{ALERT_WINDOW_MS, AlertNames, FollowedThreads},
+    views::{AlertKind, AlertSubject, Message, NoticeOutcome, NotifyLevel, ShownNotice},
     workspace::{State, Workspace},
 };
 
@@ -31,13 +34,13 @@ const MAX_SENT_AHEAD_MS: i64 = 5 * MINUTE_MS;
 const MAX_NOTICE_AGE_MS: i64 = SEEN_NOTICE_LIFETIME_MS - MAX_SENT_AHEAD_MS;
 const MAX_UNKNOWN_AUTHOR_SYNCS_PER_HOUR: usize = 10;
 
-/// What a sync that couldn't run leaves the judging to do.
+/// Whether a sync may still bring what isn't known here.
 #[derive(Clone, Copy, PartialEq)]
 enum Judging {
-    /// A sync can still check what isn't known here.
     BeforeSync,
-    /// No sync could run: a conversation not known here shows who wrote.
-    WithoutSync,
+    /// The sync ran or couldn't: a conversation still not known here shows
+    /// who wrote.
+    AfterSyncAttempt,
 }
 
 /// Whether this member wants the notice.
@@ -59,11 +62,13 @@ impl Workspace {
         self.judge_notice(wire, Judging::BeforeSync, now)
     }
 
-    /// As [`Workspace::receive_notice`], once the sync it asked for couldn't
-    /// run: a notice in a conversation not known here shows who wrote it,
-    /// without its text.
-    pub fn receive_notice_unsynced(&self, wire: &[u8]) -> Result<NoticeOutcome> {
-        self.judge_notice(wire, Judging::WithoutSync, now_ms()?)
+    /// As [`Workspace::receive_notice`], once the sync it asked for ran or
+    /// couldn't. A notice whose message the sync brought is dropped if a
+    /// saved alert shows it, and otherwise shows the stored message, so call
+    /// it before confirming the saved alerts that sync returned. One in a
+    /// conversation still not known here shows who wrote it, without text.
+    pub fn receive_notice_after_sync(&self, wire: &[u8]) -> Result<NoticeOutcome> {
+        self.judge_notice(wire, Judging::AfterSyncAttempt, now_ms()?)
     }
 
     fn judge_notice(&self, wire: &[u8], judging: Judging, now: i64) -> Result<NoticeOutcome> {
@@ -89,15 +94,18 @@ impl Workspace {
         if !current.contains(author) || state.store.was_removed(author)? {
             return match judging {
                 Judging::BeforeSync => self.sync_for_unknown_author(state, author, now),
-                Judging::WithoutSync => Ok(NoticeOutcome::Drop),
+                Judging::AfterSyncAttempt => Ok(NoticeOutcome::Drop),
             };
         }
         let is_too_old = notice.sent_ms < now.saturating_sub(MAX_NOTICE_AGE_MS);
         let is_too_far_ahead = notice.sent_ms > now.saturating_add(MAX_SENT_AHEAD_MS);
+        // Sealed content waiting for its key isn't stored, and no saved
+        // alert can show it yet.
+        let is_brought = state.store.is_applied(author, notice.seq)?
+            && !state.store.is_waiting_sealed(author, notice.seq)?;
         if state.store.person_of(author)? == self.my_person()
             || is_too_old
             || is_too_far_ahead
-            || state.store.is_applied(author, notice.seq)?
             || state.store.has_seen_notice(author, notice.seq)?
             || !has_ids_of_its_place(notice)
             || !self.is_root_in_place(state, notice)?
@@ -107,6 +115,9 @@ impl Workspace {
         {
             return Ok(NoticeOutcome::Drop);
         }
+        if is_brought {
+            return self.show_brought(state, notice, judging, now);
+        }
         let is_shared = self.is_place_shared_with(state, notice)?;
         if is_shared == Some(false) {
             return Ok(NoticeOutcome::Drop);
@@ -114,10 +125,12 @@ impl Workspace {
         if is_shared.is_none() && judging == Judging::BeforeSync {
             return Ok(NoticeOutcome::Sync);
         }
-        // A place not known here shows who wrote, not what.
-        let preview = is_shared.map(|_| notice.preview.as_str());
+        let content = match is_shared {
+            Some(_) => Content::Claimed,
+            None => Content::Hidden,
+        };
         match self.wants_notice(state, notice, now)? {
-            Wanted::Yes => self.show_notice(state, notice, now, preview),
+            Wanted::Yes => self.show_notice(state, notice, now, content),
             Wanted::AfterSync if judging == Judging::BeforeSync => Ok(NoticeOutcome::Sync),
             Wanted::AfterSync | Wanted::No => Ok(NoticeOutcome::Drop),
         }
@@ -211,14 +224,45 @@ impl Workspace {
         })
     }
 
-    /// Shows `notice` with `preview`, or with none when its conversation
-    /// isn't known here.
+    /// A message already stored shows from its notice as stored, if wanted,
+    /// and never once its saved alert showed. Before a sync, it shows even
+    /// if its saved alert still waits (the app's own sync brought it), so it
+    /// shows at once; after one, that saved alert shows it instead. One
+    /// that never earned a saved alert (too old on a device's first sync)
+    /// shows either way.
+    fn show_brought(
+        &self,
+        state: &State,
+        notice: &Notice,
+        judging: Judging,
+        now: i64,
+    ) -> Result<NoticeOutcome> {
+        let is_alert_waiting = state.store.has_message_alert(&notice.message)?;
+        if state.store.was_alert_shown(AlertKind::Message, &notice.message)?
+            || (is_alert_waiting && judging == Judging::AfterSyncAttempt)
+            || !state
+                .store
+                .is_message_at(&notice.message, &notice.author, notice.seq, &notice.channel)?
+        {
+            return Ok(NoticeOutcome::Drop);
+        }
+        let stored = state
+            .store
+            .message(&notice.message, &self.my_person())?
+            .context("a message stored at its place can be read")?;
+        let followed = &mut FollowedThreads::default();
+        if !self.wants_alert(state, &stored.channel, &stored.id, &stored.text, now, followed)? {
+            return Ok(NoticeOutcome::Drop);
+        }
+        self.show_notice(state, notice, now, Content::Stored(&stored))
+    }
+
     fn show_notice(
         &self,
         state: &State,
         notice: &Notice,
         now: i64,
-        preview: Option<&str>,
+        content: Content<'_>,
     ) -> Result<NoticeOutcome> {
         let sent_ms = notice.sent_ms.min(now);
         let should_sound = now.saturating_sub(sent_ms) <= ALERT_WINDOW_MS
@@ -230,29 +274,58 @@ impl Workspace {
             seq: notice.seq,
             message: &notice.message,
             channel: &notice.channel,
-            is_group_mention: notice.reason == Reason::GroupMention,
+            reason: notice.reason,
             is_sounded: should_sound,
             shown_ms: now,
         })?;
         let names = self.alert_names(state)?;
-        let author = hex::encode(state.store.person_of(&notice.author)?.as_bytes());
+        let (subject, more) = match content {
+            Content::Stored(message) => (self.message_subject(state, &names, message)?, 0),
+            Content::Claimed => (
+                claimed_subject(state, &names, notice, &notice.preview)?,
+                notice.more,
+            ),
+            Content::Hidden => (claimed_subject(state, &names, notice, "")?, notice.more),
+        };
         Ok(NoticeOutcome::Show {
             notice: ShownNotice {
-                subject: AlertSubject::Message {
-                    channel: notice.channel.clone(),
-                    channel_name: names.channel_name(&notice.channel),
-                    message: notice.message.clone(),
-                    author_name: names.member_name(&author),
-                    author,
-                    preview: preview.unwrap_or_default().to_owned(),
-                },
-                more: notice.more,
+                subject,
+                more,
                 should_sound,
                 sent_ms,
-                is_place_unknown: preview.is_none(),
+                is_place_unknown: matches!(content, Content::Hidden),
+                remove_after_ms: MAX_CLAIM_SHOWN_MS,
             },
         })
     }
+}
+
+/// What a shown notice shows of its message.
+#[derive(Clone, Copy)]
+enum Content<'a> {
+    /// The author's preview.
+    Claimed,
+    /// Who wrote, not what: the conversation isn't known here.
+    Hidden,
+    Stored(&'a Message),
+}
+
+/// What `notice` says of its message, with `preview`.
+fn claimed_subject(
+    state: &State,
+    names: &AlertNames,
+    notice: &Notice,
+    preview: &str,
+) -> Result<AlertSubject> {
+    let author = hex::encode(state.store.person_of(&notice.author)?.as_bytes());
+    Ok(AlertSubject::Message {
+        channel: notice.channel.clone(),
+        channel_name: names.channel_name(&notice.channel),
+        message: notice.message.clone(),
+        author_name: names.member_name(&author),
+        author,
+        preview: preview.to_owned(),
+    })
 }
 
 /// Within an author device's 20 shown a minute, and one group mention per

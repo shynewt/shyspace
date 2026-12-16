@@ -509,6 +509,29 @@ impl Workspace {
 
     async fn locked_pass(&self, kind: PassKind) -> PassOutcome {
         let _guard = self.inner.sync_lock.lock().await;
+        let started_ms = now_ms();
+        let outcome = self.pass_under_lock(kind).await;
+        if outcome.has_caught_up
+            && let Ok(started_ms) = started_ms
+        {
+            *self.caught_up_pass_started_ms_lock() = Some(started_ms);
+        }
+        outcome
+    }
+
+    /// When the latest pass that caught up started, by this device's clock.
+    pub(crate) fn caught_up_pass_started_ms(&self) -> Option<i64> {
+        *self.caught_up_pass_started_ms_lock()
+    }
+
+    fn caught_up_pass_started_ms_lock(&self) -> std::sync::MutexGuard<'_, Option<i64>> {
+        self.inner
+            .caught_up_pass_started_ms
+            .lock()
+            .expect("the caught-up pass lock poisoned by an earlier panic")
+    }
+
+    async fn pass_under_lock(&self, kind: PassKind) -> PassOutcome {
         // A pass that waited for the lock while the workspace was closing
         // has nothing left to do.
         if *self.inner.stopped.borrow() {

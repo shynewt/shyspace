@@ -8,7 +8,7 @@ use shy_core::{
     sync::SyncStatus,
     views::{
         AlertReceipt, Change, Channel, CheckOutcome, DeviceInfo, Inbox, LinkedMessage, Member, Message,
-        MessageCursor, NoticeOutcome, PendingAlerts, PrivateMembers,
+        MessageCursor, NoticeOutcome, PendingAlerts, PrivateMembers, Shown, ShownCheck,
     },
 };
 use tokio::{sync::broadcast::error::RecvError, task::AbortHandle};
@@ -165,11 +165,22 @@ impl ShyWorkspace {
         run_blocking(move || workspace.receive_notice(&wire)).await
     }
 
-    /// Judges a notice again once the sync it asked for couldn't run: one in
-    /// a conversation not known here shows who wrote it, without the text.
-    pub async fn receive_notice_unsynced(&self, wire: Vec<u8>) -> Result<NoticeOutcome, ShyError> {
+    /// Judges a notice again once the sync it asked for ran or couldn't,
+    /// before confirming the saved alerts that sync returned: dropped if
+    /// one shows its message, shown as stored if the sync brought it
+    /// otherwise, and in a conversation still not known here, it shows who
+    /// wrote it, without the text.
+    pub async fn receive_notice_after_sync(&self, wire: Vec<u8>) -> Result<NoticeOutcome, ShyError> {
         let workspace = self.inner.clone();
-        run_blocking(move || workspace.receive_notice_unsynced(&wire)).await
+        run_blocking(move || workspace.receive_notice_after_sync(&wire)).await
+    }
+
+    /// After a sync, for each message whose notification still shows, and
+    /// what showed it: show the stored message instead, remove it, or check
+    /// again after the next sync.
+    pub async fn check_shown(&self, shown: Vec<Shown>) -> Result<Vec<ShownCheck>, ShyError> {
+        let workspace = self.inner.clone();
+        run_blocking(move || workspace.check_shown(&shown)).await
     }
 
     /// Whether this phone can only read here yet: linked, and waiting for
