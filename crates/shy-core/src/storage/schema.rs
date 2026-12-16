@@ -136,11 +136,14 @@ CREATE INDEX notice_seen_by_time ON notice_seen (shown_ms);
 "#;
 
 /// Alerts this device's app confirmed in the last week, so a notice about
-/// the same message never shows it again; this device only. `kind` and
-/// `item` as in `pending_alerts`; `shown_ms` is this device's clock.
+/// the same message never shows it again and none sounds right after one
+/// that did; this device only. `kind`, `item` and `conversation` as in
+/// `pending_alerts`; `shown_ms` is this device's clock.
 const SHOWN_ALERTS: &str = r#"
 CREATE TABLE shown_alerts (
-    kind INTEGER NOT NULL, item TEXT NOT NULL, shown_ms INTEGER NOT NULL, PRIMARY KEY (kind, item));
+    kind INTEGER NOT NULL, item TEXT NOT NULL, conversation TEXT NOT NULL, is_loud INTEGER NOT NULL,
+    shown_ms INTEGER NOT NULL, PRIMARY KEY (kind, item));
+CREATE INDEX shown_alerts_by_conversation ON shown_alerts (kind, conversation, shown_ms);
 CREATE INDEX shown_alerts_by_time ON shown_alerts (shown_ms);
 "#;
 

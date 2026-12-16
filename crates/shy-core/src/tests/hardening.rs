@@ -13108,9 +13108,9 @@ async fn a_planted_unreadable_object_doesnt_hold_off_the_first_check() {
     bob.sync().await;
     plant_far_ahead(&store, &bob).await;
 
-    let found = admin.sync_once(Duration::from_secs(20)).await.unwrap();
+    let is_complete = admin.sync_once(Duration::from_secs(20)).await.unwrap();
 
-    assert!(found.is_complete);
+    assert!(is_complete);
     assert!(admin.state().store.has_checked_in_background().unwrap());
 }
 
@@ -13127,9 +13127,9 @@ async fn a_planted_unreadable_object_doesnt_hide_a_failed_read() {
     plant_far_ahead(&store, &bob).await;
     *store.fail_next_list_under.lock().unwrap() = Some(format!("ops/{}", carol.my_id()));
 
-    let found = admin.sync_once(Duration::from_secs(20)).await.unwrap();
+    let is_complete = admin.sync_once(Duration::from_secs(20)).await.unwrap();
 
-    assert!(!found.is_complete);
+    assert!(!is_complete);
     assert!(!admin.state().store.has_checked_in_background().unwrap());
 }
 
@@ -13249,15 +13249,8 @@ async fn a_message_deleted_after_it_was_written_never_alerts() {
     let before = bob.send_message(&general, "hunter2", None).unwrap();
     bob.delete_message(&before).unwrap();
     bob.sync().await;
-    assert!(
-        admin
-            .sync_once(Duration::from_secs(20))
-            .await
-            .unwrap()
-            .alerts
-            .alerts
-            .is_empty()
-    );
+    admin.sync_once(Duration::from_secs(20)).await.unwrap();
+    assert!(admin.pending_alerts().unwrap().alerts.is_empty());
 
     let after = bob.send_message(&general, "hunter3", None).unwrap();
     bob.sync().await;
@@ -13265,15 +13258,8 @@ async fn a_message_deleted_after_it_was_written_never_alerts() {
     bob.delete_message(&after).unwrap();
     bob.sync().await;
 
-    assert!(
-        admin
-            .sync_once(Duration::from_secs(20))
-            .await
-            .unwrap()
-            .alerts
-            .alerts
-            .is_empty()
-    );
+    admin.sync_once(Duration::from_secs(20)).await.unwrap();
+    assert!(admin.pending_alerts().unwrap().alerts.is_empty());
 }
 
 /// Ops a removed member writes past their frozen log never count, so they
@@ -15065,6 +15051,75 @@ async fn a_shown_notice_the_log_doesnt_back_is_removed_after_the_sync() {
     assert_eq!(checks, vec![ShownCheck::Remove; 4]);
 }
 
+/// A notice can't keep a saved alert from showing: one naming the
+/// message at another place in its author's log, and one claiming a
+/// mention the message doesn't hold, both leave their alerts to show.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_whose_claim_fails_cant_hide_a_saved_alert() {
+    use super::notices::{notice_of_last, sealed, shown};
+    let (_root, _bucket, admin, bob, _carol, honest) = notice_setting().await;
+    let plain = admin
+        .send_message(&honest.channel, "no mention here", None)
+        .unwrap();
+    let false_mention = notice_of_last(&admin, &honest.channel, &plain, honest.reason);
+    let misplaced = crate::notices::format::Notice {
+        seq: false_mention.seq + 1,
+        ..honest.clone()
+    };
+    for notice in [&misplaced, &false_mention] {
+        shown(bob.receive_notice(&sealed(&admin, &bob, notice)).unwrap());
+    }
+    sync_all(&[&admin, &bob]).await;
+
+    let after = bob.notifications_after_sync(&[], &[]).unwrap();
+
+    let [alert] = after.alerts.alerts.as_slice() else {
+        panic!("one conversation: {after:?}");
+    };
+    assert_eq!(alert.more, 1, "{after:?}");
+    for message in [&honest.message, &plain] {
+        assert!(bob.state().store.has_message_alert(message).unwrap());
+    }
+}
+
+/// Carol's notice for a message she never wrote, in the conversation
+/// where Ada's mention shows, can't keep Ada's message off Bob's phone:
+/// only a notification the app still reports as showing keeps a saved
+/// alert from showing, so whatever became of Ada's, her saved alert shows
+/// her message.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fake_notice_in_the_same_conversation_cant_hide_anothers_alert() {
+    use super::notices::{from_notices, notice_of_last, sealed, shown};
+    use crate::views::{AlertSubject, ShownCheck};
+    let (_root, _bucket, admin, bob, carol, honest) = notice_setting().await;
+    shown(bob.receive_notice(&sealed(&admin, &bob, &honest)).unwrap());
+    let unwritten_seq = carol.state().store.next_seq(&carol.me()).unwrap();
+    let fake = crate::notices::format::Notice {
+        message: crate::ops::new_owned_id(&carol.me()),
+        seq: unwritten_seq,
+        preview: "words never written".into(),
+        ..notice_of_last(&carol, &honest.channel, &honest.message, honest.reason)
+    };
+    shown(bob.receive_notice(&sealed(&carol, &bob, &fake)).unwrap());
+    sync_all(&[&admin, &carol, &bob]).await;
+
+    let after = bob
+        .notifications_after_sync(&[], &from_notices(&[&fake.message]))
+        .unwrap();
+
+    assert_eq!(after.shown, vec![ShownCheck::Remove]);
+    let alerted: Vec<_> = after
+        .alerts
+        .alerts
+        .iter()
+        .filter_map(|alert| match &alert.subject {
+            AlertSubject::Message { message, .. } => Some(message.clone()),
+            AlertSubject::PageMention { .. } => None,
+        })
+        .collect();
+    assert_eq!(alerted, vec![honest.message]);
+}
+
 /// A notice can't stay by claiming a place in its author's log that the
 /// log never reaches: the next sync that catches up removes it.
 #[tokio::test(flavor = "multi_thread")]
@@ -15082,9 +15137,9 @@ async fn a_notice_claiming_a_place_far_ahead_goes_at_the_next_caught_up_sync() {
     let shown = from_notices(&[&far_ahead.message]);
     assert_eq!(bob.check_shown(&shown).unwrap(), vec![ShownCheck::NotYet]);
 
-    let synced = bob.sync_once(std::time::Duration::from_secs(20)).await.unwrap();
+    let is_complete = bob.sync_once(std::time::Duration::from_secs(20)).await.unwrap();
 
-    assert!(synced.is_complete);
+    assert!(is_complete);
     assert_eq!(bob.check_shown(&shown).unwrap(), vec![ShownCheck::Remove]);
 }
 

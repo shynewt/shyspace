@@ -1,0 +1,258 @@
+//! What a phone does with its notifications after a sync, in one call:
+//! notices that waited, what still shows, and the saved alerts, none
+//! twice and none sounding twice.
+
+use std::time::Duration;
+
+use super::{
+    notice_registration::registered,
+    notices::{from_notices, mention_waiting_for_bob, mentioning, notice_of_last, sealed, shown},
+    support::*,
+};
+use crate::{
+    notices::format::{Notice, Reason},
+    ops::now_ms,
+    views::{AlertSubject, NoticeOutcome, NotificationsAfterSync, PendingAlert, ShownCheck},
+};
+
+const MINUTE_MS: i64 = 60 * 1000;
+
+fn alerted_messages(after: &NotificationsAfterSync) -> Vec<String> {
+    after
+        .alerts
+        .alerts
+        .iter()
+        .map(|alert| match &alert.subject {
+            AlertSubject::Message { message, .. } => message.clone(),
+            AlertSubject::PageMention { page, .. } => page.clone(),
+        })
+        .collect()
+}
+
+fn alert_in<'a>(after: &'a NotificationsAfterSync, channel: &str) -> &'a PendingAlert {
+    after
+        .alerts
+        .alerts
+        .iter()
+        .find(|alert| matches!(&alert.subject, AlertSubject::Message { channel: shown_in, .. } if shown_in == channel))
+        .unwrap_or_else(|| panic!("an alert in {channel}: {after:?}"))
+}
+
+/// A notice that asked for the sync is judged before the saved alerts
+/// are read and confirmed, so the message shows once, as its saved alert.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_waiting_for_the_sync_gives_way_to_its_saved_alert() {
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    registered(&bob);
+    let dm = admin.open_dm(&[bob.my_id()]).unwrap();
+    let message = admin.send_message(&dm, "lunch?", None).unwrap();
+    admin.sync().await;
+    let wire = sealed(&admin, &bob, &notice_of_last(&admin, &dm, &message, Reason::Dm));
+    assert_eq!(bob.receive_notice(&wire).unwrap(), NoticeOutcome::Sync);
+    assert!(bob.sync_once(Duration::from_secs(20)).await.unwrap());
+
+    let after = bob.notifications_after_sync(&[wire], &[]).unwrap();
+
+    assert!(after.notices.is_empty());
+    assert_eq!(alerted_messages(&after), vec![message]);
+    assert!(after.alerts.alerts[0].is_loud);
+}
+
+/// A notice that waited for the sync is judged before the saved alerts
+/// are read, so when it sounds, its conversation's alerts don't sound too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_notice_that_sounds_quiets_its_conversations_alerts() {
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    registered(&bob);
+    let dm = admin.open_dm(&[bob.my_id()]).unwrap();
+    admin.send_message(&dm, "lunch?", None).unwrap();
+    admin.sync().await;
+    let not_uploaded = admin.send_message(&dm, "at noon", None).unwrap();
+    let wire = sealed(
+        &admin,
+        &bob,
+        &notice_of_last(&admin, &dm, &not_uploaded, Reason::Dm),
+    );
+    assert_eq!(bob.receive_notice(&wire).unwrap(), NoticeOutcome::Sync);
+    assert!(bob.sync_once(Duration::from_secs(20)).await.unwrap());
+
+    let after = bob.notifications_after_sync(&[wire], &[]).unwrap();
+
+    let [notice] = after.notices.as_slice() else {
+        panic!("one notice: {after:?}");
+    };
+    assert!(notice.should_sound);
+    assert!(!alert_in(&after, &dm).is_loud);
+}
+
+/// A notice the sync couldn't check still shows, as who wrote it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_the_sync_couldnt_check_shows_who_wrote() {
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    registered(&bob);
+    let dm = admin.open_dm(&[bob.my_id()]).unwrap();
+    let message = admin.send_message(&dm, "lunch?", None).unwrap();
+    let wire = sealed(&admin, &bob, &notice_of_last(&admin, &dm, &message, Reason::Dm));
+    assert_eq!(bob.receive_notice(&wire).unwrap(), NoticeOutcome::Sync);
+
+    let after = bob.notifications_after_sync(&[wire], &[]).unwrap();
+
+    let [notice] = after.notices.as_slice() else {
+        panic!("one notice: {after:?}");
+    };
+    assert!(notice.is_place_unknown);
+}
+
+/// The sync confirmed what the notice showed, so the notice is updated
+/// and its message's saved alert isn't shown again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_alert_for_a_message_a_shown_notice_stands_for_is_left_out() {
+    let (_root, admin, bob, notice) = mention_waiting_for_bob().await;
+    shown(bob.receive_notice(&sealed(&admin, &bob, &notice)).unwrap());
+    sync_all(&[&admin, &bob]).await;
+    let has_alert = || bob.state().store.has_message_alert(&notice.message).unwrap();
+    assert!(has_alert(), "the sync saved an alert for it");
+
+    let after = bob
+        .notifications_after_sync(&[], &from_notices(&[&notice.message]))
+        .unwrap();
+
+    assert!(matches!(after.shown.as_slice(), [ShownCheck::Update { .. }]));
+    assert!(after.alerts.alerts.is_empty(), "{after:?}");
+    assert!(!has_alert(), "forgotten");
+}
+
+/// A notice whose claim the sync didn't confirm goes, and the message's
+/// own saved alert shows it as it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_whose_claim_fails_leaves_its_saved_alert() {
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    registered(&bob);
+    let general = channel_id(&admin, "general");
+    let message = admin.send_message(&general, "lunch?", None).unwrap();
+    let notice = notice_of_last(&admin, &general, &message, Reason::Mention);
+    shown(bob.receive_notice(&sealed(&admin, &bob, &notice)).unwrap());
+    sync_all(&[&admin, &bob]).await;
+
+    let after = bob
+        .notifications_after_sync(&[], &from_notices(&[&message]))
+        .unwrap();
+
+    assert_eq!(after.shown, vec![ShownCheck::Remove]);
+    assert_eq!(alerted_messages(&after), vec![message]);
+}
+
+/// A check took the notice down before its message came (a sync caught
+/// up without it, as one that couldn't download it does): when the
+/// message comes, its saved alert shows it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_removed_before_its_message_came_doesnt_hide_its_alert() {
+    let (_root, admin, bob, notice) = mention_waiting_for_bob().await;
+    shown(bob.receive_notice(&sealed(&admin, &bob, &notice)).unwrap());
+    assert!(bob.sync_once(Duration::from_secs(20)).await.unwrap());
+    let removed = bob
+        .notifications_after_sync(&[], &from_notices(&[&notice.message]))
+        .unwrap();
+    assert_eq!(removed.shown, vec![ShownCheck::Remove]);
+    admin.sync().await;
+    assert!(bob.sync_once(Duration::from_secs(20)).await.unwrap());
+
+    let after = bob.notifications_after_sync(&[], &[]).unwrap();
+
+    assert_eq!(alerted_messages(&after), vec![notice.message]);
+}
+
+/// A notice shown more than a day before its message arrived was taken
+/// down by then, so the message alerts as usual.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_shown_a_day_before_its_message_leaves_its_saved_alert() {
+    let (_root, admin, bob, notice) = mention_waiting_for_bob().await;
+    let shown_ms = now_ms().unwrap() - 25 * 60 * MINUTE_MS;
+    let early = Notice {
+        sent_ms: shown_ms,
+        ..notice
+    };
+    shown(
+        bob.receive_notice_at(&sealed(&admin, &bob, &early), shown_ms)
+            .unwrap(),
+    );
+    sync_all(&[&admin, &bob]).await;
+
+    let after = bob.notifications_after_sync(&[], &[]).unwrap();
+
+    assert_eq!(alerted_messages(&after), vec![early.message]);
+}
+
+/// Right after a notice sounded, more from its conversation shows quietly;
+/// other conversations, and the same one later, sound as usual.
+#[tokio::test(flavor = "multi_thread")]
+async fn alerts_where_a_notice_just_sounded_are_quiet() {
+    let (_root, admin, bob, notice) = mention_waiting_for_bob().await;
+    assert!(shown(bob.receive_notice(&sealed(&admin, &bob, &notice)).unwrap()).should_sound);
+    admin
+        .send_message(&notice.channel, &mentioning(&bob, "and dessert?"), None)
+        .unwrap();
+    let dm = admin.open_dm(&[bob.my_id()]).unwrap();
+    admin.send_message(&dm, "see you there", None).unwrap();
+    sync_all(&[&admin, &bob]).await;
+
+    let after = bob
+        .notifications_after_sync(&[], &from_notices(&[&notice.message]))
+        .unwrap();
+
+    assert!(!alert_in(&after, &notice.channel).is_loud);
+    assert!(alert_in(&after, &dm).is_loud);
+}
+
+/// A saved alert that sounded counts as a notice that did: a notice right
+/// after it in the same conversation shows quietly.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_right_after_a_loud_saved_alert_is_quiet() {
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    registered(&bob);
+    let dm = admin.open_dm(&[bob.my_id()]).unwrap();
+    admin.send_message(&dm, "lunch?", None).unwrap();
+    sync_all(&[&admin, &bob]).await;
+    let after = bob.notifications_after_sync(&[], &[]).unwrap();
+    assert!(alert_in(&after, &dm).is_loud);
+    let receipts: Vec<_> = after
+        .alerts
+        .alerts
+        .iter()
+        .map(|alert| alert.receipt.clone())
+        .collect();
+    bob.confirm_alerts(&receipts).unwrap();
+    let next = admin.send_message(&dm, "at noon", None).unwrap();
+    let notice = notice_of_last(&admin, &dm, &next, Reason::Dm);
+
+    let shown = shown(bob.receive_notice(&sealed(&admin, &bob, &notice)).unwrap());
+
+    assert!(!shown.should_sound);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn alerts_a_while_after_a_notice_sounded_are_loud() {
+    let (_root, admin, bob, notice) = mention_waiting_for_bob().await;
+    let shown_ms = now_ms().unwrap() - MINUTE_MS;
+    let earlier = Notice {
+        sent_ms: shown_ms,
+        ..notice
+    };
+    assert!(
+        shown(
+            bob.receive_notice_at(&sealed(&admin, &bob, &earlier), shown_ms)
+                .unwrap()
+        )
+        .should_sound
+    );
+    admin
+        .send_message(&earlier.channel, &mentioning(&bob, "and dessert?"), None)
+        .unwrap();
+    sync_all(&[&admin, &bob]).await;
+
+    let after = bob
+        .notifications_after_sync(&[], &from_notices(&[&earlier.message]))
+        .unwrap();
+
+    assert!(alert_in(&after, &earlier.channel).is_loud);
+}

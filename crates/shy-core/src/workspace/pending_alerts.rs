@@ -27,13 +27,17 @@ struct Folding {
 
 impl Workspace {
     /// What is waiting to alert, newest conversation first. The phone shows
-    /// these (never `Change::Alert`) and confirms them with
-    /// [`Workspace::confirm_alerts`]; until then they stay, for at most
-    /// 7 days.
-    pub fn pending_alerts(&self) -> Result<PendingAlerts> {
+    /// these (never `Change::Alert`), as
+    /// [`Workspace::notifications_after_sync`] returns them, and confirms
+    /// them with [`Workspace::confirm_alerts`]; until then they stay, for at
+    /// most 7 days. The alert for a message in `showing`, whose notification
+    /// the app reports still showing, counts as shown and drops out.
+    pub(crate) fn pending_alerts_except(&self, showing: &[&str]) -> Result<PendingAlerts> {
         let state = self.state();
         let now = now_ms()?;
-        let mut alerts = state.store.atomically(|_| self.standing_alerts(&state, now))?;
+        let mut alerts = state
+            .store
+            .atomically(|_| self.standing_alerts(&state, showing, now))?;
         alerts.sort_by_key(|alert| std::cmp::Reverse(alert.received_ms));
         let more_conversations = alerts.len().saturating_sub(MAX_RETURNED_CONVERSATIONS);
         alerts.truncate(MAX_RETURNED_CONVERSATIONS);
@@ -50,15 +54,20 @@ impl Workspace {
         let now = now_ms()?;
         state.store.atomically(|store| {
             for receipt in receipts {
-                store.confirm_pending_alerts(receipt.kind, &receipt.conversation, receipt.through, now)?;
+                store.confirm_pending_alerts(receipt, now)?;
             }
             Ok(())
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn pending_alerts(&self) -> Result<PendingAlerts> {
+        self.pending_alerts_except(&[])
+    }
+
     /// Every conversation with an alert still standing, forgetting those
     /// that no longer stand.
-    fn standing_alerts(&self, state: &State, now: i64) -> Result<Vec<PendingAlert>> {
+    fn standing_alerts(&self, state: &State, showing: &[&str], now: i64) -> Result<Vec<PendingAlert>> {
         let names = self.alert_names(state)?;
         let mut followed = FollowedThreads::default();
         let mut foldings: Vec<Folding> = Vec::new();
@@ -75,12 +84,17 @@ impl Workspace {
                             kind: row.kind,
                             conversation: row.conversation.clone(),
                             through: row.id,
+                            is_loud: false,
                         },
                     });
                     foldings.len() - 1
                 });
             let folding = &mut foldings[at];
             folding.receipt.through = folding.receipt.through.max(row.id);
+            if row.kind == AlertKind::Message && showing.contains(&row.item.as_str()) {
+                state.store.forget_pending_alert(row.id)?;
+                continue;
+            }
             let Some(subject) = self.standing_subject(state, &names, &row, now, &mut followed)? else {
                 state.store.forget_pending_alert(row.id)?;
                 continue;
@@ -92,6 +106,13 @@ impl Workspace {
                 Some(_) => folding.more += 1,
             }
         }
+        for folding in &mut foldings {
+            if folding.receipt.kind == AlertKind::Message
+                && self.has_conversation_sounded_lately(state, &folding.receipt.conversation, now)?
+            {
+                folding.is_loud = false;
+            }
+        }
         Ok(foldings
             .into_iter()
             .filter_map(|folding| {
@@ -101,7 +122,10 @@ impl Workspace {
                     more: folding.more,
                     is_loud: folding.is_loud,
                     received_ms,
-                    receipt: folding.receipt,
+                    receipt: AlertReceipt {
+                        is_loud: folding.is_loud,
+                        ..folding.receipt
+                    },
                 })
             })
             .collect())

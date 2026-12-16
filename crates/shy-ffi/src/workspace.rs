@@ -7,8 +7,8 @@ use shy_core::{
     private::person_secrets::PrivateAccess,
     sync::SyncStatus,
     views::{
-        AlertReceipt, Change, Channel, CheckOutcome, DeviceInfo, Inbox, LinkedMessage, Member, Message,
-        MessageCursor, NoticeOutcome, PendingAlerts, PrivateMembers, Shown, ShownCheck,
+        AlertReceipt, Change, Channel, DeviceInfo, Inbox, LinkedMessage, Member, Message, MessageCursor,
+        NoticeOutcome, NotificationsAfterSync, PrivateMembers, Shown,
     },
 };
 use tokio::{sync::broadcast::error::RecvError, task::AbortHandle};
@@ -137,18 +137,12 @@ impl ShyWorkspace {
         run_blocking(move || workspace.delete_message(&message)).await
     }
 
-    /// Syncs once, for at most `deadline_ms`, and returns what is waiting
-    /// to alert: for a background check.
-    pub async fn sync_once(&self, deadline_ms: u64) -> Result<CheckOutcome, ShyError> {
+    /// Syncs once, for at most `deadline_ms`, and says whether it finished:
+    /// for a background check, or after a notice asked for a sync. Then
+    /// `notifications_after_sync` says what to show.
+    pub async fn sync_once(&self, deadline_ms: u64) -> Result<bool, ShyError> {
         let workspace = self.inner.clone();
         run(async move { workspace.sync_once(Duration::from_millis(deadline_ms)).await }).await
-    }
-
-    /// What is waiting to alert. The phone shows these, never
-    /// `Change::Alert`, and confirms each with `confirm_alerts`.
-    pub async fn pending_alerts(&self) -> Result<PendingAlerts, ShyError> {
-        let workspace = self.inner.clone();
-        run_blocking(move || workspace.pending_alerts()).await
     }
 
     /// Forgets the alerts these receipts cover: shown, or not shown on
@@ -158,29 +152,25 @@ impl ShyWorkspace {
         run_blocking(move || workspace.confirm_alerts(&receipts)).await
     }
 
-    /// Judges a notice that arrived by push: show it now, sync first and
-    /// then show the saved alerts, or drop it.
+    /// Judges a notice that arrived by push: show it now, drop it, or sync
+    /// first and then pass it to `notifications_after_sync`.
     pub async fn receive_notice(&self, wire: Vec<u8>) -> Result<NoticeOutcome, ShyError> {
         let workspace = self.inner.clone();
         run_blocking(move || workspace.receive_notice(&wire)).await
     }
 
-    /// Judges a notice again once the sync it asked for ran or couldn't,
-    /// before confirming the saved alerts that sync returned: dropped if
-    /// one shows its message, shown as stored if the sync brought it
-    /// otherwise, and in a conversation still not known here, it shows who
-    /// wrote it, without the text.
-    pub async fn receive_notice_after_sync(&self, wire: Vec<u8>) -> Result<NoticeOutcome, ShyError> {
+    /// After any sync, whether it ran or not, in the background or while
+    /// open: `waiting` are the notices that asked for it, `shown` the
+    /// messages whose notifications still show. Says which notices to
+    /// show, what to do with each shown notification, and which saved
+    /// alerts to show; confirm those with `confirm_alerts`.
+    pub async fn notifications_after_sync(
+        &self,
+        waiting: Vec<Vec<u8>>,
+        shown: Vec<Shown>,
+    ) -> Result<NotificationsAfterSync, ShyError> {
         let workspace = self.inner.clone();
-        run_blocking(move || workspace.receive_notice_after_sync(&wire)).await
-    }
-
-    /// After a sync, for each message whose notification still shows, and
-    /// what showed it: show the stored message instead, remove it, or check
-    /// again after the next sync.
-    pub async fn check_shown(&self, shown: Vec<Shown>) -> Result<Vec<ShownCheck>, ShyError> {
-        let workspace = self.inner.clone();
-        run_blocking(move || workspace.check_shown(&shown)).await
+        run_blocking(move || workspace.notifications_after_sync(&waiting, &shown)).await
     }
 
     /// Whether this phone can only read here yet: linked, and waiting for

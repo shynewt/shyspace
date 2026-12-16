@@ -70,7 +70,7 @@ pub(super) fn mentioning(member: &Workspace, text: &str) -> String {
 }
 
 /// Ada mentions Bob in #general; Bob's phone hasn't synced it.
-async fn mention_waiting_for_bob() -> (tempfile::TempDir, Workspace, Workspace, Notice) {
+pub(super) async fn mention_waiting_for_bob() -> (tempfile::TempDir, Workspace, Workspace, Notice) {
     let (root, _bucket, admin, bob) = admin_and_bob().await;
     registered(&bob);
     let general = channel_id(&admin, "general");
@@ -199,9 +199,10 @@ async fn the_sync_a_notice_asks_for_brings_its_saved_alert() {
     let wire = sealed(&admin, &bob, &notice_of_last(&admin, &dm, &message, Reason::Dm));
     assert_eq!(bob.receive_notice(&wire).unwrap(), NoticeOutcome::Sync);
 
-    let found = bob.sync_once(Duration::from_secs(20)).await.unwrap();
+    bob.sync_once(Duration::from_secs(20)).await.unwrap();
 
-    let [alert] = found.alerts.alerts.as_slice() else {
+    let found = bob.pending_alerts().unwrap();
+    let [alert] = found.alerts.as_slice() else {
         panic!("one alert: {found:?}");
     };
     let AlertSubject::Message { message: alerted, .. } = &alert.subject else {
@@ -221,8 +222,7 @@ async fn a_sync_that_doesnt_bring_the_conversation_leaves_only_who_wrote() {
     let message = admin.send_message(&dm, "lunch?", None).unwrap();
     let wire = sealed(&admin, &bob, &notice_of_last(&admin, &dm, &message, Reason::Dm));
     assert_eq!(bob.receive_notice(&wire).unwrap(), NoticeOutcome::Sync);
-    let synced = bob.sync_once(Duration::from_secs(20)).await.unwrap();
-    assert!(synced.is_complete);
+    assert!(bob.sync_once(Duration::from_secs(20)).await.unwrap());
 
     let shown = shown(bob.receive_notice_after_sync(&wire).unwrap());
 
@@ -338,7 +338,7 @@ async fn after_a_sync_a_shown_notice_shows_the_stored_message() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_shown_notice_stays_until_a_sync_catches_up() {
     let (_root, admin, bob, notice) = mention_waiting_for_bob().await;
-    assert!(bob.sync_once(Duration::from_secs(20)).await.unwrap().is_complete);
+    assert!(bob.sync_once(Duration::from_secs(20)).await.unwrap());
     let shown_ms = now_ms().unwrap() + 5_000;
     shown(
         bob.receive_notice_at(&sealed(&admin, &bob, &notice), shown_ms)
@@ -346,12 +346,7 @@ async fn a_shown_notice_stays_until_a_sync_catches_up() {
     );
     admin.sync().await;
     let other_pass = bob.inner.sync_lock.lock().await;
-    assert!(
-        !bob.sync_once(Duration::from_millis(200))
-            .await
-            .unwrap()
-            .is_complete
-    );
+    assert!(!bob.sync_once(Duration::from_millis(200)).await.unwrap());
     let shown = from_notices(&[&notice.message]);
 
     assert_eq!(
@@ -359,7 +354,7 @@ async fn a_shown_notice_stays_until_a_sync_catches_up() {
         vec![ShownCheck::NotYet]
     );
     drop(other_pass);
-    assert!(bob.sync_once(Duration::from_secs(20)).await.unwrap().is_complete);
+    assert!(bob.sync_once(Duration::from_secs(20)).await.unwrap());
     assert!(matches!(
         bob.check_shown(&shown).unwrap().as_slice(),
         [ShownCheck::Update { .. }]
@@ -373,7 +368,7 @@ async fn a_sync_that_stops_short_leaves_a_shown_notice_waiting() {
     let (_root, admin, bob, notice) = mention_waiting_for_bob().await;
     shown(bob.receive_notice(&sealed(&admin, &bob, &notice)).unwrap());
     bob.shutdown().await.unwrap();
-    assert!(!bob.sync_once(Duration::from_secs(20)).await.unwrap().is_complete);
+    assert!(!bob.sync_once(Duration::from_secs(20)).await.unwrap());
 
     let checks = bob.check_shown(&from_notices(&[&notice.message])).unwrap();
 
@@ -398,7 +393,7 @@ async fn a_sync_counts_from_when_it_starts() {
     };
     shown(bob.receive_notice(&sealed(&admin, &bob, &ahead)).unwrap());
     drop(other_pass);
-    assert!(waiting.await.unwrap().is_complete);
+    assert!(waiting.await.unwrap());
 
     let checks = bob.check_shown(&from_notices(&[&ahead.message])).unwrap();
 
@@ -442,7 +437,7 @@ async fn a_shown_notice_waits_while_its_message_waits_for_its_key() {
     shown(bob.receive_notice(&sealed(&admin, &bob, &notice)).unwrap());
     bob.receive(sealed_op).unwrap();
     assert_eq!(bob.state().store.last_seq(&admin.me()).unwrap(), notice.seq);
-    assert!(bob.sync_once(Duration::from_secs(20)).await.unwrap().is_complete);
+    assert!(bob.sync_once(Duration::from_secs(20)).await.unwrap());
     let shown = from_notices(&[&notice.message]);
     let now = now_ms().unwrap();
 

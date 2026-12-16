@@ -58,16 +58,29 @@ impl Workspace {
         self.receive_notice_at(wire, now_ms()?)
     }
 
+    /// Whether a notice or a saved alert in `channel` sounded in the last
+    /// 30 seconds, so whatever comes next there stays quiet.
+    pub(crate) fn has_conversation_sounded_lately(
+        &self,
+        state: &State,
+        channel: &str,
+        now: i64,
+    ) -> Result<bool> {
+        let since = now.saturating_sub(SOUND_EVERY_MS);
+        Ok(state.store.has_sounded_between(channel, since, now)?
+            || state.store.has_alert_sounded_between(channel, since, now)?)
+    }
+
     pub(crate) fn receive_notice_at(&self, wire: &[u8], now: i64) -> Result<NoticeOutcome> {
         self.judge_notice(wire, Judging::BeforeSync, now)
     }
 
     /// As [`Workspace::receive_notice`], once the sync it asked for ran or
-    /// couldn't. A notice whose message the sync brought is dropped if a
-    /// saved alert shows it, and otherwise shows the stored message, so call
-    /// it before confirming the saved alerts that sync returned. One in a
-    /// conversation still not known here shows who wrote it, without text.
-    pub fn receive_notice_after_sync(&self, wire: &[u8]) -> Result<NoticeOutcome> {
+    /// couldn't, before the saved alerts are confirmed. A notice whose
+    /// message the sync brought is dropped if a saved alert shows it, and
+    /// otherwise shows the stored message. One in a conversation still not
+    /// known here shows who wrote it, without text.
+    pub(crate) fn receive_notice_after_sync(&self, wire: &[u8]) -> Result<NoticeOutcome> {
         self.judge_notice(wire, Judging::AfterSyncAttempt, now_ms()?)
     }
 
@@ -266,9 +279,7 @@ impl Workspace {
     ) -> Result<NoticeOutcome> {
         let sent_ms = notice.sent_ms.min(now);
         let should_sound = now.saturating_sub(sent_ms) <= ALERT_WINDOW_MS
-            && !state
-                .store
-                .has_sounded_between(&notice.channel, now.saturating_sub(SOUND_EVERY_MS), now)?;
+            && !self.has_conversation_sounded_lately(state, &notice.channel, now)?;
         state.store.note_seen_notice(SeenNotice {
             author: &notice.author,
             seq: notice.seq,

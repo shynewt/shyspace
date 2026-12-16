@@ -75,7 +75,7 @@ fn preview(alert: &PendingAlert) -> String {
 /// alerts.
 pub(super) async fn checked_admin_and_bob() -> (tempfile::TempDir, Bucket, Workspace, Workspace) {
     let (root, bucket, admin, bob) = admin_and_bob().await;
-    assert!(admin.sync_once(DEADLINE).await.unwrap().is_complete);
+    assert!(admin.sync_once(DEADLINE).await.unwrap());
     (root, bucket, admin, bob)
 }
 
@@ -86,12 +86,13 @@ async fn a_new_message_waits_as_a_loud_alert() {
         .unwrap();
     bob.sync().await;
 
-    let found = admin.sync_once(DEADLINE).await.unwrap();
+    let is_complete = admin.sync_once(DEADLINE).await.unwrap();
 
-    assert!(found.is_complete);
-    assert_eq!(previews(&found.alerts), vec!["lunch?"]);
-    assert!(found.alerts.alerts[0].is_loud);
-    assert_eq!(found.alerts.alerts[0].more, 0);
+    let found = admin.pending_alerts().unwrap();
+    assert!(is_complete);
+    assert_eq!(previews(&found), vec!["lunch?"]);
+    assert!(found.alerts[0].is_loud);
+    assert_eq!(found.alerts[0].more, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -199,8 +200,9 @@ async fn at_most_twenty_conversations_come_back_and_the_rest_are_counted() {
     }
     sync_all(&[&bob, &carol, &dave]).await;
 
-    let alerts = admin.sync_once(DEADLINE).await.unwrap().alerts;
+    admin.sync_once(DEADLINE).await.unwrap();
 
+    let alerts = admin.pending_alerts().unwrap();
     assert_eq!(alerts.alerts.len(), 20);
     assert_eq!(alerts.more_conversations, 2);
 }
@@ -211,7 +213,8 @@ async fn alerts_wait_until_the_app_confirms_them() {
     let general = channel_id(&admin, "general");
     bob.send_message(&general, "first", None).unwrap();
     bob.sync().await;
-    let shown = admin.sync_once(DEADLINE).await.unwrap().alerts;
+    admin.sync_once(DEADLINE).await.unwrap();
+    let shown = admin.pending_alerts().unwrap();
     assert_eq!(
         admin.pending_alerts().unwrap(),
         shown,
@@ -251,9 +254,9 @@ async fn an_edited_message_alerts_with_its_current_text() {
     bob.edit_message(&message, "final words").unwrap();
     bob.sync().await;
 
-    let alerts = admin.sync_once(DEADLINE).await.unwrap().alerts;
+    admin.sync_once(DEADLINE).await.unwrap();
 
-    assert_eq!(previews(&alerts), vec!["final words"]);
+    assert_eq!(previews(&admin.pending_alerts().unwrap()), vec!["final words"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -372,9 +375,9 @@ async fn a_stopped_workspace_never_counts_as_checked() {
     let (_root, _bucket, admin, _bob) = admin_and_bob().await;
     admin.shutdown().await.unwrap();
 
-    let found = admin.sync_once(DEADLINE).await.unwrap();
+    let is_complete = admin.sync_once(DEADLINE).await.unwrap();
 
-    assert!(!found.is_complete);
+    assert!(!is_complete);
     assert!(!admin.state().store.has_checked_in_background().unwrap());
 }
 
@@ -529,9 +532,9 @@ async fn a_check_stops_its_downloads_at_its_deadline_and_says_it_didnt_finish() 
     let (store, admin, _bob) = slow_admin_and_bob(root.path()).await;
 
     let started = std::time::Instant::now();
-    let found = admin.sync_once(Duration::from_millis(200)).await.unwrap();
+    let is_complete = admin.sync_once(Duration::from_millis(200)).await.unwrap();
 
-    assert!(!found.is_complete);
+    assert!(!is_complete);
     assert!(started.elapsed() < Duration::from_secs(2));
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(store.downloads_running.load(Ordering::SeqCst), 0);
@@ -554,9 +557,9 @@ async fn a_first_check_that_cant_read_the_bucket_doesnt_count() {
     store.download_delay_ms.store(0, Ordering::SeqCst);
     store.is_refusing_listings.store(true, Ordering::SeqCst);
 
-    let found = admin.sync_once(DEADLINE).await.unwrap();
+    let is_complete = admin.sync_once(DEADLINE).await.unwrap();
 
-    assert!(!found.is_complete);
+    assert!(!is_complete);
     assert!(!admin.state().store.has_checked_in_background().unwrap());
 }
 
@@ -575,11 +578,12 @@ async fn checks_minutes_apart_reach_the_pull_however_slow_the_duties() {
         admin.make_slow_duties_due();
         store.forks_listing_delay_ms.store(60_000, Ordering::SeqCst);
 
-        let found = admin.sync_once(Duration::from_secs(2)).await.unwrap();
+        let is_complete = admin.sync_once(Duration::from_secs(2)).await.unwrap();
         store.forks_listing_delay_ms.store(0, Ordering::SeqCst);
 
-        assert!(found.is_complete, "{text}");
-        assert!(previews(&found.alerts).contains(&text.to_string()), "{text}");
+        assert!(is_complete, "{text}");
+        let found = admin.pending_alerts().unwrap();
+        assert!(previews(&found).contains(&text.to_string()), "{text}");
     }
 }
 
@@ -591,8 +595,8 @@ async fn a_check_waiting_for_another_pass_keeps_its_deadline() {
     let _other_pass = admin.inner.sync_lock.lock().await;
 
     let started = std::time::Instant::now();
-    let found = admin.sync_once(Duration::from_millis(200)).await.unwrap();
+    let is_complete = admin.sync_once(Duration::from_millis(200)).await.unwrap();
 
-    assert!(!found.is_complete);
+    assert!(!is_complete);
     assert!(started.elapsed() < Duration::from_secs(2));
 }

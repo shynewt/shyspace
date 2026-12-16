@@ -32,6 +32,7 @@ mod my_devices;
 mod notes;
 mod notice_registration;
 mod notices;
+mod notices_after_sync;
 mod notifications;
 mod owner_log;
 mod page_cursors;

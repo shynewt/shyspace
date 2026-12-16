@@ -568,17 +568,20 @@ async fn a_workspace_made_here_has_private_access_and_manages_its_private_channe
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_background_check_finishes_and_reports_what_should_alert() {
+async fn a_background_check_finishes_then_says_what_to_show() {
     let dir = tempfile::tempdir().unwrap();
     let app = app_in(&dir, &Arc::new(AppKeystore::default()));
     let acme = create_acme(&app).await;
 
-    let found = acme.sync_once(20_000).await.unwrap();
+    assert!(acme.sync_once(20_000).await.unwrap());
 
-    assert!(found.is_complete);
-    assert!(found.alerts.alerts.is_empty());
+    let after = acme
+        .notifications_after_sync(Vec::new(), Vec::new())
+        .await
+        .unwrap();
+    assert!(after.notices.is_empty() && after.shown.is_empty());
+    assert!(after.alerts.alerts.is_empty());
     acme.confirm_alerts(Vec::new()).await.unwrap();
-    assert_eq!(acme.pending_alerts().await.unwrap(), found.alerts);
 }
 
 /// A push that isn't a notice sealed to this device is dropped, whichever
@@ -596,10 +599,11 @@ async fn a_push_that_isnt_a_notice_for_this_device_is_dropped() {
         acme.receive_notice(junk.clone()).await.unwrap(),
         NoticeOutcome::Drop
     );
-    assert_eq!(
-        acme.receive_notice_after_sync(junk).await.unwrap(),
-        NoticeOutcome::Drop
-    );
+    let after = acme
+        .notifications_after_sync(vec![junk], Vec::new())
+        .await
+        .unwrap();
+    assert!(after.notices.is_empty());
 }
 
 /// A shown message is checked by id and by what showed it: one stored
@@ -621,13 +625,17 @@ async fn shown_messages_are_checked_after_a_sync() {
     };
 
     let checks = acme
-        .check_shown(vec![
-            shown(&stored, ShownFrom::SavedAlert),
-            shown(&stored, ShownFrom::Notice),
-            shown(&never_stored, ShownFrom::Notice),
-        ])
+        .notifications_after_sync(
+            Vec::new(),
+            vec![
+                shown(&stored, ShownFrom::SavedAlert),
+                shown(&stored, ShownFrom::Notice),
+                shown(&never_stored, ShownFrom::Notice),
+            ],
+        )
         .await
-        .unwrap();
+        .unwrap()
+        .shown;
 
     let previews: Vec<Option<&str>> = checks
         .iter()

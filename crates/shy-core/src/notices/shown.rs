@@ -37,7 +37,7 @@ impl Workspace {
     /// For each message whose notification still shows, after a sync: show
     /// the stored message instead, remove it, or check again after the next
     /// sync. In the order given.
-    pub fn check_shown(&self, shown: &[Shown]) -> Result<Vec<ShownCheck>> {
+    pub(crate) fn check_shown(&self, shown: &[Shown]) -> Result<Vec<ShownCheck>> {
         self.check_shown_at(shown, now_ms()?)
     }
 
@@ -86,9 +86,7 @@ impl Workspace {
         let Some(stored) = store.message(message, &self.my_person())? else {
             return check_waiting_claim(batch, claim);
         };
-        if !store.is_message_at(message, &claim.author, claim.seq, &claim.channel)?
-            || !self.is_reason_true(batch, &stored, claim.reason)?
-        {
+        if !self.is_claim_confirmed(batch.state, &stored, claim, &mut batch.followed)? {
             return Ok(ShownCheck::Remove);
         }
         Ok(ShownCheck::Update {
@@ -107,7 +105,26 @@ impl Workspace {
         })
     }
 
-    fn is_reason_true(&self, batch: &mut Batch, stored: &Message, reason: Reason) -> Result<bool> {
+    fn is_claim_confirmed(
+        &self,
+        state: &State,
+        stored: &Message,
+        claim: &SeenNoticeClaim,
+        followed: &mut FollowedThreads,
+    ) -> Result<bool> {
+        Ok(state
+            .store
+            .is_message_at(&stored.id, &claim.author, claim.seq, &claim.channel)?
+            && self.is_reason_true(state, stored, claim.reason, followed)?)
+    }
+
+    fn is_reason_true(
+        &self,
+        state: &State,
+        stored: &Message,
+        reason: Reason,
+        followed: &mut FollowedThreads,
+    ) -> Result<bool> {
         Ok(match reason {
             // Checked as a DM before it showed, and the stored message is
             // in it.
@@ -115,7 +132,7 @@ impl Workspace {
             Reason::Mention | Reason::GroupMention => {
                 mentions(&stored.text, &self.inner.config.workspace_id, &self.my_id())
             }
-            Reason::ThreadReply => self.follows_thread_of(batch.state, &stored.id, &mut batch.followed)?,
+            Reason::ThreadReply => self.follows_thread_of(state, &stored.id, followed)?,
         })
     }
 }

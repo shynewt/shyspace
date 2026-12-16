@@ -686,6 +686,9 @@ pub struct AlertReceipt {
     /// The channel, or the page.
     pub conversation: EntityId,
     pub through: i64,
+    /// They sounded: a notice right after in the same conversation stays
+    /// quiet.
+    pub is_loud: bool,
 }
 
 /// One conversation's saved alerts, folded: its newest still standing,
@@ -715,16 +718,6 @@ pub struct PendingAlerts {
     pub more_conversations: u32,
 }
 
-/// What a background check did and what is waiting to alert.
-#[derive(Debug, Clone, Serialize, PartialEq)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-pub struct CheckOutcome {
-    pub alerts: PendingAlerts,
-    /// False when the check ran out of time or couldn't read the bucket:
-    /// the rest waits for the next one.
-    pub is_complete: bool,
-}
-
 /// What to do with a notice that arrived by push.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -733,9 +726,8 @@ pub enum NoticeOutcome {
     Show {
         notice: ShownNotice,
     },
-    /// Nothing to show yet: sync, judge it again
-    /// (`Workspace::receive_notice_after_sync`), then show the saved alerts
-    /// that sync earned.
+    /// Nothing to show yet: sync, then pass it to
+    /// `Workspace::notifications_after_sync`.
     Sync,
     Drop,
 }
@@ -745,9 +737,9 @@ pub enum NoticeOutcome {
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct ShownNotice {
     /// Always a message. Its preview is the author's claim until
-    /// `Workspace::check_shown` checks it against the stored message, and
-    /// empty when `is_place_unknown`; after a sync that brought the
-    /// message, it is the stored one's.
+    /// `Workspace::notifications_after_sync` checks it against the stored
+    /// message, and empty when `is_place_unknown`; after a sync that
+    /// brought the message, it is the stored one's.
     pub subject: AlertSubject,
     /// How many more messages it stands for, by its author's word; none
     /// when it shows the stored message.
@@ -796,6 +788,23 @@ pub enum ShownCheck {
     Remove,
     /// Its message hasn't arrived yet: check again after the next sync.
     NotYet,
+}
+
+/// What a phone does with its notifications after a sync, all decided by
+/// the core: it shows, updates and removes as told, then confirms the
+/// alerts.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct NotificationsAfterSync {
+    /// Notices that waited for the sync, to show now.
+    pub notices: Vec<ShownNotice>,
+    /// What becomes of each notification that was showing, in the order
+    /// given.
+    pub shown: Vec<ShownCheck>,
+    /// Saved alerts to show, none for a message a notification in `shown`
+    /// still shows and its check keeps; confirm them with
+    /// `Workspace::confirm_alerts` once shown.
+    pub alerts: PendingAlerts,
 }
 
 /// What changed, so listeners refresh only the affected view.
