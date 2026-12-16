@@ -32,6 +32,7 @@ class ThreadViewModelTest {
         val loaded = withTimeout(5_000) { thread.state.first { !it.isLoading } }
         assertEquals("lunch?", loaded.root?.text)
         assertEquals(listOf("yes"), loaded.replies.map { it.text })
+        assertEquals(null, loaded.syncLine)
 
         assertTrue(thread.reply("  noon works  "))
 

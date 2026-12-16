@@ -65,6 +65,7 @@ import uniffi.shy_core.Platform
 import uniffi.shy_core.PrivateAccess
 import dev.shynewt.shyspace.core.Removal
 import dev.shynewt.shyspace.features.channel.WriteGate
+import dev.shynewt.shyspace.features.sync.SyncLine
 import uniffi.shy_core.Management
 import uniffi.shy_core.PrivateMembers
 import dev.shynewt.shyspace.features.channel.ChannelMembers
@@ -216,6 +217,47 @@ class ScreenImages {
                 isLoading = false,
             ),
             onBack = {}, onReply = { true }, onSeen = {}, onEdit = { _, _ -> true }, onReact = { _, _, _ -> }, onDelete = {},
+        )
+    }
+
+    @Test
+    fun homeSyncProblem() = capture("home-sync-problem") {
+        HomeScreen(
+            state = HomeState.Ready(
+                workspaceId = "w1",
+                workspaceName = "Acme",
+                channels = listOf(sampleChannel("general", unread = 4u), sampleChannel("design"), sampleChannel("notes", kind = ChannelKind.NOTES)),
+                openFailures = emptyList(),
+                syncLine = SyncLine.Problem("Couldn't reach the bucket. Check the connection; shyspace tries again on its own."),
+            ),
+            onOpenChannel = { _, _ -> },
+            onRetry = {},
+            onRemoveFromDevice = {},
+            bottomBar = { MainTabBar(MainTab.HOME, activityCount = 0, onSelect = {}) },
+            noWorkspaceContent = {},
+        )
+    }
+
+    @Test
+    fun channelUpdateNeeded() = capture("channel-update-needed") {
+        ChannelScreen(
+            title = "#general",
+            state = ChannelState(
+                messages = listOf(
+                    sampleMessage("2", "Grace", "Linking worked first time.", start + minute),
+                    sampleMessage("1", "Ada", "Morning! The new build is on the bucket.", start),
+                ),
+                isLoading = false,
+                syncLine = SyncLine.UpdateNeeded(listOf("Grace")),
+            ),
+            onBack = {},
+            onSend = { true },
+            onSeen = {},
+            onEdit = { _, _ -> true },
+            onReact = { _, _, _ -> },
+            onDelete = {},
+            onLoadOlder = {},
+            onOpenThread = {},
         )
     }
 

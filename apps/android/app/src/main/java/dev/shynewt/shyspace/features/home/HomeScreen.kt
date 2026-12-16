@@ -50,6 +50,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import dev.shynewt.shyspace.R
 import dev.shynewt.shyspace.core.Removal
+import dev.shynewt.shyspace.features.sync.SyncStatusLine
 import dev.shynewt.shyspace.ui.Avatar
 import dev.shynewt.shyspace.ui.BadgeTone
 import dev.shynewt.shyspace.ui.CountBadge
@@ -149,6 +150,9 @@ private fun ChannelList(
                         modifier = Modifier.padding(12.dp),
                     )
                 }
+            }
+            state.syncLine?.let { line ->
+                item { SyncStatusLine(line, Modifier.padding(12.dp)) }
             }
             if (state.privateAccess == PrivateAccess.REMOVED || state.removal != null) {
                 item {

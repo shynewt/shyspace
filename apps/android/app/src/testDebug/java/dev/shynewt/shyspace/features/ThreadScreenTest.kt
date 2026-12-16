@@ -11,6 +11,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.longClick
@@ -27,6 +28,7 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.shynewt.shyspace.features.channel.ThreadScreen
 import dev.shynewt.shyspace.features.channel.ThreadState
+import dev.shynewt.shyspace.features.sync.SyncLine
 import dev.shynewt.shyspace.sampleMessage
 import dev.shynewt.shyspace.ui.theme.ShyTheme
 import org.junit.Assert.assertEquals
@@ -86,6 +88,14 @@ class ThreadScreenTest {
     }
 
     private fun box() = compose.onNodeWithContentDescription("Reply…")
+
+    @Test
+    fun anUpdateShowsAboveTheReplyBoxWhichStaysOpen() {
+        showThread(ThreadState(root = root, isLoading = false, syncLine = SyncLine.UpdateNeeded(listOf("Grace"))))
+
+        compose.onNode(hasText("Update shyspace") and hasText("Grace's app", substring = true)).assertIsDisplayed()
+        box().assertIsDisplayed()
+    }
 
     @Test
     fun aThreadShowsItsFirstMessageAndRepliesAndRepliesInIt() {

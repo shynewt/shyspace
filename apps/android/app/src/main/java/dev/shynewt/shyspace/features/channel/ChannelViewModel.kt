@@ -6,6 +6,8 @@ import dev.shynewt.shyspace.core.ShyCore
 import dev.shynewt.shyspace.core.WorkspaceHandle
 import dev.shynewt.shyspace.core.coreCall
 import dev.shynewt.shyspace.core.removal
+import dev.shynewt.shyspace.features.sync.SyncLine
+import dev.shynewt.shyspace.features.sync.syncLine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -33,6 +35,7 @@ data class ChannelState(
     val writeGate: WriteGate = WriteGate.OPEN,
     /** Who's in it, for a private channel you're in; null otherwise. */
     val channelMembers: ChannelMembers? = null,
+    val syncLine: SyncLine? = null,
     val error: String? = null,
 ) {
     /** A message's plain text, or its own where none is known (screens drawn without a core). */
@@ -134,21 +137,26 @@ class ChannelViewModel(
             isReadingOnly = workspace.isReadingOnly(),
             writeGate = around.writeGate,
             channelMembers = around.members,
+            syncLine = around.syncLine,
         )
     }
 
-    /** What's around the messages: whether you can write, and for a private channel you're in, who's in it. */
+    /**
+     * What's around the messages: whether you can write, what stands in the way of syncing, and for a
+     * private channel you're in, who's in it.
+     */
     private suspend fun loadAround(workspace: ShyWorkspace): Around {
         val channel = workspace.channels().find { it.id == channelId }
         val people = workspace.members()
         val gate = writeGate(channel, people, workspace.removal())
-        if (channel?.kind != ChannelKind.PRIVATE || !channel.isMember) return Around(gate, members = null)
+        val syncLine = workspace.syncLine(people)
+        if (channel?.kind != ChannelKind.PRIVATE || !channel.isMember) return Around(gate, syncLine, members = null)
         val members = workspace.privateMembers(channelId)
         val devices = if (members.management is Management.Elsewhere) workspace.myDevices() else emptyList()
-        return Around(gate, ChannelMembers(members, people, devices))
+        return Around(gate, syncLine, ChannelMembers(members, people, devices))
     }
 
-    private data class Around(val writeGate: WriteGate, val members: ChannelMembers?)
+    private data class Around(val writeGate: WriteGate, val syncLine: SyncLine?, val members: ChannelMembers?)
 
     private fun showError(reason: String) {
         mutableState.update { it.copy(isLoading = false, error = reason) }

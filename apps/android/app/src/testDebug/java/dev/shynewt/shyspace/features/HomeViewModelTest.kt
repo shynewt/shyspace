@@ -82,6 +82,7 @@ class HomeViewModelTest {
         assertEquals(listOf("general"), ready.channels.map { it.name })
         assertEquals(PrivateAccess.READY, ready.privateAccess)
         assertEquals(null, ready.removal)
+        assertEquals(null, ready.syncLine)
     }
 
     @Test

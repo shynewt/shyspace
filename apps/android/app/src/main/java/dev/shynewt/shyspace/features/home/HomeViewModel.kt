@@ -7,6 +7,8 @@ import dev.shynewt.shyspace.core.ShyCore
 import dev.shynewt.shyspace.core.removal
 import dev.shynewt.shyspace.core.WorkspaceHandle
 import dev.shynewt.shyspace.core.coreCall
+import dev.shynewt.shyspace.features.sync.SyncLine
+import dev.shynewt.shyspace.features.sync.syncLine
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -39,6 +41,7 @@ sealed interface HomeState {
         val privateAccess: PrivateAccess = PrivateAccess.READY,
         /** Whether this phone was, or most likely was, removed from the workspace. */
         val removal: Removal? = null,
+        val syncLine: SyncLine? = null,
     ) : HomeState
 
     /**
@@ -150,6 +153,7 @@ class HomeViewModel(private val core: ShyCore) : ViewModel() {
             openFailures = failures,
             privateAccess = privateAccess,
             removal = workspace.removal(),
+            syncLine = workspace.syncLine(members),
         )
     }
 

@@ -5,6 +5,8 @@ import androidx.lifecycle.viewModelScope
 import dev.shynewt.shyspace.core.ShyCore
 import dev.shynewt.shyspace.core.WorkspaceHandle
 import dev.shynewt.shyspace.core.coreCall
+import dev.shynewt.shyspace.features.sync.SyncLine
+import dev.shynewt.shyspace.features.sync.syncLine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,6 +29,7 @@ data class ThreadState(
     /** A linked phone that can read here but not send until the workspace adds it. */
     val isReadingOnly: Boolean = false,
     val writeGate: WriteGate = WriteGate.OPEN,
+    val syncLine: SyncLine? = null,
     val error: String? = null,
 ) {
     fun textOf(message: Message): String = plainTexts[message.id] ?: message.text
@@ -102,6 +105,7 @@ class ThreadViewModel(
         }
         val plain = coreCall(::showError) { workspace.plainTexts(thread.map { it.text }) } ?: return
         val gate = coreCall(::showError) { workspace.writeGateOf(channelId) } ?: return
+        val members = coreCall(::showError) { workspace.members() } ?: return
         mutableState.value = ThreadState(
             root = thread.firstOrNull(),
             replies = thread.drop(1).asReversed(),
@@ -109,6 +113,7 @@ class ThreadViewModel(
             isLoading = false,
             isReadingOnly = workspace.isReadingOnly(),
             writeGate = gate,
+            syncLine = workspace.syncLine(members),
         )
     }
 

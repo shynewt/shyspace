@@ -37,6 +37,8 @@ import dev.shynewt.shyspace.features.home.removalLine
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.isDialog
 import uniffi.shy_core.PrivateAccess
+import androidx.compose.ui.semantics.LiveRegionMode
+import dev.shynewt.shyspace.features.sync.SyncLine
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -289,6 +291,37 @@ class HomeScreenTest {
         shown = (shown as HomeState.Ready).copy(privateAccess = PrivateAccess.REMOVED, removal = Removal.REMOVED)
 
         compose.onNodeWithText("You were removed from this workspace").assertIsDisplayed()
+    }
+
+    private val announcedPolitely = SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
+
+    @Test
+    fun aSyncProblemSaysWhyInOneLineAScreenReaderAnnounces() {
+        showHomeWith(listOf(sampleChannel("general")), emptyList())
+        compose.onNodeWithText("Sync problem").assertDoesNotExist()
+
+        shown = (shown as HomeState.Ready).copy(syncLine = SyncLine.Problem("The bucket can't be reached."))
+
+        compose.onNode(hasText("Sync problem") and hasText("The bucket can't be reached.")).assertIsDisplayed().assert(announcedPolitely)
+        compose.onNodeWithText("general").assertIsDisplayed()
+    }
+
+    @Test
+    fun anUpdateSaysWhoseAppsSentWhatThisOneCantReadAndWhomToAsk() {
+        showHomeWith(listOf(sampleChannel("general")), emptyList())
+        val sent = "sent something this version can't read. Updating shyspace usually fixes it; if it doesn't,"
+        val notices = mapOf(
+            emptyList<String>() to "A teammate's app $sent ask an admin.",
+            listOf("Grace") to "Grace's app $sent ask Grace or an admin.",
+            listOf("Grace", "Linus") to "Grace's and Linus's apps $sent ask them or an admin.",
+            listOf("Grace", "Linus", "Ada") to "Grace's, Linus's and Ada's apps $sent ask them or an admin.",
+            listOf("Grace", "Linus", "Ada", "Alan") to "Grace's, Linus's and 2 others' apps $sent ask them or an admin.",
+        )
+
+        for ((names, notice) in notices) {
+            shown = (shown as HomeState.Ready).copy(syncLine = SyncLine.UpdateNeeded(names))
+            compose.onNode(hasText("Update shyspace") and hasText(notice)).assertIsDisplayed().assert(announcedPolitely)
+        }
     }
 
     @Test

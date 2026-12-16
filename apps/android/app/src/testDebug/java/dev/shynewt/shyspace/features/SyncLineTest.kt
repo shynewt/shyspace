@@ -1,0 +1,59 @@
+package dev.shynewt.shyspace.features
+
+import dev.shynewt.shyspace.core.Removal
+import dev.shynewt.shyspace.features.sync.SyncLine
+import dev.shynewt.shyspace.features.sync.syncLine
+import dev.shynewt.shyspace.sampleMember
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import uniffi.shy_ffi.SyncProblems
+
+class SyncLineTest {
+    private val syncing = SyncProblems(error = null, needsUpdate = false, needsUpdateFrom = emptyList())
+
+    @Test
+    fun aWorkspaceThatSyncsSaysNothing() {
+        assertEquals(null, syncLine(syncing, members = emptyList(), removal = null))
+    }
+
+    @Test
+    fun aFailedSyncSaysWhy() {
+        val failed = syncing.copy(error = "The bucket can't be reached.")
+
+        assertEquals(SyncLine.Problem("The bucket can't be reached."), syncLine(failed, members = emptyList(), removal = null))
+    }
+
+    @Test
+    fun aFailedSyncComesBeforeAnUpdate() {
+        val both = SyncProblems(error = "The bucket can't be reached.", needsUpdate = true, needsUpdateFrom = listOf("grace"))
+
+        assertEquals(SyncLine.Problem("The bucket can't be reached."), syncLine(both, members = emptyList(), removal = null))
+    }
+
+    @Test
+    fun anUpdateNamesTheMembersWhoseAppsSentWhatThisOneCantRead() {
+        val members = listOf(sampleMember("grace", "Grace"), sampleMember("linus0123", ""), sampleMember("ada", "Ada"))
+        val update = syncing.copy(needsUpdate = true, needsUpdateFrom = listOf("grace", "stranger", "linus0123"))
+
+        assertEquals(SyncLine.UpdateNeeded(listOf("Grace", "member linus0")), syncLine(update, members, removal = null))
+    }
+
+    @Test
+    fun anUpdateFromNoKnownMemberNamesNoOne() {
+        val update = syncing.copy(needsUpdate = true, needsUpdateFrom = listOf("stranger"))
+
+        assertEquals(SyncLine.UpdateNeeded(emptyList()), syncLine(update, members = emptyList(), removal = null))
+    }
+
+    @Test
+    fun aRemovalHasItsOwnLineSoItHidesTheSyncLine() {
+        val refused = SyncProblems(
+            error = "The workspace admin's device no longer accepts this device. Most likely it was removed.",
+            needsUpdate = true,
+            needsUpdateFrom = emptyList(),
+        )
+
+        assertEquals(null, syncLine(refused, members = emptyList(), removal = Removal.LIKELY_REMOVED))
+        assertEquals(null, syncLine(refused, members = emptyList(), removal = Removal.REMOVED))
+    }
+}

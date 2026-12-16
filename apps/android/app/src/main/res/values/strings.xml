@@ -97,6 +97,13 @@
     <string name="likely_removed_title">This phone may have been removed</string>
     <string name="likely_removed_detail">The workspace admin\'s device no longer accepts this phone, so it stopped syncing. You can still read what you already had. To come back with a new invite, remove it from this phone first.</string>
     <string name="keep_reading">Keep reading</string>
+    <string name="sync_problem">Sync problem</string>
+    <string name="update_shyspace">Update shyspace</string>
+    <string name="update_needed_from_a_teammate">A teammate\'s app sent something this version can\'t read. Updating shyspace usually fixes it; if it doesn\'t, ask an admin.</string>
+    <string name="update_needed_from_one">%1$s\'s app sent something this version can\'t read. Updating shyspace usually fixes it; if it doesn\'t, ask %1$s or an admin.</string>
+    <string name="update_needed_from_several">%1$s apps sent something this version can\'t read. Updating shyspace usually fixes it; if it doesn\'t, ask them or an admin.</string>
+    <string name="whose_two">%1$s\'s and %2$s\'s</string>
+    <string name="whose_three">%1$s\'s, %2$s\'s and %3$s\'s</string>
     <string name="privacy">Privacy</string>
     <string name="hide_screen_content">Hide screen content</string>
     <string name="setting_not_saved">Couldn\'t save this change; the setting stays as it was.</string>
@@ -128,6 +135,10 @@
     <string name="delete_message_detail">It disappears for everyone, along with its reactions. This can\'t be undone.</string>
     <string name="delete_message_with_files_detail">It disappears for everyone, along with its reactions and files. This can\'t be undone.</string>
     <string name="delete_message">Delete message</string>
+    <plurals name="whose_two_and_others">
+        <item quantity="one">%1$s\'s, %2$s\'s and %3$d other\'s</item>
+        <item quantity="other">%1$s\'s, %2$s\'s and %3$d others\'</item>
+    </plurals>
     <plurals name="replies">
         <item quantity="one">%1$d reply</item>
         <item quantity="other">%1$d replies</item>

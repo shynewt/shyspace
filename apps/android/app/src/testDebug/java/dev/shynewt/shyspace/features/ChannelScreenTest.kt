@@ -28,6 +28,7 @@ import dev.shynewt.shyspace.features.channel.ChannelScreen
 import dev.shynewt.shyspace.sampleMessage
 import dev.shynewt.shyspace.features.channel.ChannelState
 import dev.shynewt.shyspace.features.channel.WriteGate
+import dev.shynewt.shyspace.features.sync.SyncLine
 import dev.shynewt.shyspace.ui.theme.ShyTheme
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performTextClearance
@@ -595,6 +596,29 @@ class ChannelScreenTest {
         compose.onNodeWithText("Edit").assertDoesNotExist()
         compose.onNodeWithText("Delete").assertDoesNotExist()
         assertEquals(emptyList<String>(), asked)
+    }
+
+    @Test
+    fun aSyncProblemShowsAboveTheMessageBoxWhichStaysOpen() {
+        compose.setContent {
+            ShyTheme(isDark = false) {
+                ChannelScreen(
+                    title = "#general",
+                    state = ChannelState(isLoading = false, syncLine = SyncLine.Problem("The bucket can't be reached.")),
+                    onBack = {},
+                    onSend = { true },
+                    onSeen = {},
+                    onEdit = { _, _ -> true },
+                    onReact = { _, _, _ -> },
+                    onDelete = {},
+                    onLoadOlder = {},
+                    onOpenThread = {},
+                )
+            }
+        }
+
+        compose.onNode(hasText("Sync problem") and hasText("The bucket can't be reached.")).assertIsDisplayed()
+        box().assertIsDisplayed()
     }
 
     private fun showGated(gate: WriteGate, title: String = "#plans") {

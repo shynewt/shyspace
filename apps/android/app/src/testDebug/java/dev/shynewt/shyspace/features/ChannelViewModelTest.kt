@@ -39,6 +39,7 @@ class ChannelViewModelTest {
         val state = withTimeout(5_000) { channel.state.first { it.messages.size == 2 } }
         assertEquals(listOf("second", "first"), state.messages.map { it.text })
         assertEquals(WriteGate.OPEN, state.writeGate)
+        assertEquals(null, state.syncLine)
         // Only private channels have a members sheet.
         assertEquals(null, state.channelMembers)
     }
