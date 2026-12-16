@@ -93,6 +93,15 @@ impl From<&OwedWelcome> for AddedDevice {
     }
 }
 
+/// What [`Workspace::seal_owed_grants`] sealed.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct SealedGrants {
+    /// A grant sealed late: its commit may not be in the bucket yet.
+    pub has_sealed: bool,
+    /// An invite accepted, which names its joiner in the member list.
+    pub has_accepted: bool,
+}
+
 /// The device was added, but its commit isn't in the bucket yet; the next
 /// sync pass puts it there. The welcome is still the device's: hand it over
 /// once a pass has published the commit (the device waits for it either way).
@@ -343,7 +352,7 @@ impl Workspace {
         self.ensure_admin()?;
         // No pass may upload the commit before the snapshot below covers it.
         let _no_pass = self.lock_for_commit().await?;
-        let (from_epoch, signed) = {
+        let (from_epoch, signed, sealed) = {
             let mut state = self.state();
             let pending = state
                 .store
@@ -379,10 +388,11 @@ impl Workspace {
                 Workspace::mark_recovery_snapshot_stale(store)
             })?;
             state.finish_saved_commit(&self.inner.config)?;
-            self.seal_invite_grant(&mut state, &claimed.ed25519, token, delivery)?;
-            (from_epoch, signed)
+            let sealed = self.seal_invite_grant(&mut state, &claimed.ed25519, token, delivery);
+            (from_epoch, signed, sealed)
         };
         self.emit(Change::Members);
+        sealed.map_err(|error| self.finish_at_the_next_sync(error))?;
         self.emit(Change::Invites);
         // Snapshot first: a commit must never be in the bucket before the
         // recovery snapshot that includes it.
@@ -517,15 +527,17 @@ impl Workspace {
                 Workspace::mark_recovery_snapshot_stale(store)
             })?;
             state.finish_saved_commit(&self.inner.config)?;
-            let sealed_grant = self.seal_device_grant(&mut state, &added)?;
-            let welcome = DeviceWelcome {
-                welcome,
-                sealed_grant,
-                map_digest,
-            };
+            let welcome = self
+                .seal_device_grant(&mut state, &added)
+                .map(|sealed_grant| DeviceWelcome {
+                    welcome,
+                    sealed_grant,
+                    map_digest,
+                });
             (from_epoch, signed, welcome)
         };
         self.emit(Change::Members);
+        let welcome = welcome.map_err(|error| self.finish_at_the_next_sync(error))?;
         // Snapshot first: a commit must never be in the bucket before the
         // recovery snapshot that includes it.
         let published = async {
@@ -824,10 +836,20 @@ impl Workspace {
         Ok(no_other_commit)
     }
 
+    /// For a change whose commit settled but whose grant couldn't be sealed:
+    /// the next sync pass puts the commit up once the snapshot covers it,
+    /// and seals the grant.
+    fn finish_at_the_next_sync(&self, error: anyhow::Error) -> anyhow::Error {
+        self.inner
+            .has_late_commit
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        error.context("the change is made and will finish at the next sync")
+    }
+
     /// Seals the grants owed for the current epoch, left unsealed by an add
-    /// whose settle failed after it merged: once another commit moves the
-    /// epoch, they can't be. Returns whether an invite was accepted.
-    pub(crate) fn seal_owed_grants(&self, state: &mut State) -> Result<bool> {
+    /// whose settle or sealing failed: once another commit moves the epoch,
+    /// they can't be.
+    pub(crate) fn seal_owed_grants(&self, state: &mut State) -> Result<SealedGrants> {
         let mut welcomes = state.store.owed_welcomes()?;
         welcomes.retain(|welcome| welcome.sealed_grant.is_none());
         let mut deliveries = Vec::new();
@@ -837,22 +859,24 @@ impl Workspace {
                 deliveries.push((joiner, token, delivery));
             }
         }
+        let mut sealed = SealedGrants::default();
         if welcomes.is_empty() && deliveries.is_empty() {
-            return Ok(false);
+            return Ok(sealed);
         }
         let epoch = state.mls.epoch()?;
         for welcome in welcomes.iter().filter(|welcome| welcome.epoch == epoch) {
             let sealed_grant = self.seal_device_grant(state, &AddedDevice::from(welcome))?;
             state.store.set_owed_grant(&welcome.device, &sealed_grant)?;
+            sealed.has_sealed = true;
         }
-        let mut has_accepted = false;
         for (joiner, token, delivery) in deliveries {
             if can_seal_answer(state, &joiner, delivery.epoch)? {
                 self.seal_invite_grant(state, &joiner, &token, delivery)?;
-                has_accepted = true;
+                sealed.has_sealed = true;
+                sealed.has_accepted = true;
             }
         }
-        Ok(has_accepted)
+        Ok(sealed)
     }
 
     /// Seals an approved joiner's grant, in the epoch their add moved to, and
@@ -892,6 +916,14 @@ impl Workspace {
             state.mls.epoch()? == added.epoch,
             "the workspace moved past the epoch this device was added in"
         );
+        #[cfg(test)]
+        if self
+            .inner
+            .fail_next_device_grant_seal
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            bail!("a simulated disk error sealing a device's grant");
+        }
         let grant = GrantWithDevices {
             grant: Grant {
                 history: KeyHistory::collect(&state.store)?,

@@ -376,8 +376,9 @@ pub(crate) struct Inner {
     pub fetch_failures: Mutex<std::collections::HashMap<crate::transport::bucket::ListedObject, u32>>,
     /// The version of each commit slot we last found right.
     pub verified_commits: Mutex<std::collections::HashMap<u64, String>>,
-    /// Whether one of the admin's commits whose merge or settle failed was
-    /// finished since, too late for its own change to upload it. In memory
+    /// Whether one of the admin's commits is finished but its own change
+    /// didn't upload it: its merge or settle failed and a later pass
+    /// finished it, or its newcomer's grant couldn't be sealed. In memory
     /// only: a restart's first sweep puts back every missing commit.
     pub has_late_commit: std::sync::atomic::AtomicBool,
     /// What we held of each unfinished removed member's log when we last
@@ -461,6 +462,9 @@ pub(crate) struct Inner {
     /// Makes the next device add fail as a passing disk error would.
     #[cfg(test)]
     pub fail_next_device_add: std::sync::atomic::AtomicBool,
+    /// Makes sealing the next device's grant fail as a disk error would.
+    #[cfg(test)]
+    pub fail_next_device_grant_seal: std::sync::atomic::AtomicBool,
     /// Makes a store read inside the next device add's rules check fail.
     #[cfg(test)]
     pub fail_next_device_check_read: std::sync::atomic::AtomicBool,

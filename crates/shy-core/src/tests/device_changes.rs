@@ -1039,6 +1039,31 @@ async fn a_passing_failure_while_adding_leaves_the_link_for_the_next_pass() {
     assert!(admin.state().mls.is_member(&asked.device).unwrap());
 }
 
+/// A device added whose grant can't be sealed then (a disk error, say)
+/// shows in the member list at once, and the next quick pass puts its
+/// commit up, so members follow without waiting for the slow duties.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_whose_grant_failed_to_seal_goes_up_at_the_next_pass() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let mut bobs = Forger::new(&bob);
+    let asked = ask_to_link(&bob, &mut bobs, &root.path().join("phone"), &admin).await;
+    let from_epoch = epoch_of(&admin);
+    admin
+        .inner
+        .fail_next_device_grant_seal
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut changes = admin.subscribe();
+
+    admin.sync().await;
+
+    assert!(admin.state().mls.is_member(&asked.device).unwrap());
+    assert!(is_told_members_changed(&mut changes));
+    admin.check().await;
+    assert!(bucket.commit(from_epoch).await.unwrap().is_some());
+    bob.sync().await;
+    assert_eq!(epoch_of(&bob), epoch_of(&admin));
+}
+
 /// A refusal's outcome someone deleted from the bucket goes back up, so
 /// the new device still learns it was refused.
 #[tokio::test(flavor = "multi_thread")]

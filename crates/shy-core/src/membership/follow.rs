@@ -53,13 +53,15 @@ impl Workspace {
                 .context("can't seal the grants the last membership change owes");
             (is_finished, sealed)
         };
-        if is_finished {
-            if self.is_admin() {
-                self.inner.has_late_commit.store(true, Ordering::SeqCst);
-            }
+        let sealed_now = sealed.as_ref().copied().unwrap_or_default();
+        // Memory forgets a late commit at a restart; an owed grant still says so.
+        if (is_finished || sealed_now.has_sealed) && self.is_admin() {
+            self.inner.has_late_commit.store(true, Ordering::SeqCst);
+        }
+        if is_finished || sealed_now.has_accepted {
             self.emit(Change::Members);
         }
-        if sealed? {
+        if sealed?.has_accepted {
             self.emit(Change::Invites);
         }
         Ok(())

@@ -777,6 +777,16 @@ pub async fn begin_link(voucher: &Workspace, dir: &Path) -> (DeviceEnrollment, D
         .unwrap()
 }
 
+/// Whether the screens were told to reload the member list since `changes`
+/// was last read.
+pub fn is_told_members_changed(changes: &mut tokio::sync::broadcast::Receiver<crate::views::Change>) -> bool {
+    let mut is_told = false;
+    while let Ok(change) = changes.try_recv() {
+        is_told |= change == crate::views::Change::Members;
+    }
+    is_told
+}
+
 /// Makes `member`'s writes of epoch keys fail, as a full disk would, which
 /// stops it settling an epoch.
 pub fn fail_epoch_key_writes(member: &Workspace) {

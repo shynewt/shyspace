@@ -7801,6 +7801,94 @@ async fn a_removal_finished_at_a_later_pass_shows_in_the_member_list() {
     }
 }
 
+/// Makes the admin's sealed grants fail to save, as a full disk would: the
+/// first write of a joiner's delivery goes through with the commit, the one
+/// with the sealed grant doesn't.
+fn fail_grant_writes(admin: &Workspace) {
+    admin.state().store.execute_for_test(
+        "CREATE TRIGGER failing_grants BEFORE INSERT ON deliveries
+             WHEN EXISTS (SELECT 1 FROM deliveries WHERE joiner = NEW.joiner)
+             BEGIN SELECT RAISE(ABORT, 'the disk is full'); END",
+    );
+}
+
+fn allow_grant_writes(admin: &Workspace) {
+    admin
+        .state()
+        .store
+        .execute_for_test("DROP TRIGGER failing_grants");
+}
+
+/// An approval whose joiner's grant can't be sealed once the add settled (a
+/// full disk) says it finishes later and shows the joiner at once; the next
+/// quick pass seals and sends the answer, names the joiner and puts the
+/// commit up, so members follow without waiting for the slow duties.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_whose_grant_failed_to_seal_finishes_at_the_next_pass() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let invite = admin
+        .create_test_invite("Dave", Duration::from_secs(600))
+        .unwrap();
+    let token = invite.token.clone();
+    let joining = start_join(invite, &root.path().join("dave"), &bucket, "Dave", false);
+    wait_for_request(&admin, &token).await;
+    let from_epoch = epoch_of(&admin);
+    let members_before = admin.members().unwrap().len();
+    fail_grant_writes(&admin);
+    let mut changes = admin.subscribe();
+
+    let refused = admin.approve_invite(&token).await.unwrap_err();
+
+    assert!(
+        format!("{refused:#}").contains("will finish at the next sync"),
+        "{refused:#}"
+    );
+    assert!(is_told_members_changed(&mut changes));
+    assert_eq!(admin.members().unwrap().len(), members_before + 1);
+    allow_grant_writes(&admin);
+
+    admin.check().await;
+
+    assert!(is_told_members_changed(&mut changes));
+    assert!(
+        admin
+            .members()
+            .unwrap()
+            .iter()
+            .any(|member| member.name == "Dave" && member.active)
+    );
+    assert!(bucket.commit(from_epoch).await.unwrap().is_some());
+    let dave = joined(joining).await;
+    bob.sync().await;
+    assert_eq!(epoch_of(&bob), epoch_of(&dave));
+}
+
+/// ... also after a restart, which forgets that the commit is owed: the
+/// pass that seals the grant puts the commit up, even a quick one.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_whose_grant_failed_to_seal_goes_up_after_a_restart() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let invite = admin
+        .create_test_invite("Dave", Duration::from_secs(600))
+        .unwrap();
+    let token = invite.token.clone();
+    let joining = start_join(invite, &root.path().join("dave"), &bucket, "Dave", false);
+    // Its sweeps start the interval of the slow duties, so the check below is a quick one.
+    wait_for_request(&admin, &token).await;
+    let from_epoch = epoch_of(&admin);
+    fail_grant_writes(&admin);
+    assert!(admin.approve_invite(&token).await.is_err());
+    allow_grant_writes(&admin);
+    let admin = restarted(admin, &root.path().join("ada"), &bucket).await;
+
+    admin.check().await;
+
+    assert!(bucket.commit(from_epoch).await.unwrap().is_some());
+    let dave = joined(joining).await;
+    bob.sync().await;
+    assert_eq!(epoch_of(&bob), epoch_of(&dave));
+}
+
 /// An MLS merge runs in one transaction: one that fails leaves the commit
 /// staged, with its record saved, and the next pass merges and settles it,
 /// so a restart after that finds it whole.

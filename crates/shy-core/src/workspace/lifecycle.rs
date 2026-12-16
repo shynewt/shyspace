@@ -724,6 +724,8 @@ impl Workspace {
                 #[cfg(test)]
                 fail_next_device_add: Default::default(),
                 #[cfg(test)]
+                fail_next_device_grant_seal: Default::default(),
+                #[cfg(test)]
                 fail_next_device_check_read: Default::default(),
                 #[cfg(test)]
                 reject_next_key_package: Default::default(),
