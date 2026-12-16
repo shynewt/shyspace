@@ -33,7 +33,12 @@ import dev.shynewt.shyspace.ui.theme.ShyTheme
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.isSelected
+import dev.shynewt.shyspace.sampleChannel
+import uniffi.shy_core.Channel
+import uniffi.shy_core.ChannelKind
 import uniffi.shy_core.Message
+import uniffi.shy_core.NotifyLevel
 import uniffi.shy_core.Reaction
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -65,6 +70,7 @@ class ChannelScreenTest {
                     onDelete = {},
                     onLoadOlder = {},
                     onOpenThread = {},
+                    onNotifyLevel = {},
                 )
             }
         }
@@ -85,7 +91,7 @@ class ChannelScreenTest {
     fun anEmptyChannelSaysSo() {
         compose.setContent {
             ShyTheme(isDark = false) {
-                ChannelScreen(title = "#general", state = ChannelState(isLoading = false), onBack = {}, onSend = { true }, onSeen = {}, onEdit = { _, _ -> true }, onReact = { _, _, _ -> }, onDelete = {}, onLoadOlder = {}, onOpenThread = {})
+                ChannelScreen(title = "#general", state = ChannelState(isLoading = false), onBack = {}, onSend = { true }, onSeen = {}, onEdit = { _, _ -> true }, onReact = { _, _, _ -> }, onDelete = {}, onLoadOlder = {}, onOpenThread = {}, onNotifyLevel = {})
             }
         }
         compose.onNodeWithText("No messages yet. Say hello.").assertExists()
@@ -107,6 +113,7 @@ class ChannelScreenTest {
                     onDelete = {},
                     onLoadOlder = {},
                     onOpenThread = {},
+                    onNotifyLevel = {},
                 )
             }
         }
@@ -132,12 +139,62 @@ class ChannelScreenTest {
                     onDelete = {},
                     onLoadOlder = {},
                     onOpenThread = {},
+                    onNotifyLevel = {},
                 )
             }
         }
         compose.waitForIdle()
 
         assertEquals(listOf("2"), seen)
+    }
+
+    @Test
+    fun theBellChoosesWhichMessagesAlertInTwoTaps() {
+        val chosen = mutableListOf<NotifyLevel>()
+        showLevelOf(sampleChannel("general")) { chosen += it }
+
+        compose.onNodeWithContentDescription("Notifications: Every message").performClick()
+        compose.onNodeWithText("Mentions only").performClick()
+
+        assertEquals(listOf(NotifyLevel.MENTIONS), chosen)
+        compose.onNodeWithText("Every message").assertDoesNotExist()
+    }
+
+    @Test
+    fun theBellsMenuMarksTheLevelInForce() {
+        showLevelOf(sampleChannel("general").copy(notify = NotifyLevel.NOTHING))
+
+        compose.onNodeWithContentDescription("Notifications: Nothing (muted)").performClick()
+
+        compose.onNode(hasText("Nothing (muted)") and isSelected()).assertIsDisplayed()
+        compose.onNode(hasText("Every message") and isSelected()).assertDoesNotExist()
+    }
+
+    @Test
+    fun yourOwnNotesHaveNoBell() {
+        showLevelOf(sampleChannel("notes", kind = ChannelKind.NOTES))
+
+        compose.onNodeWithContentDescription("Notifications", substring = true).assertDoesNotExist()
+    }
+
+    private fun showLevelOf(channel: Channel, onNotifyLevel: (NotifyLevel) -> Unit = {}) {
+        compose.setContent {
+            ShyTheme(isDark = false) {
+                ChannelScreen(
+                    title = "#${channel.name}",
+                    state = ChannelState(isLoading = false, channel = channel),
+                    onBack = {},
+                    onSend = { true },
+                    onSeen = {},
+                    onEdit = { _, _ -> true },
+                    onReact = { _, _, _ -> },
+                    onDelete = {},
+                    onLoadOlder = {},
+                    onOpenThread = {},
+                    onNotifyLevel = onNotifyLevel,
+                )
+            }
+        }
     }
 
     private fun showMessages(vararg newestFirst: uniffi.shy_core.Message) {
@@ -154,6 +211,7 @@ class ChannelScreenTest {
                     onDelete = {},
                     onLoadOlder = {},
                     onOpenThread = {},
+                    onNotifyLevel = {},
                 )
             }
         }
@@ -198,7 +256,7 @@ class ChannelScreenTest {
         var state by mutableStateOf(ChannelState(messages = older, isLoading = false))
         compose.setContent {
             ShyTheme(isDark = false) {
-                ChannelScreen(title = "#general", state = state, onBack = {}, onSend = { true }, onSeen = { seen += it }, onEdit = { _, _ -> true }, onReact = { _, _, _ -> }, onDelete = {}, onLoadOlder = {}, onOpenThread = {})
+                ChannelScreen(title = "#general", state = state, onBack = {}, onSend = { true }, onSeen = { seen += it }, onEdit = { _, _ -> true }, onReact = { _, _, _ -> }, onDelete = {}, onLoadOlder = {}, onOpenThread = {}, onNotifyLevel = {})
             }
         }
         compose.waitForIdle()
@@ -220,7 +278,7 @@ class ChannelScreenTest {
         var state by mutableStateOf(ChannelState(messages = older, isLoading = false))
         compose.setContent {
             ShyTheme(isDark = false) {
-                ChannelScreen(title = "#general", state = state, onBack = {}, onSend = { true }, onSeen = {}, onEdit = { _, _ -> true }, onReact = { _, _, _ -> }, onDelete = {}, onLoadOlder = {}, onOpenThread = {})
+                ChannelScreen(title = "#general", state = state, onBack = {}, onSend = { true }, onSeen = {}, onEdit = { _, _ -> true }, onReact = { _, _, _ -> }, onDelete = {}, onLoadOlder = {}, onOpenThread = {}, onNotifyLevel = {})
             }
         }
         compose.waitForIdle()
@@ -257,6 +315,7 @@ class ChannelScreenTest {
                     onDelete = { message -> asked += "delete $message" },
                     onLoadOlder = { asked += "older" },
                     onOpenThread = {},
+                    onNotifyLevel = {},
                 )
             }
         }
@@ -476,7 +535,7 @@ class ChannelScreenTest {
             ShyTheme(isDark = false) {
                 ChannelScreen(
                     title = "#general", state = state, onBack = {}, onSend = { true }, onSeen = {},
-                    onEdit = { _, _ -> true }, onReact = { _, _, _ -> }, onDelete = {}, onLoadOlder = { requests++ }, onOpenThread = {},
+                    onEdit = { _, _ -> true }, onReact = { _, _, _ -> }, onDelete = {}, onLoadOlder = { requests++ }, onOpenThread = {}, onNotifyLevel = {},
                 )
             }
         }
@@ -504,7 +563,7 @@ class ChannelScreenTest {
                     title = "#general",
                     state = ChannelState(messages = listOf(sampleMessage("1", "Grace", "lunch?", replyCount = 3u)), isLoading = false),
                     onBack = {}, onSend = { true }, onSeen = {}, onEdit = { _, _ -> true }, onReact = { _, _, _ -> },
-                    onDelete = {}, onLoadOlder = {}, onOpenThread = { opened += it.id },
+                    onDelete = {}, onLoadOlder = {}, onOpenThread = { opened += it.id }, onNotifyLevel = {},
                 )
             }
         }
@@ -523,7 +582,7 @@ class ChannelScreenTest {
                     title = "#general",
                     state = ChannelState(messages = listOf(sampleMessage("1", "Grace", "lunch?")), isLoading = false),
                     onBack = {}, onSend = { true }, onSeen = {}, onEdit = { _, _ -> true }, onReact = { _, _, _ -> },
-                    onDelete = {}, onLoadOlder = {}, onOpenThread = { opened += it.id },
+                    onDelete = {}, onLoadOlder = {}, onOpenThread = { opened += it.id }, onNotifyLevel = {},
                 )
             }
         }
@@ -613,6 +672,7 @@ class ChannelScreenTest {
                     onDelete = {},
                     onLoadOlder = {},
                     onOpenThread = {},
+                    onNotifyLevel = {},
                 )
             }
         }
@@ -635,6 +695,7 @@ class ChannelScreenTest {
                     onDelete = {},
                     onLoadOlder = {},
                     onOpenThread = {},
+                    onNotifyLevel = {},
                 )
             }
         }

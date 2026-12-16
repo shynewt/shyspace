@@ -17,6 +17,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import dev.shynewt.shyspace.features.channel.WriteGate
+import uniffi.shy_core.NotifyLevel
 
 class ChannelViewModelTest {
     @get:Rule
@@ -55,6 +56,20 @@ class ChannelViewModelTest {
 
         assertEquals(general.name, state.channel?.name)
         assertEquals(acme.members().map { it.id }, state.people.map { it.id })
+    }
+
+    @Test
+    fun aChosenNotificationLevelHoldsForTheChannel() = runBlocking {
+        val core = testCore(folder.root)
+        val acme = core.createAcme()
+        val general = acme.channels().single().id
+        val channel = mainThread.viewModel { ChannelViewModel(core, acme.workspaceId(), general) }
+        withTimeout(5_000) { channel.state.first { !it.isLoading } }
+
+        channel.setNotifyLevel(NotifyLevel.MENTIONS)
+
+        withTimeout(5_000) { channel.state.first { it.channel?.notify == NotifyLevel.MENTIONS } }
+        assertEquals(NotifyLevel.MENTIONS, acme.channels().single().notify)
     }
 
     @Test

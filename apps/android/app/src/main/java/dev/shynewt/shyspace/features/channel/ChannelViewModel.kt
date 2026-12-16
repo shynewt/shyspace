@@ -19,6 +19,7 @@ import uniffi.shy_core.Change
 import uniffi.shy_core.Channel
 import uniffi.shy_core.Member
 import uniffi.shy_core.Message
+import uniffi.shy_core.NotifyLevel
 import uniffi.shy_ffi.ShyWorkspace
 import uniffi.shy_core.Management
 import uniffi.shy_core.ChannelKind
@@ -89,6 +90,13 @@ class ChannelViewModel(
     fun delete(message: String) {
         viewModelScope.launch {
             followed.withWorkspace { workspace -> coreCall(::showError) { workspace.deleteMessage(message) } }
+        }
+    }
+
+    /** Which new messages in this channel alert you, on this phone. */
+    fun setNotifyLevel(level: NotifyLevel) {
+        viewModelScope.launch {
+            followed.withWorkspace { workspace -> coreCall(::showError) { workspace.setNotifyLevel(channelId, level) } }
         }
     }
 

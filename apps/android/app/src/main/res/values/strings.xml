@@ -69,6 +69,10 @@
     <string name="remove_from_device_title">Remove %1$s from this device?</string>
     <string name="remove_from_device_detail">Its messages, pages and files are deleted from this device only. Everyone else keeps it, and you can join it again with a new invite. If you\'re its admin, you\'ll need your recovery kit to get the admin role back.</string>
     <string name="members">Members</string>
+    <string name="notify_level">Notifications: %1$s</string>
+    <string name="notify_all">Every message</string>
+    <string name="notify_mentions">Mentions only</string>
+    <string name="notify_nothing">Nothing (muted)</string>
     <string name="people_in">People in %1$s</string>
     <string name="owner">Owner</string>
     <string name="invited">Invited</string>

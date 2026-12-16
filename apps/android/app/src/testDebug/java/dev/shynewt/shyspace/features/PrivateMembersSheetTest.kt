@@ -118,6 +118,7 @@ class PrivateMembersSheetTest {
                     onDelete = {},
                     onLoadOlder = {},
                     onOpenThread = {},
+                    onNotifyLevel = {},
                 )
             }
         }

@@ -51,7 +51,9 @@ import dev.shynewt.shyspace.ui.rememberClock
 import dev.shynewt.shyspace.ui.DayDivider
 import dev.shynewt.shyspace.ui.theme.LocalShyColors
 import kotlinx.coroutines.launch
+import uniffi.shy_core.ChannelKind
 import uniffi.shy_core.Message
+import uniffi.shy_core.NotifyLevel
 
 
 /** A channel: its messages, newest at the bottom, and a composer that rides on the keyboard. */
@@ -67,6 +69,7 @@ fun ChannelScreen(
     onDelete: (message: String) -> Unit,
     onLoadOlder: () -> Unit,
     onOpenThread: (root: Message) -> Unit,
+    onNotifyLevel: (NotifyLevel) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
@@ -103,6 +106,10 @@ fun ChannelScreen(
                         }
                     },
                     actions = {
+                        // Your own notes never alert you.
+                        state.channel?.takeIf { it.kind != ChannelKind.NOTES }?.let { channel ->
+                            NotifyLevelButton(channel.notify, onNotifyLevel)
+                        }
                         if (state.channelMembers != null) {
                             IconButton(onClick = { isShowingMembers = true }) {
                                 Icon(painterResource(R.drawable.ic_group), contentDescription = stringResource(R.string.members))

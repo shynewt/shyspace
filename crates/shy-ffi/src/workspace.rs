@@ -8,7 +8,7 @@ use shy_core::{
     sync::SyncStatus,
     views::{
         AlertReceipt, Change, Channel, DeviceInfo, Inbox, LinkedMessage, Member, Message, MessageCursor,
-        NoticeOutcome, NotificationsAfterSync, PrivateMembers, Shown,
+        NoticeOutcome, NotificationsAfterSync, NotifyLevel, PrivateMembers, Shown,
     },
 };
 use tokio::{sync::broadcast::error::RecvError, task::AbortHandle};
@@ -268,6 +268,12 @@ impl ShyWorkspace {
     pub async fn mark_read(&self, channel: String, message: String) -> Result<(), ShyError> {
         let workspace = self.inner.clone();
         run_blocking(move || workspace.mark_read(&channel, &message)).await
+    }
+
+    /// Which new messages in `channel` alert you, on this device only.
+    pub async fn set_notify_level(&self, channel: String, level: NotifyLevel) -> Result<(), ShyError> {
+        let workspace = self.inner.clone();
+        run_blocking(move || workspace.set_notify_level(&channel, level)).await
     }
 
     /// Whether this device has its person's secrets yet, and so its private

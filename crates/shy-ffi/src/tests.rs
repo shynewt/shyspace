@@ -8,7 +8,7 @@ use shy_core::{
     Networking,
     private::person_secrets::PrivateAccess,
     sync::SyncStatus,
-    views::{AlertSubject, Change, Management, NoticeOutcome, Shown, ShownCheck, ShownFrom},
+    views::{AlertSubject, Change, Management, NoticeOutcome, NotifyLevel, Shown, ShownCheck, ShownFrom},
 };
 use tokio::sync::mpsc;
 
@@ -299,6 +299,27 @@ async fn reading_up_to_a_message_moves_the_channels_read_position_to_it() {
         (last_read.lamport, last_read.device.as_str()),
         (read_up_to.lamport, read_up_to.device.as_str())
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_channels_notification_level_can_be_set_here() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_in(&dir, &Arc::new(AppKeystore::default()));
+    let acme = create_acme(&app).await;
+    let general = general_of(&acme).await;
+
+    acme.set_notify_level(general.clone(), NotifyLevel::Mentions)
+        .await
+        .unwrap();
+
+    let channel = acme
+        .channels()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|channel| channel.id == general)
+        .unwrap();
+    assert_eq!(channel.notify, NotifyLevel::Mentions);
 }
 
 #[tokio::test(flavor = "multi_thread")]

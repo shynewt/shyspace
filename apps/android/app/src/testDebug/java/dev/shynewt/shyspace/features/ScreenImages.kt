@@ -201,6 +201,7 @@ class ScreenImages {
             onDelete = {},
             onLoadOlder = {},
             onOpenThread = {},
+            onNotifyLevel = {},
         )
     }
 
@@ -258,12 +259,13 @@ class ScreenImages {
             onDelete = {},
             onLoadOlder = {},
             onOpenThread = {},
+            onNotifyLevel = {},
         )
     }
 
     @Test
     fun emptyChannel() = capture("channel-empty") {
-        ChannelScreen(title = "#releases", state = ChannelState(isLoading = false), onBack = {}, onSend = { true }, onSeen = {}, onEdit = { _, _ -> true }, onReact = { _, _, _ -> }, onDelete = {}, onLoadOlder = {}, onOpenThread = {})
+        ChannelScreen(title = "#releases", state = ChannelState(isLoading = false), onBack = {}, onSend = { true }, onSeen = {}, onEdit = { _, _ -> true }, onReact = { _, _, _ -> }, onDelete = {}, onLoadOlder = {}, onOpenThread = {}, onNotifyLevel = {})
     }
 
     @Test
@@ -444,6 +446,7 @@ class ScreenImages {
             onDelete = {},
             onLoadOlder = {},
             onOpenThread = {},
+            onNotifyLevel = {},
         )
     }
 

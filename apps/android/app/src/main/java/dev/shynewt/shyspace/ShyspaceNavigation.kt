@@ -248,6 +248,7 @@ fun ShyspaceNavigation(core: ShyCore, settings: AppSettings, linkKeeper: LinkKee
                         onDelete = channel::delete,
                         onLoadOlder = channel::loadOlder,
                         onOpenThread = { root -> backStack.add(Route.Thread(route.workspaceId, route.channelId, root.id, title)) },
+                        onNotifyLevel = channel::setNotifyLevel,
                     )
                 }
                 entry<Route.Thread> { route ->
