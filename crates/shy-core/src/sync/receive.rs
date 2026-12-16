@@ -229,19 +229,12 @@ impl Workspace {
         Ok(read)
     }
 
-    /// An op for a place in its author's log we haven't filled yet, and
-    /// the versions of a pair learned for that place before it arrived.
+    /// An op for a place in its author's log we haven't filled yet.
     fn receive_new(&self, state: &State, envelope: &Envelope) -> Result<Vec<Change>> {
-        let mut changes = self.receive_new_alone(state, envelope)?;
-        changes.extend(self.take_in_known_pair(state, &envelope.author, envelope.seq)?);
-        Ok(changes)
-    }
-
-    fn receive_new_alone(&self, state: &State, envelope: &Envelope) -> Result<Vec<Change>> {
         let verified = match verify_or_wait(state, envelope) {
             Err(error) => match error.downcast_ref::<Unreadable>() {
                 Some(unreadable) => {
-                    return skip_unreadable(state, envelope, unreadable.hybrid_number, self.apply_context());
+                    return self.skip_unreadable_with_known_pair(state, envelope, unreadable.hybrid_number);
                 }
                 None => return Err(error),
             },
@@ -292,16 +285,36 @@ impl Workspace {
     }
 
     /// Applies `verified` and keeps the alerts it earns in one transaction,
-    /// so an op rolled back leaves no alert behind.
+    /// so an op rolled back leaves no alert behind. The versions of a pair
+    /// learned for its place before it arrived are taken in there too: if
+    /// that fails, the op is rolled back with them, to be tried again.
     fn apply_with_alert(
         &self,
         state: &State,
         envelope: &Envelope,
         verified: &VerifiedOp,
     ) -> Result<Vec<Change>> {
-        state
-            .store
-            .atomically(|_| self.apply_with_alert_in_transaction(state, envelope, verified))
+        state.store.atomically(|_| {
+            let mut changes = self.apply_with_alert_in_transaction(state, envelope, verified)?;
+            changes.extend(self.take_in_known_pair(state, &envelope.author, envelope.seq)?);
+            Ok(changes)
+        })
+    }
+
+    /// Skips signed junk at its place and takes in the versions of a pair
+    /// learned for that place in one transaction, so a failure leaves both
+    /// to be tried again.
+    fn skip_unreadable_with_known_pair(
+        &self,
+        state: &State,
+        envelope: &Envelope,
+        hybrid_number: Option<u64>,
+    ) -> Result<Vec<Change>> {
+        state.store.atomically(|_| {
+            let mut changes = skip_unreadable(state, envelope, hybrid_number, self.apply_context())?;
+            changes.extend(self.take_in_known_pair(state, &envelope.author, envelope.seq)?);
+            Ok(changes)
+        })
     }
 
     fn apply_with_alert_in_transaction(
@@ -390,14 +403,7 @@ impl Workspace {
                 match verify(&state, &envelope) {
                     Ok(Some(verified)) if is_ready(&state, &verified)? => {
                         match self.apply_with_alert(&state, &envelope, &verified) {
-                            Ok(more) => {
-                                changes.extend(more);
-                                changes.extend(self.take_in_known_pair(
-                                    &state,
-                                    &envelope.author,
-                                    envelope.seq,
-                                )?);
-                            }
+                            Ok(more) => changes.extend(more),
                             Err(error) => {
                                 local_failure.get_or_insert(error.context(LocalFailure));
                             }
@@ -405,14 +411,12 @@ impl Workspace {
                     }
                     Ok(_) => {}
                     Err(ref error) if let Some(unreadable) = error.downcast_ref::<Unreadable>() => {
-                        changes.extend(skip_unreadable(
+                        changes.extend(self.skip_unreadable_with_known_pair(
                             &state,
                             &envelope,
                             unreadable.hybrid_number,
-                            self.apply_context(),
                         )?);
                         state.store.delete_pending(&envelope)?;
-                        changes.extend(self.take_in_known_pair(&state, &envelope.author, envelope.seq)?);
                     }
                     Err(error) if error.downcast_ref::<NewerFormat>().is_some() => {
                         // Only the op its author needs next blocks anything;

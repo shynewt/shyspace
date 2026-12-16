@@ -342,6 +342,11 @@ impl Workspace {
                 });
                 match taken_in {
                     Ok(more) => changes.extend(more),
+                    // SQLite gave up the whole transaction (a full disk, say),
+                    // pairs kept before included: nothing may be marked now.
+                    Err(error) if !store.is_in_transaction() => {
+                        return Err(error.context("the database gave up keeping a fork's versions"));
+                    }
                     Err(error) => {
                         failed_pairs.push((pair.as_slice(), *path));
                         first_failure.get_or_insert(error);

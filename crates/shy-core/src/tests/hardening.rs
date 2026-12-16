@@ -13786,6 +13786,94 @@ mod versions_of_both_kinds {
         assert!(texts(&carol, &general).is_empty());
     }
 
+    /// The database gives up Carol's pass while she keeps her second pair's
+    /// version, as a full disk can, which takes back the first's too: the
+    /// pass leaves nothing behind, so the next one keeps both.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pairs_taken_back_with_a_dropped_transaction_are_kept_at_the_next_pass() {
+        let (_root, bucket, admin, bob, carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        let mut places = Vec::new();
+        for name in ["one", "two"] {
+            bob.rename_channel(&general, name).unwrap();
+            places.push(bob.state().store.last_seq(&bob.me()).unwrap());
+        }
+        sync_all(&[&admin, &bob, &carol]).await;
+        for &place in &places {
+            let mut forger = Forger::new(&bob);
+            forger.next_seq = place;
+            let forged = forger.seal(message(&bob, &general, "forged"));
+            let proof = encode_fork_proof(&forged, &stored(&bob, place)).unwrap();
+            bucket.put_fork_proof(&bob.me(), place, proof).await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        carol.state().store.execute_for_test(&format!(
+            "CREATE TRIGGER drop_the_transaction BEFORE UPDATE OF rival ON ops WHEN NEW.seq = {}
+             BEGIN SELECT RAISE(ROLLBACK, 'a simulated full disk'); END;",
+            places[1]
+        ));
+        carol.sync().await;
+        assert!(carol.status().error.is_some());
+        assert!(carol.state().store.rival(&bob.me(), places[0]).unwrap().is_none());
+
+        carol
+            .state()
+            .store
+            .execute_for_test("DROP TRIGGER drop_the_transaction");
+        carol.sync().await;
+
+        assert_eq!(carol.status().error, None);
+        for &place in &places {
+            let rival = carol.state().store.rival(&bob.me(), place).unwrap();
+            assert!(rival.is_some(), "place {place}");
+        }
+    }
+
+    /// Carol learns a pair at Bob's rename's place before the rename reaches
+    /// her, and keeping its version fails when it arrives: the rename waits,
+    /// with the failure showing, and the next pass applies it and keeps the
+    /// version.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_known_pair_that_fails_when_its_op_arrives_is_kept_at_the_next_pass() {
+        let (_root, bucket, admin, bob, carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        bob.rename_channel(&general, "renamed").unwrap();
+        let place = bob.state().store.last_seq(&bob.me()).unwrap();
+        let mut forger = Forger::new(&bob);
+        forger.next_seq = place;
+        let forged = forger.seal(message(&bob, &general, "forged"));
+        let proof = encode_fork_proof(&forged, &stored(&bob, place)).unwrap();
+        bucket.put_fork_proof(&bob.me(), place, proof).await.unwrap();
+        carol.sync().await;
+        assert!(!carol.state().store.is_applied(&bob.me(), place).unwrap());
+        assert!(
+            carol
+                .state()
+                .store
+                .pair_proof(&bob.me(), place)
+                .unwrap()
+                .is_some()
+        );
+        carol.state().store.execute_for_test(
+            "CREATE TRIGGER fail_keeping_a_rival BEFORE UPDATE OF rival ON ops
+             BEGIN SELECT RAISE(ABORT, 'a simulated full disk'); END;",
+        );
+        bob.sync().await;
+        carol.sync().await;
+        assert!(carol.status().error.is_some());
+        assert!(carol.state().store.rival(&bob.me(), place).unwrap().is_none());
+
+        carol
+            .state()
+            .store
+            .execute_for_test("DROP TRIGGER fail_keeping_a_rival");
+        carol.sync().await;
+
+        assert_eq!(carol.status().error, None);
+        assert!(carol.state().store.is_applied(&bob.me(), place).unwrap());
+        assert!(carol.state().store.rival(&bob.me(), place).unwrap().is_some());
+    }
+
     /// Rows Carol writes taking in `renames` renames of Bob's, each with a
     /// forged Ed25519 version beside it that she learns of first.
     async fn row_writes_taking_in_paired_renames(renames: u64) -> usize {
