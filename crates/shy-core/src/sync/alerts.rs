@@ -32,6 +32,10 @@ impl AlertNames {
         self.links.pages.get(page).cloned().unwrap_or_default()
     }
 
+    pub(crate) fn channel_name(&self, channel: &str) -> String {
+        self.channels.get(channel).cloned().unwrap_or_default()
+    }
+
     pub(crate) fn member_name(&self, member: &str) -> String {
         self.links.members.get(member).cloned().unwrap_or_default()
     }
@@ -154,10 +158,7 @@ impl Workspace {
         now: i64,
         followed: &mut FollowedThreads,
     ) -> Result<bool> {
-        // Your status can quiet things further, never louder than the channel.
-        let my_status = state.store.member_status(self.my_person().as_bytes(), now)?;
-        let status_level = my_status.map_or(NotifyLevel::All, |status| status.alerts);
-        Ok(match state.store.notify_level(channel)?.stricter(status_level) {
+        Ok(match self.alert_level(state, channel, now)? {
             NotifyLevel::All => true,
             NotifyLevel::Mentions => {
                 mentions(text, &self.inner.config.workspace_id, &self.my_id())
@@ -165,6 +166,14 @@ impl Workspace {
             }
             NotifyLevel::Nothing => false,
         })
+    }
+
+    /// How much this member wants to hear from `channel` now: its level,
+    /// quieted further by their status, never made louder by it.
+    pub(crate) fn alert_level(&self, state: &State, channel: &str, now: i64) -> Result<NotifyLevel> {
+        let my_status = state.store.member_status(self.my_person().as_bytes(), now)?;
+        let status_level = my_status.map_or(NotifyLevel::All, |status| status.alerts);
+        Ok(state.store.notify_level(channel)?.stricter(status_level))
     }
 
     pub(crate) fn alert_names(&self, state: &State) -> Result<AlertNames> {
@@ -201,7 +210,7 @@ impl Workspace {
         .collect();
         Ok(AlertSubject::Message {
             channel: message.channel.clone(),
-            channel_name: names.channels.get(&message.channel).cloned().unwrap_or_default(),
+            channel_name: names.channel_name(&message.channel),
             message: message.id.clone(),
             author: message.author.clone(),
             author_name: message.author_name.clone(),
@@ -230,7 +239,7 @@ impl Workspace {
     /// Counts every reply, the one alerting too: it is never this member's,
     /// and one that mentions them alerts anyway, so it can't change whether
     /// it alerts.
-    fn follows_thread(&self, state: &State, root: &str) -> Result<bool> {
+    pub(crate) fn follows_thread(&self, state: &State, root: &str) -> Result<bool> {
         if let Some(choice) = state.store.following_choice(root)? {
             return Ok(choice);
         }

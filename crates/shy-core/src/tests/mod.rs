@@ -31,6 +31,7 @@ mod mentions;
 mod my_devices;
 mod notes;
 mod notice_registration;
+mod notices;
 mod notifications;
 mod owner_log;
 mod page_cursors;

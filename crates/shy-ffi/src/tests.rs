@@ -8,7 +8,7 @@ use shy_core::{
     Networking,
     private::person_secrets::PrivateAccess,
     sync::SyncStatus,
-    views::{Change, Management},
+    views::{Change, Management, NoticeOutcome},
 };
 use tokio::sync::mpsc;
 
@@ -579,4 +579,25 @@ async fn a_background_check_finishes_and_reports_what_should_alert() {
     assert!(found.alerts.alerts.is_empty());
     acme.confirm_alerts(Vec::new()).await.unwrap();
     assert_eq!(acme.pending_alerts().await.unwrap(), found.alerts);
+}
+
+/// A push that isn't a notice sealed to this device is dropped, whichever
+/// way it is judged.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_that_isnt_a_notice_for_this_device_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_in(&dir, &Arc::new(AppKeystore::default()));
+    let acme = create_acme(&app).await;
+    acme.inner.begin_notice_registration().unwrap();
+
+    let junk = vec![1; shy_core::notices::format::NOTICE_WIRE_LEN];
+
+    assert_eq!(
+        acme.receive_notice(junk.clone()).await.unwrap(),
+        NoticeOutcome::Drop
+    );
+    assert_eq!(
+        acme.receive_notice_unsynced(junk).await.unwrap(),
+        NoticeOutcome::Drop
+    );
 }

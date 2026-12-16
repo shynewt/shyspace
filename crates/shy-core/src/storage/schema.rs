@@ -31,6 +31,7 @@ const MIGRATIONS: &[&str] = &[
     PENDING_ALERTS,
     NOTICE_REGISTRATION,
     FILES_IN_MESSAGE_ORDER,
+    NOTICE_SEEN,
 ];
 
 /// Each message's files in log order, so a reader ranks only that
@@ -116,6 +117,19 @@ CREATE TABLE notice_registration (
     notice_secret BLOB NOT NULL, notice_public BLOB NOT NULL, notice_made_ms INTEGER NOT NULL,
     previous_secret BLOB, previous_public BLOB, previous_until_ms INTEGER,
     endpoint TEXT, push_key BLOB, push_auth BLOB, rotation_offset_ms INTEGER NOT NULL);
+"#;
+
+/// The notices this device showed, by the author device and seq of the
+/// message op each named; this device only. Times are this device's clock.
+const NOTICE_SEEN: &str = r#"
+CREATE TABLE notice_seen (
+    author BLOB NOT NULL, seq INTEGER NOT NULL, message TEXT NOT NULL, channel TEXT NOT NULL,
+    is_group_mention INTEGER NOT NULL, is_sounded INTEGER NOT NULL, shown_ms INTEGER NOT NULL,
+    PRIMARY KEY (author, seq));
+CREATE INDEX notice_seen_by_author ON notice_seen (author, shown_ms);
+CREATE INDEX notice_seen_by_channel ON notice_seen (channel, shown_ms);
+CREATE INDEX notice_seen_by_message ON notice_seen (message);
+CREATE INDEX notice_seen_by_time ON notice_seen (shown_ms);
 "#;
 
 /// Alerts this device earned and its app hasn't confirmed yet; this device

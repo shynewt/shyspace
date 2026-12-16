@@ -14587,3 +14587,394 @@ mod versions_of_both_kinds {
         }
     }
 }
+
+/// Ada mentions Bob in #general and Bob's phone, registered for notices,
+/// hasn't synced it yet; Carol is a third member.
+async fn notice_setting() -> (
+    tempfile::TempDir,
+    Bucket,
+    Workspace,
+    Workspace,
+    Workspace,
+    crate::notices::format::Notice,
+) {
+    use super::{notice_registration::registered, notices::notice_of_last};
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+    sync_all(&[&admin, &bob, &carol]).await;
+    registered(&bob);
+    let general = channel_id(&admin, "general");
+    let message = admin.send_message(&general, "lunch?", None).unwrap();
+    let notice = notice_of_last(
+        &admin,
+        &general,
+        &message,
+        crate::notices::format::Reason::Mention,
+    );
+    (root, bucket, admin, bob, carol, notice)
+}
+
+fn is_dropped(outcome: crate::views::NoticeOutcome) -> bool {
+    outcome == crate::views::NoticeOutcome::Drop
+}
+
+/// A device that isn't a member here never gets a notice shown, not even
+/// as "New message": its notices ask for a sync at most once a minute.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_from_a_device_unknown_here_never_shows() {
+    use crate::notices::format::{Notice, Recipient, seal_notice};
+    let (_root, _bucket, _admin, bob, _carol, honest) = notice_setting().await;
+    let stranger = iroh::SecretKey::generate();
+    let forged = Notice {
+        author: stranger.public(),
+        message: crate::ops::new_owned_id(&stranger.public()),
+        ..honest
+    };
+    let wire = seal_notice(
+        &stranger,
+        Recipient {
+            workspace_id: &bob.inner.config.workspace_id,
+            device: &bob.me(),
+        },
+        &super::notice_registration::current_notice_public(&bob),
+        &forged,
+    )
+    .unwrap();
+
+    assert_eq!(
+        bob.receive_notice(&wire).unwrap(),
+        crate::views::NoticeOutcome::Sync
+    );
+    assert!(
+        is_dropped(bob.receive_notice(&wire).unwrap()),
+        "one sync a minute"
+    );
+    assert!(is_dropped(bob.receive_notice_unsynced(&wire).unwrap()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_from_a_removed_member_never_shows() {
+    use super::notices::{notice_of_last, sealed};
+    let (_root, _bucket, admin, bob, carol, honest) = notice_setting().await;
+    let message = carol.send_message(&honest.channel, "still here", None).unwrap();
+    let notice = notice_of_last(&carol, &honest.channel, &message, honest.reason);
+    admin.remove_member(&carol.my_id()).await.unwrap();
+    sync_all(&[&admin, &bob]).await;
+
+    assert!(is_dropped(
+        bob.receive_notice(&sealed(&carol, &bob, &notice)).unwrap()
+    ));
+}
+
+/// A notice signed by one of this person's own devices never shows: you
+/// wrote it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_from_my_own_device_is_dropped() {
+    use super::notices::{notice_of_last, sealed};
+    let (_root, _bucket, _admin, bob, _carol, honest) = notice_setting().await;
+    let message = bob.send_message(&honest.channel, "note to self", None).unwrap();
+    let mine = notice_of_last(&bob, &honest.channel, &message, honest.reason);
+
+    assert!(is_dropped(
+        bob.receive_notice(&sealed(&bob, &bob, &mine)).unwrap()
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_older_than_a_week_is_dropped() {
+    use super::notices::sealed;
+    let (_root, _bucket, admin, bob, _carol, honest) = notice_setting().await;
+    let old = crate::notices::format::Notice {
+        sent_ms: honest.sent_ms - 8 * 24 * 60 * 60 * 1000,
+        ..honest
+    };
+
+    assert!(is_dropped(
+        bob.receive_notice(&sealed(&admin, &bob, &old)).unwrap()
+    ));
+}
+
+/// The same notice twice shows once, and one for a message already synced
+/// never shows: its saved alert covers it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replayed_notice_shows_once() {
+    use super::notices::sealed;
+    let (_root, _bucket, admin, bob, _carol, honest) = notice_setting().await;
+    let wire = sealed(&admin, &bob, &honest);
+
+    assert!(!is_dropped(bob.receive_notice(&wire).unwrap()));
+    assert!(is_dropped(bob.receive_notice(&wire).unwrap()), "seen");
+    let next = admin.send_message(&honest.channel, "again", None).unwrap();
+    let synced = super::notices::notice_of_last(&admin, &honest.channel, &next, honest.reason);
+    sync_all(&[&admin, &bob]).await;
+    assert!(
+        is_dropped(bob.receive_notice(&sealed(&admin, &bob, &synced)).unwrap()),
+        "applied"
+    );
+}
+
+/// A notice can only name its author's own message, in its own channel,
+/// under a thread root in that channel.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_naming_another_place_or_someone_elses_message_is_dropped() {
+    use super::notices::sealed;
+    let (_root, _bucket, admin, bob, carol, honest) = notice_setting().await;
+    let carols = carol.send_message(&honest.channel, "mine", None).unwrap();
+    let elsewhere = admin.create_channel("elsewhere").unwrap();
+    let other_root = admin.send_message(&elsewhere, "root", None).unwrap();
+    let dm = admin.open_dm(&[carol.my_id()]).unwrap();
+    sync_all(&[&admin, &bob, &carol]).await;
+    let forged = [
+        (
+            "someone else's message",
+            crate::notices::format::Notice {
+                message: carols,
+                ..honest.clone()
+            },
+        ),
+        (
+            "a private id in a public channel",
+            crate::notices::format::Notice {
+                message: format!("{dm}/{}", honest.message),
+                ..honest.clone()
+            },
+        ),
+        (
+            "a public id in a DM",
+            crate::notices::format::Notice {
+                channel: dm.clone(),
+                ..honest.clone()
+            },
+        ),
+        (
+            "a root in another channel",
+            crate::notices::format::Notice {
+                thread_root: Some(other_root),
+                ..honest.clone()
+            },
+        ),
+        (
+            "the message as its own root",
+            crate::notices::format::Notice {
+                thread_root: Some(honest.message.clone()),
+                ..honest.clone()
+            },
+        ),
+    ];
+
+    for (name, notice) in forged {
+        assert!(
+            is_dropped(bob.receive_notice(&sealed(&admin, &bob, &notice)).unwrap()),
+            "{name}"
+        );
+    }
+}
+
+/// A notice in a DM shows only if its author and this person are both in
+/// it, and in a private channel only while both are members.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_in_a_conversation_one_side_isnt_in_is_dropped() {
+    use super::notices::{notice_of_last, sealed};
+    let (_root, _bucket, admin, bob, carol, honest) = notice_setting().await;
+    let bob_and_carol = bob.open_dm(&[carol.my_id()]).unwrap();
+    let plans = admin.create_private_channel("plans", &[bob.my_id()]).unwrap();
+    sync_all(&[&admin, &bob, &carol]).await;
+    let not_in_dm = crate::notices::format::Notice {
+        channel: bob_and_carol.clone(),
+        message: crate::private::ids::new_private_message_id(&bob_and_carol, &admin.me()),
+        reason: crate::notices::format::Reason::Dm,
+        ..honest.clone()
+    };
+    admin.remove_from_private_channel(&plans, &bob.my_id()).unwrap();
+    let message = admin.send_message(&plans, "secret", None).unwrap();
+    sync_all(&[&admin, &bob]).await;
+    let after_removal = crate::notices::format::Notice {
+        seq: honest.seq + 100,
+        ..notice_of_last(&admin, &plans, &message, honest.reason)
+    };
+
+    assert!(
+        is_dropped(bob.receive_notice(&sealed(&admin, &bob, &not_in_dm)).unwrap()),
+        "DM"
+    );
+    assert!(
+        is_dropped(bob.receive_notice(&sealed(&admin, &bob, &after_removal)).unwrap()),
+        "private"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_in_a_deleted_channel_is_dropped() {
+    use super::notices::sealed;
+    let (_root, _bucket, admin, bob, _carol, honest) = notice_setting().await;
+    let doomed = admin.create_channel("doomed").unwrap();
+    sync_all(&[&admin, &bob]).await;
+    admin.delete_channel(&doomed).unwrap();
+    sync_all(&[&admin, &bob]).await;
+    let notice = crate::notices::format::Notice {
+        channel: doomed,
+        seq: honest.seq + 100,
+        ..honest
+    };
+
+    assert!(is_dropped(
+        bob.receive_notice(&sealed(&admin, &bob, &notice)).unwrap()
+    ));
+}
+
+/// One author device shows at most 20 notices a minute, and one group
+/// mention per channel in 10 minutes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_flooding_notices_is_cut_off() {
+    use super::notices::sealed;
+    use crate::notices::format::{Notice, Reason};
+    let (_root, _bucket, admin, bob, carol, honest) = notice_setting().await;
+    let flood = |number: u64, reason: Reason| Notice {
+        seq: honest.seq + 100 + number,
+        message: crate::ops::new_owned_id(&admin.me()),
+        reason,
+        ..honest.clone()
+    };
+
+    let shown = (0..25)
+        .filter(|number| {
+            !is_dropped(
+                bob.receive_notice(&sealed(&admin, &bob, &flood(*number, Reason::Mention)))
+                    .unwrap(),
+            )
+        })
+        .count();
+    assert_eq!(shown, 20);
+
+    let carols = |number: u64| Notice {
+        author: carol.me(),
+        seq: 1_000 + number,
+        message: crate::ops::new_owned_id(&carol.me()),
+        reason: Reason::GroupMention,
+        ..honest.clone()
+    };
+    assert!(!is_dropped(
+        bob.receive_notice(&sealed(&carol, &bob, &carols(0))).unwrap()
+    ));
+    assert!(
+        is_dropped(bob.receive_notice(&sealed(&carol, &bob, &carols(1))).unwrap()),
+        "group mention"
+    );
+}
+
+/// A notice for a message already deleted here never shows, even before
+/// the message itself arrives.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_for_a_message_deleted_here_is_dropped() {
+    use super::notices::sealed;
+    let (_root, _bucket, admin, bob, carol, honest) = notice_setting().await;
+    sync_all(&[&admin, &bob]).await;
+    let unseen = crate::ops::new_owned_id(&carol.me());
+    let delete = Forger::new(&admin).seal(Op::Delete { id: unseen.clone() });
+    bob.receive(delete).unwrap();
+    assert!(
+        bob.state().store.is_deleted(&unseen).unwrap(),
+        "the delete is kept"
+    );
+    let notice = crate::notices::format::Notice {
+        author: carol.me(),
+        seq: carol.state().store.last_seq(&carol.me()).unwrap() + 1,
+        message: unseen,
+        ..honest
+    };
+
+    assert!(is_dropped(
+        bob.receive_notice(&sealed(&carol, &bob, &notice)).unwrap()
+    ));
+}
+
+/// A notice claiming a DM in a place not known here, which can't be a DM,
+/// is dropped, also when the sync can't run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dm_claimed_in_a_channel_not_known_here_is_dropped() {
+    use super::notices::sealed;
+    let (_root, _bucket, admin, bob, _carol, honest) = notice_setting().await;
+    let unknown = crate::notices::format::Notice {
+        channel: crate::ops::new_owned_id(&admin.me()),
+        reason: crate::notices::format::Reason::Dm,
+        ..honest
+    };
+
+    assert!(is_dropped(
+        bob.receive_notice_unsynced(&sealed(&admin, &bob, &unknown))
+            .unwrap()
+    ));
+}
+
+/// Notices shown while this phone's clock ran ahead don't count once it is
+/// set back: they hold no author's rate, group mention or sound.
+#[tokio::test(flavor = "multi_thread")]
+async fn notices_shown_before_the_clock_went_back_dont_count() {
+    use super::notices::{sealed, shown};
+    use crate::notices::format::{Notice, Reason};
+    let (_root, _bucket, admin, bob, _carol, honest) = notice_setting().await;
+    let now = now_ms().unwrap();
+    let ahead = now + 365 * 24 * 60 * 60 * 1000;
+    let notice = |offset: u64, reason: Reason, sent_ms: i64| Notice {
+        seq: honest.seq + offset,
+        message: crate::ops::new_owned_id(&admin.me()),
+        reason,
+        sent_ms,
+        ..honest.clone()
+    };
+    for offset in 0..20 {
+        let reason = match offset {
+            0 => Reason::GroupMention,
+            _ => Reason::Mention,
+        };
+        let wire = sealed(&admin, &bob, &notice(offset, reason, ahead));
+        assert!(!is_dropped(bob.receive_notice_at(&wire, ahead).unwrap()));
+    }
+
+    let wire = sealed(&admin, &bob, &notice(20, Reason::GroupMention, now));
+    let back = shown(bob.receive_notice_at(&wire, now).unwrap());
+
+    assert!(back.should_sound);
+}
+
+/// A notice dated well ahead of this phone's clock is dropped; one a
+/// little ahead shows as sent now.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_dated_ahead_of_this_clock_is_dropped() {
+    use super::notices::{sealed, shown};
+    let (_root, _bucket, admin, bob, _carol, honest) = notice_setting().await;
+    let now = now_ms().unwrap();
+    let minute = 60 * 1000;
+    let far = crate::notices::format::Notice {
+        sent_ms: now + 10 * minute,
+        ..honest.clone()
+    };
+    let near = crate::notices::format::Notice {
+        sent_ms: now + 2 * minute,
+        ..honest
+    };
+
+    assert!(is_dropped(
+        bob.receive_notice_at(&sealed(&admin, &bob, &far), now).unwrap()
+    ));
+    let shown = shown(bob.receive_notice_at(&sealed(&admin, &bob, &near), now).unwrap());
+    assert_eq!(shown.sent_ms, now);
+}
+
+/// A notice turns too old before its record as shown can go, even from a
+/// sender whose clock runs a little ahead, so it can't be shown again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_turns_too_old_before_its_record_as_shown_goes() {
+    use super::notices::sealed;
+    let (_root, _bucket, admin, bob, _carol, honest) = notice_setting().await;
+    let now = now_ms().unwrap();
+    let nearly_a_week_old = crate::notices::format::Notice {
+        sent_ms: now - 7 * 24 * 60 * 60 * 1000 + 2 * 60 * 1000,
+        ..honest
+    };
+
+    assert!(is_dropped(
+        bob.receive_notice_at(&sealed(&admin, &bob, &nearly_a_week_old), now)
+            .unwrap()
+    ));
+}

@@ -8,7 +8,7 @@ use iroh::{PublicKey, SecretKey, Signature};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ops::{EntityId, MAX_ID_CHARS},
+    ops::{EntityId, MAX_ID_CHARS, MAX_STORED_NUMBER},
     private::crypto::{SealingKeyPair, WRAP_KEM_OUTPUT_LEN, Wrap, hpke_open, hpke_seal},
     sync::alerts::PREVIEW_CHARS,
 };
@@ -202,6 +202,10 @@ fn check_shape(notice: &Notice) -> Result<()> {
         notice.preview.chars().count() <= PREVIEW_CHARS,
         "a notice's preview is too long"
     );
+    ensure!(
+        notice.seq <= MAX_STORED_NUMBER,
+        "a notice names a place no log can hold"
+    );
     Ok(())
 }
 
@@ -310,7 +314,7 @@ mod tests {
     fn largest_notice(author: &SecretKey) -> Notice {
         Notice {
             author: author.public(),
-            seq: u64::MAX,
+            seq: MAX_STORED_NUMBER,
             channel: "c".repeat(MAX_ID_CHARS),
             message: "m".repeat(MAX_ID_CHARS),
             thread_root: Some("t".repeat(MAX_ID_CHARS)),
@@ -461,6 +465,10 @@ mod tests {
             },
             Notice {
                 thread_root: Some(String::new()),
+                ..honest.clone()
+            },
+            Notice {
+                seq: MAX_STORED_NUMBER + 1,
                 ..honest.clone()
             },
         ];

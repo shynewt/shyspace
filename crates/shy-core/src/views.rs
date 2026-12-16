@@ -725,6 +725,36 @@ pub struct CheckOutcome {
     pub is_complete: bool,
 }
 
+/// What to do with a notice that arrived by push.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum NoticeOutcome {
+    Show {
+        notice: ShownNotice,
+    },
+    /// Nothing to show yet: sync, then show the saved alerts that sync earned.
+    Sync,
+    Drop,
+}
+
+/// A notice to show now, before the phone syncs the message it names.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct ShownNotice {
+    /// Always a message. Its preview is the author's claim, not checked
+    /// against a stored message, and empty when `is_place_unknown`.
+    pub subject: AlertSubject,
+    /// How many more messages this notice stands for.
+    pub more: u16,
+    pub should_sound: bool,
+    /// When the author wrote it, by their clock, and never later than now.
+    pub sent_ms: i64,
+    /// The conversation isn't known here yet, so it couldn't be checked:
+    /// show who wrote, not what ("New message").
+    pub is_place_unknown: bool,
+}
+
 /// What changed, so listeners refresh only the affected view.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]

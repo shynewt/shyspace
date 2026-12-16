@@ -125,6 +125,13 @@ impl Workspace {
     }
 
     pub(crate) fn open_notice_at(&self, wire: &[u8], now: i64) -> Result<Notice> {
+        self.try_open_notice_at(wire, now)?
+    }
+
+    /// Opens `wire` as [`Workspace::open_notice`] does, keeping the errors
+    /// apart: the outer one is this device's own (no registration, a failed
+    /// read), the inner one says the bytes aren't a notice for it.
+    pub(crate) fn try_open_notice_at(&self, wire: &[u8], now: i64) -> Result<Result<Notice>> {
         let registration = self
             .state()
             .store
@@ -140,7 +147,7 @@ impl Workspace {
             workspace_id: &self.inner.config.workspace_id,
             device: &self.me(),
         };
-        open_notice(recipient, &keys, wire)
+        Ok(open_notice(recipient, &keys, wire))
     }
 }
 

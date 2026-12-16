@@ -8,7 +8,7 @@ use shy_core::{
     sync::SyncStatus,
     views::{
         AlertReceipt, Change, Channel, CheckOutcome, DeviceInfo, Inbox, LinkedMessage, Member, Message,
-        MessageCursor, PendingAlerts, PrivateMembers,
+        MessageCursor, NoticeOutcome, PendingAlerts, PrivateMembers,
     },
 };
 use tokio::{sync::broadcast::error::RecvError, task::AbortHandle};
@@ -156,6 +156,20 @@ impl ShyWorkspace {
     pub async fn confirm_alerts(&self, receipts: Vec<AlertReceipt>) -> Result<(), ShyError> {
         let workspace = self.inner.clone();
         run_blocking(move || workspace.confirm_alerts(&receipts)).await
+    }
+
+    /// Judges a notice that arrived by push: show it now, sync first and
+    /// then show the saved alerts, or drop it.
+    pub async fn receive_notice(&self, wire: Vec<u8>) -> Result<NoticeOutcome, ShyError> {
+        let workspace = self.inner.clone();
+        run_blocking(move || workspace.receive_notice(&wire)).await
+    }
+
+    /// Judges a notice again once the sync it asked for couldn't run: one in
+    /// a conversation not known here shows who wrote it, without the text.
+    pub async fn receive_notice_unsynced(&self, wire: Vec<u8>) -> Result<NoticeOutcome, ShyError> {
+        let workspace = self.inner.clone();
+        run_blocking(move || workspace.receive_notice_unsynced(&wire)).await
     }
 
     /// Whether this phone can only read here yet: linked, and waiting for
