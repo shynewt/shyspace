@@ -141,7 +141,7 @@ class NoticeHandling(
         val workspaceId = workspace.workspaceId()
         val waiting = inbox.waiting(workspaceId)
         val shown = notifications.shownIn(workspaceId)
-        val after = workspace.notificationsAfterSync(waiting.map { it.wire }, shown.map { it.shown }, onScreen.channelIn(workspaceId))
+        val after = workspace.notificationsAfterSync(waiting.map { it.wire }, shown.map { it.shown }, onScreen.shownIn(workspaceId))
         val shownAsStored = notifications.apply(labelOf(workspace), shown, after)
         workspace.confirmAlerts(after.alerts.alerts.map { it.receipt })
         workspace.confirmMessageAlerts(shownAsStored)

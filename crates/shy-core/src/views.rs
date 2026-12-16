@@ -802,6 +802,16 @@ pub enum ShownCheck {
     NotYet,
 }
 
+/// The conversation on a phone's screen: a channel, or one of its threads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct OnScreen {
+    pub channel: EntityId,
+    /// The thread's first message on a thread screen; none on the
+    /// channel's own.
+    pub thread_root: Option<EntityId>,
+}
+
 /// What a phone does with its notifications after a sync, all decided by
 /// the core: it shows, updates and removes as told, then confirms the
 /// alerts.

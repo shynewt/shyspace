@@ -11,7 +11,6 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.shynewt.shyspace.notices.ConversationOnScreen
-import dev.shynewt.shyspace.notices.OpenedConversation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Rule
@@ -19,10 +18,13 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import uniffi.shy_core.OnScreen
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class OnScreenWhileInFrontTest {
+    private val general = OnScreen("general", threadRoot = null)
+
     @get:Rule
     val compose = createAndroidComposeRule<ComponentActivity>()
 
@@ -38,19 +40,19 @@ class OnScreenWhileInFrontTest {
         var isShown by mutableStateOf(true)
         compose.setContent {
             CompositionLocalProvider(LocalLifecycleOwner provides screen) {
-                if (isShown) OnScreenWhileInFront(OpenedConversation("acme", "general"), onScreen)
+                if (isShown) OnScreenWhileInFront("acme", general, onScreen)
             }
         }
         compose.waitForIdle()
-        assertEquals("general", onScreen.channelIn("acme"))
+        assertEquals(general, onScreen.shownIn("acme"))
 
         compose.runOnIdle { screen.registry.currentState = Lifecycle.State.STARTED }
-        assertNull("behind another app", onScreen.channelIn("acme"))
+        assertNull("behind another app", onScreen.shownIn("acme"))
         compose.runOnIdle { screen.registry.currentState = Lifecycle.State.RESUMED }
-        assertEquals("general", onScreen.channelIn("acme"))
+        assertEquals(general, onScreen.shownIn("acme"))
 
         isShown = false
         compose.waitForIdle()
-        assertNull("its screen gone", onScreen.channelIn("acme"))
+        assertNull("its screen gone", onScreen.shownIn("acme"))
     }
 }

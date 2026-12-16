@@ -12,7 +12,7 @@ use crate::{
     ops::now_ms,
     storage::PendingAlertRow,
     sync::alerts::{ALERT_WINDOW_MS, AlertNames, FollowedThreads},
-    views::{AlertKind, AlertReceipt, AlertSubject, MessageReceipt, PendingAlert, PendingAlerts},
+    views::{AlertKind, AlertReceipt, AlertSubject, MessageReceipt, OnScreen, PendingAlert, PendingAlerts},
 };
 
 const MAX_RETURNED_CONVERSATIONS: usize = 20;
@@ -38,12 +38,12 @@ impl Workspace {
     /// them with [`Workspace::confirm_alerts`]; until then they stay, for at
     /// most 7 days. The alert for a message in `showing`, whose notification
     /// the app reports still showing, is left out and stays until the app
-    /// confirms it with [`Workspace::confirm_message_alerts`]. Those in the
-    /// channel `on_screen` are confirmed as shown quietly instead.
+    /// confirms it with [`Workspace::confirm_message_alerts`]. Those the
+    /// screen `on_screen` shows are confirmed as shown quietly instead.
     pub(crate) fn pending_alerts_except(
         &self,
         showing: &[&str],
-        on_screen: Option<&str>,
+        on_screen: Option<&OnScreen>,
     ) -> Result<PendingAlerts> {
         let state = self.state();
         let now = now_ms()?;
@@ -93,7 +93,7 @@ impl Workspace {
         &self,
         state: &State,
         showing: &[&str],
-        on_screen: Option<&str>,
+        on_screen: Option<&OnScreen>,
         now: i64,
     ) -> Result<Vec<PendingAlert>> {
         let names = self.alert_names(state)?;
@@ -102,7 +102,7 @@ impl Workspace {
         let mut by_conversation: HashMap<(AlertKind, String), usize> = HashMap::new();
         let mut seen_on_screen = Vec::new();
         for row in state.store.pending_alert_rows(now)? {
-            if row.kind == AlertKind::Message && on_screen == Some(row.conversation.as_str()) {
+            if self.shows_on_screen(state, &row, on_screen)? {
                 seen_on_screen.push(MessageReceipt {
                     channel: row.conversation,
                     message: row.item,
@@ -167,6 +167,27 @@ impl Workspace {
                 })
             })
             .collect())
+    }
+
+    /// Whether the screen in front shows `row`'s message: a channel's screen
+    /// its top-level messages, a thread's its first message and replies.
+    fn shows_on_screen(
+        &self,
+        state: &State,
+        row: &PendingAlertRow,
+        on_screen: Option<&OnScreen>,
+    ) -> Result<bool> {
+        let Some(on_screen) = on_screen else {
+            return Ok(false);
+        };
+        if row.kind != AlertKind::Message || row.conversation != on_screen.channel {
+            return Ok(false);
+        }
+        let root = state.store.thread_root(&row.item)?;
+        Ok(match &on_screen.thread_root {
+            Some(thread) => root.as_ref() == Some(thread),
+            None => root.as_ref() == Some(&row.item),
+        })
     }
 
     /// What `row`'s alert shows now, or `None` if it no longer stands.

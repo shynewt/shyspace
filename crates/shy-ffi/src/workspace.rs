@@ -8,7 +8,7 @@ use shy_core::{
     sync::SyncStatus,
     views::{
         AlertReceipt, Change, Channel, DeviceInfo, Inbox, LinkedMessage, Member, Message, MessageCursor,
-        MessageReceipt, NoticeOutcome, NotificationsAfterSync, NotifyLevel, PrivateMembers, Shown,
+        MessageReceipt, NoticeOutcome, NotificationsAfterSync, NotifyLevel, OnScreen, PrivateMembers, Shown,
     },
 };
 use tokio::{sync::broadcast::error::RecvError, task::AbortHandle};
@@ -174,19 +174,19 @@ impl ShyWorkspace {
 
     /// After any sync, whether it ran or not, in the background or while
     /// open: `waiting` are the notices that asked for it, `shown` the
-    /// messages whose notifications still show, `on_screen` the channel in
-    /// front of the person, whose saved alerts are confirmed rather than
-    /// shown. Says which notices to show, what to do with each shown
+    /// messages whose notifications still show, `on_screen` the channel or
+    /// thread in front of the person, whose saved alerts for what it shows
+    /// are confirmed rather than shown. Says which notices to show, what to do with each shown
     /// notification, and which saved alerts to show; confirm those with
     /// `confirm_alerts`.
     pub async fn notifications_after_sync(
         &self,
         waiting: Vec<Vec<u8>>,
         shown: Vec<Shown>,
-        on_screen: Option<String>,
+        on_screen: Option<OnScreen>,
     ) -> Result<NotificationsAfterSync, ShyError> {
         let workspace = self.inner.clone();
-        run_blocking(move || workspace.notifications_after_sync(&waiting, &shown, on_screen.as_deref())).await
+        run_blocking(move || workspace.notifications_after_sync(&waiting, &shown, on_screen.as_ref())).await
     }
 
     /// Starts a new registration for notices, with new keys, and returns

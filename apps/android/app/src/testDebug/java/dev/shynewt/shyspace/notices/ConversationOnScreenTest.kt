@@ -3,30 +3,32 @@ package dev.shynewt.shyspace.notices
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import uniffi.shy_core.OnScreen
 
 class ConversationOnScreenTest {
-    private val general = OpenedConversation("acme", "general")
+    private val general = OnScreen("general", threadRoot = null)
+    private val plan = OnScreen("general", threadRoot = "plan")
 
     @Test
     fun aConversationIsOnScreenInItsOwnWorkspaceUntilItsScreenHides() {
         val onScreen = ConversationOnScreen()
 
-        val showing = onScreen.show(general)
+        val showing = onScreen.show("acme", general)
 
-        assertEquals("general", onScreen.channelIn("acme"))
-        assertNull(onScreen.channelIn("globex"))
+        assertEquals(general, onScreen.shownIn("acme"))
+        assertNull(onScreen.shownIn("globex"))
         onScreen.hide(showing)
-        assertNull(onScreen.channelIn("acme"))
+        assertNull(onScreen.shownIn("acme"))
     }
 
     @Test
     fun aScreenThatHidesAfterTheNextOneShowedLeavesThatOneOnScreen() {
         val onScreen = ConversationOnScreen()
-        val channel = onScreen.show(general)
+        val channel = onScreen.show("acme", general)
 
-        onScreen.show(general)
+        onScreen.show("acme", plan)
         onScreen.hide(channel)
 
-        assertEquals("its thread is still in front", "general", onScreen.channelIn("acme"))
+        assertEquals("its thread is still in front", plan, onScreen.shownIn("acme"))
     }
 }

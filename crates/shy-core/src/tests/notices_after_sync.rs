@@ -10,15 +10,44 @@ use super::{
     support::*,
 };
 use crate::{
+    Workspace,
     notices::format::{Notice, Reason},
     ops::now_ms,
     views::{
-        AlertReceipt, AlertSubject, MessageReceipt, NoticeOutcome, NotificationsAfterSync, PendingAlert,
-        ShownCheck,
+        AlertReceipt, AlertSubject, MessageReceipt, NoticeOutcome, NotificationsAfterSync, OnScreen,
+        PendingAlert, ShownCheck,
     },
 };
 
 const MINUTE_MS: i64 = 60 * 1000;
+
+fn channel_on_screen(channel: &str) -> OnScreen {
+    OnScreen {
+        channel: channel.to_owned(),
+        thread_root: None,
+    }
+}
+
+fn thread_on_screen(channel: &str, root: &str) -> OnScreen {
+    OnScreen {
+        channel: channel.to_owned(),
+        thread_root: Some(root.to_owned()),
+    }
+}
+
+/// Each alert's newest message, and how many more it folds in.
+fn alerted_with_more(after: &NotificationsAfterSync) -> Vec<(String, u32)> {
+    alerted_messages(after)
+        .into_iter()
+        .zip(after.alerts.alerts.iter().map(|alert| alert.more))
+        .collect()
+}
+
+/// Shows and confirms every alert waiting, so only later ones count.
+fn confirm_every_alert(member: &Workspace) {
+    let after = member.notifications_after_sync(&[], &[], None).unwrap();
+    member.confirm_alerts(&receipts_of(&after)).unwrap();
+}
 
 fn alerted_messages(after: &NotificationsAfterSync) -> Vec<String> {
     after
@@ -349,11 +378,57 @@ async fn the_channel_on_screen_shows_no_alerts_now_or_later() {
         .unwrap();
     sync_all(&[&admin, &bob]).await;
 
-    let on_screen = bob.notifications_after_sync(&[], &[], Some(&dm)).unwrap();
+    let on_screen = bob
+        .notifications_after_sync(&[], &[], Some(&channel_on_screen(&dm)))
+        .unwrap();
     let after = bob.notifications_after_sync(&[], &[], None).unwrap();
 
     assert_eq!(alerted_messages(&on_screen), vec![standup.clone()]);
     assert_eq!(alerted_messages(&after), vec![standup]);
+}
+
+/// A thread on screen leaves out its own messages only: the channel's
+/// other messages still alert, now and later.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_on_screen_shows_no_alerts_for_its_replies_now_or_later() {
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    let general = channel_id(&admin, "general");
+    let plan = admin.send_message(&general, "plan", None).unwrap();
+    sync_all(&[&admin, &bob]).await;
+    confirm_every_alert(&bob);
+    admin.send_message(&general, "on it", Some(plan.clone())).unwrap();
+    let news = admin.send_message(&general, "news", None).unwrap();
+    sync_all(&[&admin, &bob]).await;
+
+    let in_thread = bob
+        .notifications_after_sync(&[], &[], Some(&thread_on_screen(&general, &plan)))
+        .unwrap();
+    let after = bob.notifications_after_sync(&[], &[], None).unwrap();
+
+    assert_eq!(alerted_with_more(&in_thread), vec![(news.clone(), 0)]);
+    assert_eq!(alerted_with_more(&after), vec![(news, 0)]);
+}
+
+/// The channel on screen leaves out its top-level messages only: a reply
+/// in one of its threads, which shows only in the thread, still alerts.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_channel_on_screen_still_alerts_for_replies_in_its_threads() {
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    let general = channel_id(&admin, "general");
+    let plan = admin.send_message(&general, "plan", None).unwrap();
+    sync_all(&[&admin, &bob]).await;
+    confirm_every_alert(&bob);
+    admin.send_message(&general, "news", None).unwrap();
+    let reply = admin.send_message(&general, "on it", Some(plan)).unwrap();
+    sync_all(&[&admin, &bob]).await;
+
+    let in_channel = bob
+        .notifications_after_sync(&[], &[], Some(&channel_on_screen(&general)))
+        .unwrap();
+    let after = bob.notifications_after_sync(&[], &[], None).unwrap();
+
+    assert_eq!(alerted_with_more(&in_channel), vec![(reply.clone(), 0)]);
+    assert_eq!(alerted_with_more(&after), vec![(reply, 0)]);
 }
 
 /// Nothing sounded for the channel on screen, so a notice right after
@@ -365,7 +440,8 @@ async fn alerts_left_out_on_screen_dont_quiet_the_next_notice() {
     let dm = admin.open_dm(&[bob.my_id()]).unwrap();
     admin.send_message(&dm, "lunch?", None).unwrap();
     sync_all(&[&admin, &bob]).await;
-    bob.notifications_after_sync(&[], &[], Some(&dm)).unwrap();
+    bob.notifications_after_sync(&[], &[], Some(&channel_on_screen(&dm)))
+        .unwrap();
     let next = admin.send_message(&dm, "at noon", None).unwrap();
     let notice = notice_of_last(&admin, &dm, &next, Reason::Dm);
 

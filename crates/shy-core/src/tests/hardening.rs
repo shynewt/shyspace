@@ -2994,6 +2994,44 @@ async fn a_reply_to_another_channel_shows_where_it_was_sent() {
     );
 }
 
+/// A reply naming a root in another channel shows in its own channel, so
+/// the root's thread on screen neither hides it nor takes its sound.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_naming_a_root_elsewhere_still_alerts_under_that_roots_thread() {
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    let general = channel_id(&admin, "general");
+    let other = bob.create_channel("other").unwrap();
+    let elsewhere = bob.send_message(&other, "over here", None).unwrap();
+    sync_all(&[&admin, &bob]).await;
+    let mention = crate::mentions::member_link("Ada", &admin.my_id());
+    let reply = crate::ops::new_owned_id(&bob.me());
+    admin
+        .receive(Forger::new(&bob).seal(Op::Message {
+            id: reply.clone(),
+            channel: general.clone(),
+            text: format!("{mention} across channels"),
+            reply_to: Some(elsewhere.clone()),
+        }))
+        .unwrap();
+    let root_on_screen = crate::views::OnScreen {
+        channel: other,
+        thread_root: Some(elsewhere),
+    };
+
+    let after = admin
+        .notifications_after_sync(&[], &[], Some(&root_on_screen))
+        .unwrap();
+
+    let [alert] = after.alerts.alerts.as_slice() else {
+        panic!("only the reply alerts: {after:?}");
+    };
+    assert!(
+        matches!(&alert.subject, crate::views::AlertSubject::Message { message, .. } if *message == reply),
+        "{alert:?}"
+    );
+    assert!(alert.is_loud);
+}
+
 /// Times come from their authors; arithmetic on extreme ones must not
 /// overflow (a debug build would panic while holding the state lock).
 #[tokio::test(flavor = "multi_thread")]

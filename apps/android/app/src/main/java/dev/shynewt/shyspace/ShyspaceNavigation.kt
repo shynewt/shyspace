@@ -24,10 +24,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
 import androidx.navigation3.runtime.entryProvider
-import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
-import androidx.navigation3.ui.NavDisplay
 import dev.shynewt.shyspace.core.ShyCore
 import dev.shynewt.shyspace.features.activity.ActivityScreen
 import dev.shynewt.shyspace.features.activity.ActivityViewModel
@@ -48,8 +45,6 @@ import dev.shynewt.shyspace.features.settings.YouScreen
 import dev.shynewt.shyspace.features.notices.GetNtfyCard
 import dev.shynewt.shyspace.features.notices.NoticeScreens
 import dev.shynewt.shyspace.features.notices.NotificationsSection
-import dev.shynewt.shyspace.features.notices.OnScreenWhileInFront
-import dev.shynewt.shyspace.notices.OpenedConversation
 import dev.shynewt.shyspace.notices.PushStatus
 import androidx.navigation3.ui.NavDisplay.popTransitionSpec
 import androidx.navigation3.ui.NavDisplay.predictivePopTransitionSpec
@@ -151,16 +146,11 @@ fun ShyspaceNavigation(core: ShyCore, settings: AppSettings, linkKeeper: LinkKee
         MainTabBar(selected, activityCount = activityState.attentionCount, onSelect = { tabs.select(it) })
     }
     ScreenHost(lastInput) {
-        NavDisplay(
+        AppNavDisplay(
             backStack = backStack,
+            lastInput = lastInput,
             onBack = tabs::back,
-            transitionSpec = { openMotion(lastInput) },
-            popTransitionSpec = { closeMotion(lastInput) },
-            predictivePopTransitionSpec = { predictiveBackMotion() },
-            entryDecorators = listOf(
-                rememberSaveableStateHolderNavEntryDecorator(),
-                rememberViewModelStoreNavEntryDecorator(),
-            ),
+            onScreen = notices.onScreen,
             entryProvider = entryProvider {
                 entry<Route.Home> {
                     HomeScreen(
@@ -237,7 +227,6 @@ fun ShyspaceNavigation(core: ShyCore, settings: AppSettings, linkKeeper: LinkKee
                     }
                     val state by channel.state.collectAsStateWithLifecycle()
                     LaunchedEffect(route) { notices.onConversationOpened(route.workspaceId, route.channelId) }
-                    OnScreenWhileInFront(OpenedConversation(route.workspaceId, route.channelId), notices.onScreen)
                     // Opened from a notification, the route has no title: the core's channel names it.
                     val title = route.title.ifEmpty { state.channel?.let { channelTitle(it, state.people) }.orEmpty() }
                     ChannelScreen(
@@ -259,7 +248,6 @@ fun ShyspaceNavigation(core: ShyCore, settings: AppSettings, linkKeeper: LinkKee
                         ThreadViewModel(core, route.workspaceId, route.channelId, route.rootId)
                     }
                     val state by thread.state.collectAsStateWithLifecycle()
-                    OnScreenWhileInFront(OpenedConversation(route.workspaceId, route.channelId), notices.onScreen)
                     ThreadScreen(
                         channelTitle = route.channelTitle,
                         state = state,
