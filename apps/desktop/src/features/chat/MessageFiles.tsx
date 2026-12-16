@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import type { FileInfo } from "../../lib/api";
-import { formatSize, mayShowInline, useFileImage } from "../../lib/files";
+import { formatSize, type LoadedImage, mayShowInline, useFileImage } from "../../lib/files";
 import { useContextMenu } from "../../lib/useContextMenu";
 import { ContextMenu, cx } from "../../ui";
 import { FileActions } from "../files/FileActions";
@@ -26,7 +26,7 @@ function InlineImage({ file }: { file: FileInfo }) {
   const image = useFileImage(file);
   const [isViewing, setViewing] = useState(false);
   const [isMenuOpen, setMenuOpen] = useState(false);
-  if (image.status === "not-an-image" || image.status === "failed") return <FileCard file={file} />;
+  if (image.status === "not-an-image" || image.status === "failed") return <FileCard file={file} image={image} />;
   return (
     <figure className="group/file relative max-w-card overflow-hidden rounded-xl border border-line bg-surface-2">
       {image.status === "shown" ? (
@@ -65,7 +65,7 @@ function InlineImage({ file }: { file: FileInfo }) {
 }
 
 /** A file that isn't shown inline: its kind, name and size. A click opens it; right-click opens its menu. */
-function FileCard({ file }: { file: FileInfo }) {
+function FileCard({ file, image = { status: "none" } }: { file: FileInfo; image?: LoadedImage }) {
   const [isViewing, setViewing] = useState(false);
   const [isMenuOpen, setMenuOpen] = useState(false);
   const card = useRef<HTMLDivElement>(null);
@@ -95,13 +95,7 @@ function FileCard({ file }: { file: FileInfo }) {
       <div className={cx("flex shrink-0", HOVER_ACTIONS, isMenuOpen && "opacity-100")}>
         <FileActions file={file} hasShowInPlace={false} isMenuOpen={isMenuOpen} onMenuOpenChange={setMenuOpen} />
       </div>
-      <FilePreview
-        file={file}
-        image={{ status: "none" }}
-        open={isViewing}
-        onOpenChange={setViewing}
-        hasShowInPlace={false}
-      />
+      <FilePreview file={file} image={image} open={isViewing} onOpenChange={setViewing} hasShowInPlace={false} />
     </div>
   );
 }

@@ -27,6 +27,9 @@ export type FilesContext = {
 
 type StoredFile = FileInfo & { bytes: number[] };
 
+/** What the core says when asked to open a file shared from a newer version. */
+const FROM_A_NEWER_VERSION = "This file was shared from a newer version of shyspace. Update shyspace to open it.";
+
 /** A 1×1 PNG, the smallest real image the app will show. */
 export const TINY_PNG = [
   137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137,
@@ -39,6 +42,8 @@ export class FakeFiles {
   private staged = new Map<string, FileForTest>();
   private files: StoredFile[] = [];
   private pictures = new Map<string, number[]>();
+  /** Files shared from a newer version: listed, but they don't open. */
+  private fromNewerVersions = new Set<string>();
   private nextToken = 0;
   /** What the next `pick_files` returns, as if the person picked them. */
   pickNext: FileForTest[] = [];
@@ -94,7 +99,7 @@ export class FakeFiles {
           argument(args, "tokens") as string[],
         );
       case "file_bytes":
-        return new Uint8Array(this.find(requireString(args, "file")).bytes).buffer;
+        return new Uint8Array(this.opened(this.find(requireString(args, "file"))).bytes).buffer;
       case "share_page_file": {
         const share = () => this.shareInPage(requireString(args, "page"), requireString(args, "token"));
         if (!this.holdNextShare) return share();
@@ -106,12 +111,14 @@ export class FakeFiles {
       case "page_files":
         return this.filesOfPage(requireString(args, "page")).map((file) => this.present(file));
       case "page_file_bytes":
-        return new Uint8Array(this.findInPage(requireString(args, "page"), requireString(args, "file")).bytes).buffer;
+        return new Uint8Array(
+          this.opened(this.findInPage(requireString(args, "page"), requireString(args, "file"))).bytes,
+        ).buffer;
       case "save_page_file":
-        this.saved.push(this.findInPage(requireString(args, "page"), requireString(args, "file")).id);
+        this.saved.push(this.opened(this.findInPage(requireString(args, "page"), requireString(args, "file"))).id);
         return true;
       case "save_file":
-        this.saved.push(this.find(requireString(args, "file")).id);
+        this.saved.push(this.opened(this.find(requireString(args, "file"))).id);
         return true;
       case "delete_file":
         return this.delete(requireString(args, "file"));
@@ -176,6 +183,13 @@ export class FakeFiles {
     const id = ownedId(author);
     this.files.push(this.stored(id, author, channel, message, file));
     this.context.notify({ kind: "messages", channel });
+    return id;
+  }
+
+  /** A file someone shared with a new message from a newer version of the app. */
+  receiveFromNewerVersion(author: string, message: string, file: FileForTest): string {
+    const id = this.receive(author, message, file);
+    this.fromNewerVersions.add(id);
     return id;
   }
 
@@ -297,6 +311,12 @@ export class FakeFiles {
     file.name = name.trim();
     this.context.notify(this.changeFor(file));
     return null;
+  }
+
+  /** Like the core: a file from a newer version is refused, asking for an update. */
+  private opened(file: StoredFile): StoredFile {
+    if (this.fromNewerVersions.has(file.id)) throw new Error(FROM_A_NEWER_VERSION);
+    return file;
   }
 
   private find(id: string): StoredFile {

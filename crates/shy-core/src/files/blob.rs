@@ -54,21 +54,32 @@ impl std::fmt::Debug for BlobRef {
 }
 
 impl BlobRef {
-    /// Whether a reference from someone else is well formed: a format this
-    /// version reads, a real id, and exactly one hash per piece.
+    /// Whether a reference from someone else is well formed: a real id, a
+    /// size within bounds and, in this version's format, exactly one hash
+    /// per piece. One in a newer format passes with only its id and size
+    /// checked, so it is kept for after an update.
     pub fn check(&self) -> Result<()> {
-        ensure!(self.format == FORMAT, "unknown file format {}", self.format);
+        ensure!(self.format >= FORMAT, "unknown file format {}", self.format);
         ensure!(is_blob_id(&self.id), "malformed file id");
+        ensure!(self.size <= MAX_RECEIVED_SIZE, "file too large");
+        if self.is_newer() {
+            return Ok(());
+        }
         ensure!(
             (MIN_CHUNK_SIZE..=MAX_CHUNK_SIZE).contains(&self.chunk_size),
             "file piece size out of range"
         );
-        ensure!(self.size <= MAX_RECEIVED_SIZE, "file too large");
         ensure!(
             u64::try_from(self.chunk_hashes.len())? == chunk_count(self.size, self.chunk_size),
             "file piece count doesn't match its size"
         );
         Ok(())
+    }
+
+    /// Whether a newer version of shyspace wrote this reference: it is kept,
+    /// but this version can't open it.
+    pub fn is_newer(&self) -> bool {
+        self.format > FORMAT
     }
 
     pub fn chunk_count(&self) -> u32 {
@@ -298,9 +309,6 @@ mod tests {
         let mut odd_size = blob.clone();
         odd_size.chunk_size = 3;
         assert!(odd_size.check().is_err());
-        let mut newer = blob.clone();
-        newer.format = 2;
-        assert!(newer.check().is_err());
         let mut bad_id = blob.clone();
         bad_id.id = "../../ops".into();
         assert!(bad_id.check().is_err());
@@ -309,6 +317,31 @@ mod tests {
         huge.size = MAX_RECEIVED_SIZE + 1;
         huge.chunk_hashes = vec![[0; 32]; huge.size.div_ceil(u64::from(MAX_CHUNK_SIZE)) as usize];
         assert!(huge.check().is_err());
+    }
+
+    /// A later version may change how pieces are laid out, so a newer
+    /// reference passes without the checks that only fit this one; its id
+    /// and size are still bounded.
+    #[test]
+    fn a_newer_reference_keeps_only_its_id_and_size_checked() {
+        let (blob, _) = sealed(&two_and_a_bit_pieces());
+        let mut newer = blob.clone();
+        newer.format = FORMAT + 1;
+        newer.chunk_size = 3;
+        newer.chunk_hashes.clear();
+        newer.check().unwrap();
+        assert!(newer.is_newer());
+        assert!(!blob.is_newer());
+
+        let mut bad_id = newer.clone();
+        bad_id.id = "../../ops".into();
+        assert!(bad_id.check().is_err());
+        let mut huge = newer;
+        huge.size = MAX_RECEIVED_SIZE + 1;
+        assert!(huge.check().is_err());
+        let mut unknown = blob;
+        unknown.format = 0;
+        assert!(unknown.check().is_err());
     }
 
     #[test]

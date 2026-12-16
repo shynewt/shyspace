@@ -376,6 +376,21 @@ test("a text file opens as plain text, and markdown opens formatted", async ({ p
   await expect(notes.locator("strong", { hasText: "Ship" })).toBeVisible();
 });
 
+test("a file shared from a newer version asks for an update when opened", async ({ page }) => {
+  await page.evaluate((png) => {
+    const grace = window.fake.addMember("Grace");
+    const message = window.fake.receiveMessage(grace, "general", "From a newer app");
+    window.fake.files.receiveFromNewerVersion(grace, message, { name: "plan.md", type: "text/markdown", bytes: [35] });
+    window.fake.files.receiveFromNewerVersion(grace, message, { name: "photo.png", type: "image/png", bytes: png });
+  }, PNG);
+
+  await page.getByRole("button", { name: "View plan.md" }).click();
+  await expect(page.getByRole("dialog", { name: "plan.md" }).getByText("Update shyspace to open it.")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "View photo.png" }).click();
+  await expect(page.getByRole("dialog", { name: "photo.png" }).getByText("Update shyspace to open it.")).toBeVisible();
+});
+
 test("a file named like text but holding binary says so instead of showing garbage", async ({ page }) => {
   await page.evaluate(() => {
     const grace = window.fake.addMember("Grace");

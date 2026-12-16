@@ -8,7 +8,7 @@ import { useMember, useMemberNames } from "../../lib/members";
 import { looksLikePdf, mayPreviewAsPdf } from "../../lib/pdfPreview";
 import { displayName } from "../../lib/people";
 import { decodeText, isMarkdownFile, mayPreviewAsText } from "../../lib/textPreview";
-import { reportError, showToast } from "../../lib/toast";
+import { errorMessage, reportError, showToast } from "../../lib/toast";
 import { linkedMessageView, useWorkspace, type View } from "../../lib/workspace";
 import { Button, ContextMenu, Dialog, IconButton, type MenuAction, RelativeTime } from "../../ui";
 import { ChannelName } from "../private/ChannelName";
@@ -28,6 +28,7 @@ type ViewerProps = {
 /** A file shown large over the app, in the way that suits it: an image, a PDF's pages, text, or a note that it can't be shown. */
 export function FilePreview({ image, ...props }: ViewerProps & { image: LoadedImage }) {
   if (image.status === "shown") return <ImageViewer {...props} url={image.url} />;
+  if (image.status === "failed") return <FailedViewer {...props} reason={image.reason} />;
   if (mayPreviewAsPdf(props.file)) return <PdfViewer {...props} />;
   if (mayPreviewAsText(props.file)) return <TextViewer {...props} />;
   return <NoPreviewViewer {...props} />;
@@ -114,7 +115,10 @@ function ImageViewer({ url, ...props }: ViewerProps & { url: string }) {
   );
 }
 
-type LoadedText = { status: "loading" } | { status: "shown"; text: string } | { status: "not-text" | "failed" };
+type LoadedText =
+  | { status: "loading" | "not-text" }
+  | { status: "shown"; text: string }
+  | { status: "failed"; reason: string };
 
 /** A text file, read when opened: markdown formatted (never as HTML), anything else as plain text. */
 function TextViewer(props: ViewerProps) {
@@ -138,7 +142,7 @@ function TextViewer(props: ViewerProps) {
         const text = decodeText(bytes);
         setLoaded(text === null ? { status: "not-text" } : { status: "shown", text });
       },
-      () => isCurrent && setLoaded({ status: "failed" }),
+      (error: unknown) => isCurrent && setLoaded({ status: "failed", reason: errorMessage(error) }),
     );
     return () => {
       isCurrent = false;
@@ -149,7 +153,7 @@ function TextViewer(props: ViewerProps) {
     <FileViewer {...props}>
       <div className="bg-bg px-5 py-4">
         {loaded.status === "loading" && <p className="text-sm text-muted">Opening…</p>}
-        {loaded.status === "failed" && <p className="text-sm text-danger-text">This file couldn't be opened.</p>}
+        {loaded.status === "failed" && <CouldNotOpen reason={loaded.reason} />}
         {loaded.status === "not-text" && (
           <p className="text-sm text-muted">This isn't readable as text. Save it to open it with another app.</p>
         )}
@@ -180,7 +184,10 @@ function TextViewer(props: ViewerProps) {
   );
 }
 
-type LoadedPdf = { status: "loading" } | { status: "shown"; bytes: Uint8Array } | { status: "not-pdf" | "failed" };
+type LoadedPdf =
+  | { status: "loading" | "not-pdf" }
+  | { status: "shown"; bytes: Uint8Array }
+  | { status: "failed"; reason: string };
 
 /** A PDF, read when opened and drawn page by page. */
 function PdfViewer(props: ViewerProps) {
@@ -192,7 +199,7 @@ function PdfViewer(props: ViewerProps) {
     setLoaded({ status: "loading" });
     api.fileBytes(file.id).then(
       (bytes) => isCurrent && setLoaded(looksLikePdf(bytes) ? { status: "shown", bytes } : { status: "not-pdf" }),
-      () => isCurrent && setLoaded({ status: "failed" }),
+      (error: unknown) => isCurrent && setLoaded({ status: "failed", reason: errorMessage(error) }),
     );
     return () => {
       isCurrent = false;
@@ -203,13 +210,33 @@ function PdfViewer(props: ViewerProps) {
     <FileViewer {...props}>
       <div className="bg-surface-2 p-4">
         {loaded.status === "loading" && <p className="text-sm text-muted">Opening…</p>}
-        {loaded.status === "failed" && <p className="text-sm text-danger-text">This file couldn't be opened.</p>}
+        {loaded.status === "failed" && <CouldNotOpen reason={loaded.reason} />}
         {loaded.status === "not-pdf" && (
           <p className="text-sm text-muted">This isn't a PDF. Save it to open it with another app.</p>
         )}
         {loaded.status === "shown" && <PdfPages bytes={loaded.bytes} name={file.name} />}
       </div>
     </FileViewer>
+  );
+}
+
+/** A file whose bytes couldn't be read, and why: from a newer version, say, or out of reach. */
+function FailedViewer({ reason, ...props }: ViewerProps & { reason: string }) {
+  return (
+    <FileViewer {...props}>
+      <div className="bg-bg px-5 py-4">
+        <CouldNotOpen reason={reason} />
+      </div>
+    </FileViewer>
+  );
+}
+
+function CouldNotOpen({ reason }: { reason: string }) {
+  return (
+    <div className="flex flex-col gap-1 text-sm">
+      <p className="text-danger-text">This file couldn't be opened.</p>
+      <p className="text-muted">{reason}</p>
+    </div>
   );
 }
 

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type FileInfo, type StagedFile, shownWorkspaceId } from "./api";
 import { showableImageType } from "./imageHeaders";
+import { errorMessage } from "./toast";
 
 /**
  * Images up to this size load and show by themselves; bigger ones are a card
@@ -20,9 +21,9 @@ export function formatSize(bytes: number): string {
 }
 
 export type LoadedImage =
-  | { status: "none" | "loading" }
+  | { status: "none" | "loading" | "not-an-image" }
   | { status: "shown"; url: string }
-  | { status: "not-an-image" | "failed" };
+  | { status: "failed"; reason: string };
 
 /** Where an image's bytes come from; `key` changes when they do. */
 export type ImageSource = { key: string; load: () => Promise<Uint8Array> };
@@ -47,7 +48,7 @@ export function useImage(source: ImageSource | null): LoadedImage {
         url = URL.createObjectURL(new Blob([bytes as BlobPart], { type }));
         setImage({ status: "shown", url });
       },
-      () => isCurrent && setImage({ status: "failed" }),
+      (error: unknown) => isCurrent && setImage({ status: "failed", reason: errorMessage(error) }),
     );
     return () => {
       isCurrent = false;

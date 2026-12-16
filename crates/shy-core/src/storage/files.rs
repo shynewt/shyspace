@@ -290,7 +290,8 @@ impl Store {
     }
 
     /// A person's picture, the newest any of their devices set, with the
-    /// device whose blob it is. `member` may be any of their devices.
+    /// device whose blob it is. `member` may be any of their devices. One
+    /// from a newer version is kept but not shown.
     pub fn person_picture(&self, member: &PublicKey) -> Result<Option<(PublicKey, BlobRef)>> {
         let person = self.person_of(member)?;
         let newest: Option<Vec<u8>> = self
@@ -309,13 +310,19 @@ impl Store {
         let Some(picture) = self.profile_picture(&device)? else {
             return Ok(None);
         };
+        if picture.is_newer() {
+            return Ok(None);
+        }
         Ok(Some((to_public_key(device)?, picture)))
     }
 
+    /// The icon this version can show; one from a newer version is kept but
+    /// not shown.
     pub fn workspace_icon(&self) -> Result<Option<BlobRef>> {
         Ok(self
             .kept_picture(PictureSlot::Workspace)?
-            .and_then(|(picture, _)| picture))
+            .and_then(|(picture, _)| picture)
+            .filter(|picture| !picture.is_newer()))
     }
 
     fn kept_picture(&self, slot: PictureSlot<'_>) -> Result<Option<(Option<BlobRef>, u64)>> {

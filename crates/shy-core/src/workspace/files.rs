@@ -579,6 +579,13 @@ async fn read_blob_into(
     blob: &BlobRef,
     output: &mut impl Write,
 ) -> Result<()> {
+    ensure!(
+        !blob.is_newer(),
+        "This file was shared from a newer version of shyspace. Update shyspace to open it."
+    );
+    // Kept while newer, its piece rules were never checked.
+    blob.check()
+        .context("This file can't be opened: the details shared with it don't check out.")?;
     let cached = BlobKey::new(author, &blob.id)?;
     for index in 0..blob.chunk_count() {
         let opened = match cache.read_chunk(&cached, index)? {

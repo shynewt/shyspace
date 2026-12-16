@@ -133,6 +133,115 @@ async fn a_malformed_file_reference_is_skipped_and_later_ops_still_apply() {
     );
 }
 
+/// A file shared from a newer version is kept and listed, so it opens once
+/// this device updates; until then opening it asks for the update.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_in_a_newer_format_is_listed_and_asks_for_an_update() {
+    let (_root, bucket, admin, bob) = admin_and_bob().await;
+    let general = channel_id(&admin, "general");
+    let Op::File { mut file } = forged_file(&bob, &bucket, new_owned_id(&bob.me()), &general).await else {
+        unreachable!()
+    };
+    file.blob.format += 1;
+    file.blob.chunk_hashes.clear();
+    let mut forger = Forger::new(&bob);
+    admin
+        .receive(forger.seal(Op::File { file: file.clone() }))
+        .unwrap();
+    admin.sync().await;
+
+    assert_eq!(
+        admin
+            .files()
+            .unwrap()
+            .iter()
+            .map(|shown| shown.id.clone())
+            .collect::<Vec<_>>(),
+        vec![file.id.clone()]
+    );
+    let refused = admin.file_bytes(&file.id).await.unwrap_err();
+    assert!(
+        refused.to_string().contains("Update shyspace to open it"),
+        "{refused:#}"
+    );
+    let destination = tempfile::tempdir().unwrap();
+    let saved = admin
+        .save_file(&file.id, &destination.path().join("saved.txt"))
+        .await;
+    assert!(saved.is_err());
+}
+
+/// A reference kept while in a newer format was checked only for its id and
+/// size, so once this version reads that format it is checked in full
+/// before anything opens. Here one is kept with a piece size no format
+/// allows, then read as it would be after an update.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_kept_from_a_newer_version_is_checked_in_full_before_it_opens() {
+    let (_root, bucket, admin, bob) = admin_and_bob().await;
+    let general = channel_id(&admin, "general");
+    let Op::File { mut file } = forged_file(&bob, &bucket, new_owned_id(&bob.me()), &general).await else {
+        unreachable!()
+    };
+    file.blob.format += 1;
+    file.blob.chunk_size = 0;
+    let mut forger = Forger::new(&bob);
+    admin
+        .receive(forger.seal(Op::File { file: file.clone() }))
+        .unwrap();
+    admin.sync().await;
+    assert!(admin.files().unwrap().iter().any(|shown| shown.id == file.id));
+
+    file.blob.format -= 1;
+    let after_update = hex::encode(postcard::to_stdvec(&file.blob).unwrap());
+    admin.state().store.execute_for_test(&format!(
+        "UPDATE files SET blob = x'{after_update}' WHERE id = '{}'",
+        file.id
+    ));
+
+    let refused = admin.file_bytes(&file.id).await.unwrap_err();
+    assert!(
+        refused.to_string().contains("This file can't be opened"),
+        "{refused:#}"
+    );
+    assert!(
+        format!("{refused:#}").contains("file piece size out of range"),
+        "{refused:#}"
+    );
+}
+
+/// A picture from a newer version is kept for after an update, but not shown
+/// meanwhile: neither a member's nor the workspace's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picture_in_a_newer_format_is_kept_but_not_shown() {
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    let content = b"a picture from later";
+    let mut newer = blob::seal(&mut &content[..], content.len() as u64, |_, _, _| Ok(())).unwrap();
+    newer.format += 1;
+    admin
+        .receive(Forger::new(&bob).seal(Op::ProfilePicture {
+            picture: Some(newer.clone()),
+        }))
+        .unwrap();
+    bob.receive(Forger::new(&admin).seal(Op::WorkspaceIcon {
+        picture: Some(newer.clone()),
+    }))
+    .unwrap();
+    sync_all(&[&admin, &bob]).await;
+
+    let kept = admin.state().store.profile_picture(bob.me().as_bytes()).unwrap();
+    assert_eq!(kept.map(|picture| picture.id), Some(newer.id));
+    assert!(
+        !admin
+            .members()
+            .unwrap()
+            .iter()
+            .any(|member| member.id == bob.my_id() && member.picture.is_some())
+    );
+    assert_eq!(admin.profile_picture(&bob.me()).await.unwrap(), None);
+    assert_eq!(bob.workspace_icon_id().unwrap(), None);
+    assert_eq!(bob.workspace_icon().await.unwrap(), None);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hostile_file_name_is_cleaned_before_anyone_sees_it() {
     let (_root, bucket, admin, bob) = admin_and_bob().await;
