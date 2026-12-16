@@ -685,7 +685,10 @@ async fn ensure_snapshot_is_current(bucket: &Bucket, kit: &RecoveryKit, epoch: u
 
 #[cfg(test)]
 mod tests {
+    use iroh::SecretKey;
+
     use super::*;
+    use crate::signing::SigningKeys;
 
     #[test]
     fn snapshots_open_only_with_their_kit_and_workspace() {
@@ -781,5 +784,46 @@ mod tests {
             refused.to_string().contains("doesn't match this kit"),
             "{refused:#}"
         );
+    }
+
+    fn stored_kit_bucket() -> BucketConfig {
+        BucketConfig {
+            endpoint: "https://bucket.example".into(),
+            region: "auto".into(),
+            bucket: "workspace-bucket".into(),
+            access_key_id: "access-key".into(),
+            secret_access_key: "secret-key".into(),
+        }
+    }
+
+    /// A kit made once and kept: people keep theirs for years, so every
+    /// later version must read it the same way.
+    #[test]
+    fn a_stored_kit_keeps_reading() {
+        let kit = RecoveryKit::decode(include_str!("recovery/kit_v3.txt")).unwrap();
+        let admin = SigningKeys::derive(&SecretKey::from_bytes(&[3; 32])).unwrap();
+        assert_eq!(kit.workspace_id, "workspace-1");
+        assert_eq!(kit.admin_signer(), admin.signer_id());
+        assert_eq!(kit.bucket, stored_kit_bucket());
+        assert_eq!(kit.recovery_key, [9; 32]);
+    }
+
+    /// Writes the stored kit's file. Run by hand only, once per kit version.
+    #[test]
+    #[ignore = "writes the stored kit's file"]
+    fn write_the_stored_kit() {
+        let admin = SigningKeys::derive(&SecretKey::from_bytes(&[3; 32])).unwrap();
+        let kit = RecoveryKit {
+            workspace_id: "workspace-1".into(),
+            admin: admin.signer_id().ed25519,
+            admin_key_hash: admin.signer_id().key_hash,
+            bucket: stored_kit_bucket(),
+            recovery_key: [9; 32],
+        };
+        std::fs::write(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/src/membership/recovery/kit_v3.txt"),
+            kit.encode().unwrap().as_str(),
+        )
+        .unwrap();
     }
 }

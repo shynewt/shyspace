@@ -1,12 +1,22 @@
 //! Ops too large for their kind: refused without keeping their content, and
 //! never holding up their author's later ops.
 
+use iroh::{Endpoint, SecretKey, endpoint::presets};
+
 use super::support::*;
 use crate::{
     Workspace,
+    membership::{
+        device::DeviceCertificate,
+        device_change::{DeviceChange, MAX_KEY_PACKAGE_BYTES},
+        invite::JoinRequest,
+        link::LinkedDevice,
+        mls::{Mls, binding_by},
+        request_seal::seal_request,
+    },
     ops::{
-        Envelope, MAX_ID_CHARS, MAX_MESSAGE_CHARS, MAX_OP_BYTES, MAX_PAGE_UPDATE_BYTES, Op, SignatureKind,
-        new_owned_id,
+        Envelope, MAX_ID_CHARS, MAX_MESSAGE_CHARS, MAX_OP_BYTES, MAX_PAGE_UPDATE_BYTES,
+        MAX_PROFILE_NAME_CHARS, Op, SignatureKind, new_owned_id,
     },
     pages::Edit,
     private::{
@@ -14,6 +24,8 @@ use crate::{
         ids::MAX_DM_MEMBERS,
         ops::{GrantBody, MAX_KEYS_PER_GRANT, MAX_WRAPS_PER_GRANT},
     },
+    storage::TEST_DB_KEY,
+    transport::{bucket::MAX_INVITE_REQUEST_BYTES, gossip::Net},
 };
 
 fn message(author: &Workspace, channel: &str, text: String) -> Op {
@@ -190,8 +202,16 @@ async fn your_own_oversized_page_paste_is_refused_with_a_clear_error() {
     assert_eq!(admin.page_text(&page).unwrap(), "", "nothing was saved");
 }
 
+/// A gossip node of its own, to ask what it sends live.
+async fn local_net() -> Net {
+    let (incoming, _) = tokio::sync::mpsc::channel(1);
+    Net::start_with(Endpoint::builder(presets::Minimal), [7; 32], incoming, None, &[])
+        .await
+        .unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_key_grant_to_the_most_people_fits_the_limit() {
+async fn a_key_grant_to_the_most_people_fits_the_limit_and_goes_out_live() {
     let (_root, _bucket, admin, _bob) = admin_and_bob().await;
     let recipient = new_sealing_key_pair().unwrap();
     let granting = Granting {
@@ -214,11 +234,76 @@ async fn a_key_grant_to_the_most_people_fits_the_limit() {
         (body_of(1, vec![admin.me(); MAX_DM_MEMBERS]), MAX_DM_MEMBERS),
     ];
     let mut forger = Forger::new(&admin);
+    let net = local_net().await;
     for (body, recipients) in largest {
         let grant = seal_grant(granting, &vec![recipient.public.clone(); recipients], &body).unwrap();
         let op = Op::KeyGrant { grant };
-        assert!(forger.seal(op.clone()).fits_size_limit(&op));
+        let envelope = forger.seal(op.clone());
+        assert!(envelope.fits_size_limit(&op));
+        assert!(
+            net.live_message(envelope).unwrap().is_some(),
+            "members get it live, not only from the bucket"
+        );
     }
+    net.shutdown().await;
+}
+
+/// A link's hybrid binding and certificate have fixed sizes, and its key
+/// package may take the most a link allows: the op still fits.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_largest_device_link_fits_the_limit() {
+    let (root, _bucket, _admin, bob) = admin_and_bob().await;
+    let (_enrollment, request) = begin_link(&bob, &root.path().join("phone")).await;
+    let certificate = DeviceCertificate::vouch(
+        &bob.inner.identity,
+        &bob.inner.config.workspace_id,
+        bob.my_person(),
+        request.device,
+        epoch_of(&bob),
+        request.acceptance.clone(),
+    )
+    .unwrap();
+    let change = DeviceChange::Link {
+        token: [0xff; 16],
+        linked: LinkedDevice {
+            key_package: vec![0xff; MAX_KEY_PACKAGE_BYTES],
+            binding: request.binding,
+            acceptance: request.acceptance,
+        },
+        certificate: Box::new(certificate),
+    };
+    change.check_shape().unwrap();
+
+    let op = Op::DeviceChange { change };
+    assert!(Forger::new(&bob).seal(op.clone()).fits_size_limit(&op));
+}
+
+/// The largest join request the app sends, with the longest name in the
+/// widest characters, is one the admin's app still reads.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_largest_join_request_fits_what_the_admin_reads() {
+    let (root, _bucket, admin, _bob) = admin_and_bob().await;
+    let invite = admin
+        .create_test_invite("newcomer", std::time::Duration::from_secs(600))
+        .unwrap();
+    let identity = SecretKey::generate();
+    let dir = root.path().join("newcomer");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mls = Mls::open(&dir.join("device-mls.db"), TEST_DB_KEY, &identity, None, None).unwrap();
+    let key_package = mls.key_package().unwrap();
+    let request = JoinRequest {
+        binding: binding_by(&identity, &key_package),
+        key_package,
+        name: "𝄞".repeat(MAX_PROFILE_NAME_CHARS),
+        is_bot: true,
+    };
+
+    let sealed = seal_request(&invite, &request).unwrap();
+    assert!(
+        sealed.len() as u64 <= MAX_INVITE_REQUEST_BYTES,
+        "{} bytes",
+        sealed.len()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

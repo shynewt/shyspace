@@ -48,9 +48,9 @@ const LOCK_PROBE_PREFIX: &str = "ops/lock-probe-";
 /// Objects larger than this are ignored, so a hostile writer can't make us
 /// load arbitrary amounts of data into memory.
 pub(crate) const MAX_OBJECT_SIZE: u64 = 32 * 1024 * 1024;
-/// Far more than a sealed join request needs (a key package, a signature
-/// and a name: about 1 KiB).
-const MAX_INVITE_REQUEST_BYTES: u64 = 64 * 1024;
+/// Far more than a sealed join request needs (a key package, a hybrid
+/// signature and a name: at most about 9.5 KB).
+pub(crate) const MAX_INVITE_REQUEST_BYTES: u64 = 64 * 1024;
 
 /// The largest recovery snapshot restore reads.
 pub const MAX_RECOVERY_SNAPSHOT_BYTES: u64 = MAX_OBJECT_SIZE;
@@ -230,6 +230,9 @@ pub const MAX_BUCKET_CHARS: usize = 63;
 pub const MAX_REGION_CHARS: usize = 32;
 pub const MAX_ACCESS_KEY_ID_CHARS: usize = 128;
 
+/// Recovery kits, invites, hand-overs and the `StorageSettings` op carry
+/// these fields in this order, and a kit is kept for years: a new setting
+/// needs a new format of each of them, not a new field here.
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct BucketConfig {
     pub endpoint: String,

@@ -8,8 +8,8 @@ use crate::ops::{EntityId, MAX_STORED_NUMBER, Op, SignatureKind};
 
 /// Most wraps one grant may carry, so nobody can make every device try
 /// thousands of decryptions. With [`MAX_KEYS_PER_GRANT`], the largest grant
-/// fits in an op even with X-Wing's wraps of about 1.17 KB, about 6 KB under
-/// the limit.
+/// fits in an op and goes out live even with X-Wing's wraps of about
+/// 1.17 KB: about 6.5 KB under each limit.
 pub const MAX_WRAPS_PER_GRANT: usize = 195;
 /// Most channel keys one grant may carry.
 pub const MAX_KEYS_PER_GRANT: usize = 512;

@@ -15,7 +15,7 @@ use super::key_handoff::KeyAnswer;
 /// just handed over.
 pub const ANSWER_EVERY: Duration = Duration::from_secs(60);
 /// The most bytes of commits a person is handed a day: every one of the
-/// 64 commits an asker may lack, for a team of up to about 215.
+/// 64 commits an asker may lack, for a team of up to about 210.
 pub const MAX_COMMIT_BYTES_A_DAY: usize = 16 * 1024 * 1024;
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 

@@ -297,7 +297,6 @@ impl Net {
         Ok(())
     }
 
-    /// Sends an envelope live, or a nudge when it is too large for gossip.
     /// `peers` without ourselves and non-members.
     pub(super) fn dialable(&self, peers: Vec<PublicKey>) -> Vec<PublicKey> {
         let own_id = self.router.endpoint().id();
@@ -312,14 +311,22 @@ impl Net {
         self.router.endpoint()
     }
 
+    /// Sends an envelope live, or a nudge when it is too large for gossip.
     pub async fn broadcast(&self, envelope: Envelope) -> Result<()> {
-        let encoded = postcard::to_stdvec(&Wire::Envelope(envelope))?;
-        if encoded.len() <= self.sender.max_content_size() {
-            self.sender.broadcast(Bytes::from(encoded)).await?;
-            Ok(())
-        } else {
-            self.nudge().await
+        match self.live_message(envelope)? {
+            Some(message) => {
+                self.sender.broadcast(Bytes::from(message)).await?;
+                Ok(())
+            }
+            None => self.nudge().await,
         }
+    }
+
+    /// `envelope` as gossip sends it, or `None` when it is too large to go
+    /// live and members must fetch it from the bucket.
+    pub(crate) fn live_message(&self, envelope: Envelope) -> Result<Option<Vec<u8>>> {
+        let encoded = postcard::to_stdvec(&Wire::Envelope(envelope))?;
+        Ok((encoded.len() <= self.sender.max_content_size()).then_some(encoded))
     }
 
     pub async fn broadcast_presence(&self, heartbeat: Heartbeat) -> Result<()> {
@@ -428,6 +435,22 @@ mod tests {
                 Some(bob_id)
             );
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_envelope_too_large_for_gossip_goes_by_the_bucket() {
+        let lookup = MemoryLookup::new();
+        let (_, net, _inbox) = local_net(&lookup).await;
+        let envelope = |size| Envelope {
+            format: crate::crypto::OP_FORMAT,
+            author: SecretKey::generate().public(),
+            seq: 1,
+            epoch: 1,
+            nonce: [0; 24],
+            ciphertext: vec![0; size],
+        };
+        assert!(net.live_message(envelope(1024)).unwrap().is_some());
+        assert!(net.live_message(envelope(MAX_MESSAGE_SIZE)).unwrap().is_none());
     }
 
     #[tokio::test(flavor = "multi_thread")]
