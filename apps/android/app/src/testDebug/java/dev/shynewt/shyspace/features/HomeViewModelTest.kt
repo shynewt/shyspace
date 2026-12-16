@@ -10,6 +10,7 @@ import dev.shynewt.shyspace.features.home.Removable
 import dev.shynewt.shyspace.features.home.workspaceToShow
 import dev.shynewt.shyspace.testCore
 import dev.shynewt.shyspace.unusedBucket
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -65,9 +66,11 @@ class HomeViewModelTest {
         val failed = withTimeout(5_000) { home.state.first { it is HomeState.Failed } } as HomeState.Failed
         assertEquals(listOf(Removable(workspaceId, "Acme")), failed.removable)
 
-        home.removeFromDevice(workspaceId)
+        val removed = CompletableDeferred<Unit>()
+        home.removeFromDevice(workspaceId, onRemoved = { removed.complete(Unit) })
 
         assertEquals(HomeState.NoWorkspace(), withTimeout(5_000) { home.state.first { it is HomeState.NoWorkspace } })
+        withTimeout(5_000) { removed.await() }
     }
 
     @Test
@@ -96,7 +99,7 @@ class HomeViewModelTest {
         withTimeout(5_000) { activity.state.first { !it.isLoading } }
 
         activity.stopFollowing()
-        home.removeFromDevice(workspaceId)
+        home.removeFromDevice(workspaceId, onRemoved = {})
 
         assertEquals(HomeState.NoWorkspace(), withTimeout(5_000) { home.state.first { it is HomeState.NoWorkspace } })
         assertEquals(emptyList<String>(), core.app.workspaces().map { it.workspaceId })

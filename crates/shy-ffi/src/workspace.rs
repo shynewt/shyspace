@@ -173,6 +173,45 @@ impl ShyWorkspace {
         run_blocking(move || workspace.notifications_after_sync(&waiting, &shown)).await
     }
 
+    /// Starts a new registration for notices, with new keys, and returns
+    /// the VAPID public key (base64url) to register with the push service.
+    pub async fn begin_notice_registration(&self) -> Result<String, ShyError> {
+        let workspace = self.inner.clone();
+        run_blocking(move || workspace.begin_notice_registration()).await
+    }
+
+    /// Keeps where the push service delivers, as it reported for the
+    /// registration begun last; says whether that changed.
+    pub async fn finish_notice_registration(
+        &self,
+        endpoint: String,
+        push_key: Vec<u8>,
+        push_auth: Vec<u8>,
+    ) -> Result<bool, ShyError> {
+        let workspace = self.inner.clone();
+        run_blocking(move || workspace.finish_notice_registration(&endpoint, &push_key, &push_auth)).await
+    }
+
+    /// The current registration's VAPID public key, to register again with
+    /// the push service; none before a registration began.
+    pub async fn notice_vapid_key(&self) -> Result<Option<String>, ShyError> {
+        let workspace = self.inner.clone();
+        run_blocking(move || workspace.notice_vapid_key()).await
+    }
+
+    /// Makes a new notice key once this registration's week has turned;
+    /// says whether it did.
+    pub async fn rotate_notice_key_if_due(&self) -> Result<bool, ShyError> {
+        let workspace = self.inner.clone();
+        run_blocking(move || workspace.rotate_notice_key_if_due()).await
+    }
+
+    /// Forgets this device's registration: notices are off here.
+    pub async fn withdraw_notices(&self) -> Result<(), ShyError> {
+        let workspace = self.inner.clone();
+        run_blocking(move || workspace.withdraw_notices()).await
+    }
+
     /// Whether this phone can only read here yet: linked, and waiting for
     /// the workspace to add it before it can send.
     pub fn is_reading_only(&self) -> bool {

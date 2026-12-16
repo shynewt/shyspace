@@ -606,6 +606,57 @@ async fn a_push_that_isnt_a_notice_for_this_device_is_dropped() {
     assert!(after.notices.is_empty());
 }
 
+/// An RFC 8291 receiver key (the P-256 base point) and auth secret, as a
+/// push service reports them.
+fn push_keys() -> (Vec<u8>, Vec<u8>) {
+    let hex = concat!(
+        "04",
+        "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
+        "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"
+    );
+    let key = (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+        .collect();
+    (key, vec![7; 16])
+}
+
+/// A phone registers each workspace with its push service in two halves:
+/// the VAPID key to register with, then where the service delivers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_registration_is_begun_finished_and_withdrawn() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_in(&dir, &Arc::new(AppKeystore::default()));
+    let acme = create_acme(&app).await;
+    assert_eq!(acme.notice_vapid_key().await.unwrap(), None);
+
+    let vapid = acme.begin_notice_registration().await.unwrap();
+    let (key, auth) = push_keys();
+    let endpoint = "https://fcm.googleapis.com/fcm/send/abc:APA91b-token".to_owned();
+
+    assert_eq!(acme.notice_vapid_key().await.unwrap(), Some(vapid));
+    let Err(ShyError::Failed { .. }) = acme
+        .finish_notice_registration("http://push.example/x".into(), key.clone(), auth.clone())
+        .await
+    else {
+        panic!("an endpoint that isn't https must be refused");
+    };
+    assert!(
+        acme.finish_notice_registration(endpoint.clone(), key.clone(), auth.clone())
+            .await
+            .unwrap()
+    );
+    assert!(
+        !acme
+            .finish_notice_registration(endpoint, key, auth)
+            .await
+            .unwrap()
+    );
+    assert!(!acme.rotate_notice_key_if_due().await.unwrap());
+    acme.withdraw_notices().await.unwrap();
+    assert_eq!(acme.notice_vapid_key().await.unwrap(), None);
+}
+
 /// A shown message is checked by id and by what showed it: one stored
 /// here shows as stored, one never stored goes.
 #[tokio::test(flavor = "multi_thread")]

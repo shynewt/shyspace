@@ -45,6 +45,19 @@ class ChannelViewModelTest {
     }
 
     @Test
+    fun theChannelLoadsAsTheCoreKnowsIt() = runBlocking {
+        val core = testCore(folder.root)
+        val acme = core.createAcme()
+        val general = acme.channels().single()
+        val channel = mainThread.viewModel { ChannelViewModel(core, acme.workspaceId(), general.id) }
+
+        val state = withTimeout(5_000) { channel.state.first { !it.isLoading } }
+
+        assertEquals(general.name, state.channel?.name)
+        assertEquals(acme.members().map { it.id }, state.people.map { it.id })
+    }
+
+    @Test
     fun blankTextIsNotSent() = runBlocking {
         val core = testCore(folder.root)
         val acme = core.createAcme()

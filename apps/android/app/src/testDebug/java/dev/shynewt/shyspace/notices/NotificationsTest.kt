@@ -1,0 +1,274 @@
+package dev.shynewt.shyspace.notices
+
+import android.app.Notification
+import android.app.NotificationManager
+import android.content.Context
+import android.service.notification.StatusBarNotification
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import uniffi.shy_core.AlertKind
+import uniffi.shy_core.AlertReceipt
+import uniffi.shy_core.AlertSubject
+import uniffi.shy_core.NotificationsAfterSync
+import uniffi.shy_core.PendingAlert
+import uniffi.shy_core.PendingAlerts
+import uniffi.shy_core.Shown
+import uniffi.shy_core.ShownCheck
+import uniffi.shy_core.ShownFrom
+import uniffi.shy_core.ShownNotice
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class NotificationsTest {
+    private val context: Context = RuntimeEnvironment.getApplication()
+    private val manager = context.getSystemService(NotificationManager::class.java)
+    private val notifications = ShyNotifications(context)
+    private val acme = NoticeWorkspace("a1b2c3d4e5f60718", "Acme")
+
+    private fun message(channel: String, channelName: String, message: String, preview: String) = AlertSubject.Message(
+        channel = channel, channelName = channelName, message = message, author = "grace-id", authorName = "Grace", preview = preview,
+    )
+
+    private fun notice(subject: AlertSubject, more: Int = 0, shouldSound: Boolean = true, isPlaceUnknown: Boolean = false, sentMs: Long = 1_000) =
+        ShownNotice(
+            subject = subject, more = more.toUShort(), shouldSound = shouldSound, sentMs = sentMs,
+            isPlaceUnknown = isPlaceUnknown, removeAfterMs = 86_400_000,
+        )
+
+    private fun alert(subject: AlertSubject.Message, more: Int = 0, isLoud: Boolean = true, receivedMs: Long = 1_000) = PendingAlert(
+        subject, more.toUInt(), isLoud = isLoud, receivedMs = receivedMs,
+        receipt = AlertReceipt(AlertKind.MESSAGE, subject.channel, receivedMs, isLoud),
+    )
+
+    private fun active(): List<StatusBarNotification> = manager.activeNotifications.toList()
+
+    private fun shown(tag: String): Notification = active().single { it.tag == tag }.notification
+
+    private fun summaries() = active().filter { it.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0 }
+
+    private fun children() = active().filter { it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }
+
+    private fun Notification.title() = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+
+    private fun Notification.text() = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+
+    private fun Notification.subText() = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()
+
+    /** Every group has its summary, and every summary a child. */
+    private fun assertGroupsWhole() {
+        assertEquals(children().map { it.notification.group }.toSet(), summaries().map { it.notification.group }.toSet())
+    }
+
+    @Test
+    fun aNoticeSaysWhoAndWhereAndTheLockScreenOnlyThatAMessageCame() {
+        notifications.showNotice(acme, notice(message("plans-id", "plans", "m1", "lunch?"), more = 2))
+
+        val shown = shown("${acme.id}/message:m1")
+        assertEquals("Grace in #plans", shown.title())
+        assertEquals("lunch?", shown.text())
+        assertEquals("+2 more", shown.subText())
+        assertEquals(Notification.VISIBILITY_PRIVATE, shown.visibility)
+        assertEquals("New message", shown.publicVersion.title())
+        assertNull(shown.publicVersion.text())
+        assertEquals("messages-${acme.id}", shown.channelId)
+        assertEquals(86_400_000L, shown.timeoutAfter)
+        val summary = summaries().single().notification
+        assertEquals(Notification.VISIBILITY_PRIVATE, summary.visibility)
+        assertEquals("New message", summary.publicVersion.title())
+    }
+
+    @Test
+    fun aDirectMessageIsTitledByWhoWroteAndAnUnknownPlaceShowsNoText() {
+        notifications.showNotice(acme, notice(message("dm-id", "", "m1", ""), isPlaceUnknown = true))
+
+        val shown = shown("${acme.id}/message:m1")
+        assertEquals("Grace", shown.title())
+        assertEquals("New message", shown.text())
+    }
+
+    @Test
+    fun aQuietMessageStaysBesideTheOthersAndOnlyDoesntSound() {
+        notifications.showNotice(acme, notice(message("plans-id", "plans", "m1", "lunch?")))
+        notifications.showNotice(acme, notice(message("plans-id", "plans", "m2", "at noon"), shouldSound = false))
+        notifications.showAlert(acme, alert(message("plans-id", "plans", "m3", "or later"), isLoud = false))
+
+        assertTrue(children().all { it.notification.channelId == "messages-${acme.id}" })
+        assertEquals(NotificationManager.IMPORTANCE_HIGH, manager.getNotificationChannel("messages-${acme.id}").importance)
+        assertEquals(Notification.GROUP_ALERT_ALL, shown("${acme.id}/message:m1").groupAlertBehavior)
+        assertEquals(Notification.GROUP_ALERT_SUMMARY, shown("${acme.id}/message:m2").groupAlertBehavior)
+        assertEquals(Notification.GROUP_ALERT_SUMMARY, shown("${acme.id}/message:m3").groupAlertBehavior)
+        assertEquals("the summary never sounds", Notification.GROUP_ALERT_CHILDREN, summaries().single().notification.groupAlertBehavior)
+        assertEquals(1, manager.notificationChannels.size)
+    }
+
+    @Test
+    fun eachMessageShowsOnItsOwnGroupedByConversation() {
+        notifications.showNotice(acme, notice(message("plans-id", "plans", "m2", "at noon"), sentMs = 2_000))
+        notifications.showAlert(acme, alert(message("plans-id", "plans", "m1", "lunch?"), receivedMs = 1_000))
+        notifications.showNotice(acme, notice(message("ops-id", "ops", "m3", "deploy?")))
+
+        assertEquals("an older saved alert doesn't take a newer notice's place", "at noon", shown("${acme.id}/message:m2").text())
+        assertEquals("lunch?", shown("${acme.id}/message:m1").text())
+        assertEquals(shown("${acme.id}/message:m1").group, shown("${acme.id}/message:m2").group)
+        assertEquals(2, summaries().size)
+        assertGroupsWhole()
+        assertEquals(
+            setOf(Shown.Message("m1", ShownFrom.SAVED_ALERT), Shown.Message("m2", ShownFrom.NOTICE), Shown.Message("m3", ShownFrom.NOTICE)),
+            notifications.shownIn(acme.id).map { it.shown }.toSet(),
+        )
+        assertTrue(notifications.shownIn("ffff000011112222").isEmpty())
+    }
+
+    @Test
+    fun aTappedNotificationOpensItsConversation() {
+        notifications.showNotice(acme, notice(message("plans-id", "plans", "m1", "lunch?")))
+
+        val opened = shadowOf(shown("${acme.id}/message:m1").contentIntent).savedIntent
+
+        assertEquals(OpenedConversation(acme.id, "plans-id"), ShyNotifications.openedBy(opened))
+    }
+
+    @Test
+    fun aPageMentionSaysWhereAndIsCheckedAfterASync() {
+        val mention = AlertSubject.PageMention(
+            page = "page-id", pageTitle = "Plan", author = "grace-id", authorName = "Grace", preview = "see here", position = byteArrayOf(),
+        )
+        val alert = PendingAlert(mention, 0u, isLoud = true, receivedMs = 1, receipt = AlertReceipt(AlertKind.PAGE_MENTION, "page-id", 1, true))
+
+        notifications.showAlert(acme, alert)
+
+        assertEquals("Grace mentioned you in Plan", shown("${acme.id}/page:page-id").title())
+        assertEquals(listOf(Shown.PageMention("page-id", "grace-id")), notifications.shownIn(acme.id).map { it.shown })
+    }
+
+    @Test
+    fun afterASyncNotificationsAreUpdatedRemovedOrLeftAndWhatWaitedShows() {
+        notifications.showNotice(acme, notice(message("plans-id", "plans", "m1", "words never written"), more = 2, sentMs = 5_000))
+        notifications.showNotice(acme, notice(message("dm-id", "", "m2", "claimed")))
+        notifications.showNotice(acme, notice(message("ops-id", "ops", "m3", "not synced yet")))
+        notifications.showAlert(acme, alert(message("random-id", "random", "m4", "hello"), more = 3, receivedMs = 7_000))
+        val shown = notifications.shownIn(acme.id).sortedBy { (it.shown as Shown.Message).message }
+        val waited = alert(message("random-id", "random", "m5", "again"), isLoud = false)
+        val after = NotificationsAfterSync(
+            notices = emptyList(),
+            shown = listOf(
+                ShownCheck.Update(message("plans-id", "plans", "m1", "what was written")),
+                ShownCheck.Remove,
+                ShownCheck.NotYet,
+                ShownCheck.Update(message("random-id", "random", "m4", "hello, edited")),
+            ),
+            alerts = PendingAlerts(listOf(waited), 0u),
+        )
+
+        notifications.apply(acme, shown, after)
+
+        val updated = shown("${acme.id}/message:m1")
+        assertEquals("what was written", updated.text())
+        assertNull("the stored message stands for itself, not the claimed count", updated.subText())
+        assertEquals("it stays where it was in the list", 5_000L, updated.`when`)
+        assertEquals("checked, it no longer times out", 0L, updated.timeoutAfter)
+        assertTrue("an update doesn't sound again", updated.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
+        assertEquals("hello, edited", shown("${acme.id}/message:m4").text())
+        assertEquals("a saved alert keeps its count", "+3 more", shown("${acme.id}/message:m4").subText())
+        assertEquals(7_000L, shown("${acme.id}/message:m4").`when`)
+        assertTrue(active().none { it.tag == "${acme.id}/message:m2" })
+        assertEquals("not synced yet", shown("${acme.id}/message:m3").text())
+        assertEquals("again", shown("${acme.id}/message:m5").text())
+        assertEquals(Shown.Message("m5", ShownFrom.SAVED_ALERT), notifications.shownIn(acme.id).single { it.tag.endsWith("m5") }.shown)
+        assertGroupsWhole()
+    }
+
+    @Test
+    fun aCheckedNotificationThatWouldShowTheSameIsntPostedAgain() {
+        notifications.showAlert(acme, alert(message("plans-id", "plans", "m1", "lunch?"), more = 1))
+        val before = shown("${acme.id}/message:m1")
+        val after = NotificationsAfterSync(
+            notices = emptyList(),
+            shown = listOf(ShownCheck.Update(message("plans-id", "plans", "m1", "lunch?"))),
+            alerts = PendingAlerts(emptyList(), 0u),
+        )
+
+        notifications.apply(acme, notifications.shownIn(acme.id), after)
+
+        assertSame("Android drops updates past a few a second", before, shown("${acme.id}/message:m1"))
+    }
+
+    @Test
+    fun aNotificationPutAwayBeforeItsCheckStaysAway() {
+        notifications.showNotice(acme, notice(message("plans-id", "plans", "m1", "lunch?")))
+        val shown = notifications.shownIn(acme.id)
+        manager.cancel("${acme.id}/message:m1", 1)
+        val after = NotificationsAfterSync(
+            notices = emptyList(),
+            shown = listOf(ShownCheck.Update(message("plans-id", "plans", "m1", "lunch?"))),
+            alerts = PendingAlerts(emptyList(), 0u),
+        )
+
+        notifications.apply(acme, shown, after)
+
+        assertTrue(children().isEmpty())
+        assertGroupsWhole()
+    }
+
+    @Test
+    fun openingAConversationTakesItsNotificationsAway() {
+        notifications.showNotice(acme, notice(message("plans-id", "plans", "m1", "lunch?")))
+        notifications.showNotice(acme, notice(message("plans-id", "plans", "m2", "at noon")))
+        notifications.showNotice(acme, notice(message("ops-id", "ops", "m3", "deploy?")))
+
+        notifications.clearConversation(acme.id, "plans-id")
+
+        assertEquals(listOf("${acme.id}/message:m3"), children().map { it.tag })
+        assertGroupsWhole()
+    }
+
+    @Test
+    fun aWorkspaceThatLeftThePhoneTakesItsNotificationsAndChannelAlong() {
+        val other = NoticeWorkspace("ffff000011112222", "Other")
+        notifications.showNotice(acme, notice(message("plans-id", "plans", "m1", "lunch?")))
+        notifications.showNotice(other, notice(message("ops-id", "ops", "m2", "deploy?")))
+
+        assertEquals(setOf(acme.id, other.id), notifications.workspaces())
+
+        notifications.clearWorkspace(acme.id)
+
+        assertEquals(setOf(other.id), notifications.workspaces())
+        assertEquals(listOf("${other.id}/message:m2"), children().map { it.tag })
+        assertGroupsWhole()
+        assertEquals(listOf("messages-${other.id}"), manager.notificationChannels.map { it.id })
+    }
+
+    @Test
+    fun pastAndroidsLimitTheOldestUncheckedNoticeMakesRoomFirst() {
+        repeat(20) { index ->
+            notifications.showAlert(acme, alert(message("c$index", "c$index", "alert$index", "checked"), receivedMs = index.toLong()))
+        }
+        repeat(12) { index ->
+            notifications.showNotice(acme, notice(message("busy-id", "busy", "claim$index", "claimed"), sentMs = 100L + index))
+        }
+
+        assertEquals(48, active().size)
+        assertEquals("every checked message still shows", 20, children().count { it.tag.contains("alert") })
+        assertEquals((5 until 12).map { "${acme.id}/message:claim$it" }.toSet(), children().filter { it.tag.contains("claim") }.map { it.tag }.toSet())
+        assertGroupsWhole()
+    }
+
+    @Test
+    fun withNoUncheckedNoticeTheOldestNotificationMakesRoomAndTakesItsSummaryAlong() {
+        repeat(26) { index ->
+            notifications.showAlert(acme, alert(message("c$index", "c$index", "alert$index", "checked"), receivedMs = index.toLong()))
+        }
+
+        assertEquals(48, active().size)
+        assertEquals((2 until 26).map { "${acme.id}/message:alert$it" }.toSet(), children().map { it.tag }.toSet())
+        assertGroupsWhole()
+    }
+}

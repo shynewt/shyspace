@@ -9,5 +9,7 @@ class AppFilesTest {
         assertEquals("device-keys", AppFiles.DEVICE_KEYS)
         assertEquals("workspaces", AppFiles.WORKSPACES)
         assertEquals("settings.preferences_pb", AppFiles.SETTINGS)
+        assertEquals("notices.preferences_pb", AppFiles.NOTICE_SETTINGS)
+        assertEquals("notices", AppFiles.NOTICE_INBOX)
     }
 }

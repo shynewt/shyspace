@@ -225,6 +225,9 @@ dependencies {
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.compose)
     implementation(libs.zxing.cpp)
+    implementation(libs.unifiedpush.connector)
+    implementation(libs.unifiedpush.embedded.fcm)
+    implementation(libs.androidx.work.runtime)
     implementation(libs.jna) { artifact { type = "aar" } }
     implementation(files(platformVerifierAar))
 

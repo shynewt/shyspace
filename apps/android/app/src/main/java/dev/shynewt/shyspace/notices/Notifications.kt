@@ -1,0 +1,308 @@
+package dev.shynewt.shyspace.notices
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Bundle
+import android.service.notification.StatusBarNotification
+import androidx.core.app.NotificationCompat
+import androidx.work.ForegroundInfo
+import dev.shynewt.shyspace.MainActivity
+import dev.shynewt.shyspace.R
+import dev.shynewt.shyspace.ui.displayName
+import uniffi.shy_core.AlertSubject
+import uniffi.shy_core.NotificationsAfterSync
+import uniffi.shy_core.PendingAlert
+import uniffi.shy_core.Shown
+import uniffi.shy_core.ShownCheck
+import uniffi.shy_core.ShownFrom
+import uniffi.shy_core.ShownNotice
+
+/** The workspace a notification belongs to: its id, and its name for its notification channel. */
+data class NoticeWorkspace(val id: String, val name: String)
+
+/** A notification showing a message or a page mention, and what it stands for when the core checks it. */
+data class ShownNotification(val tag: String, val shown: Shown)
+
+/** Where a tapped notification opens. The screen looks the title up, so no intent can name it. */
+data class OpenedConversation(val workspaceId: String, val channelId: String)
+
+/**
+ * The phone's notifications: one per message or page mention, grouped by conversation under a
+ * summary that never sounds, so a newer message never takes an older one's place. Each says who
+ * and where; the lock screen shows only "New message". All of a workspace's go to its channel: a
+ * quiet one sits beside the rest and only doesn't sound.
+ */
+class ShyNotifications(private val context: Context) : NoticeNotifications {
+    private val manager = context.getSystemService(NotificationManager::class.java)
+
+    override fun showNotice(workspace: NoticeWorkspace, notice: ShownNotice) {
+        val subject = notice.subject as? AlertSubject.Message ?: error("a notice always shows a message")
+        val builder = builder(workspace, subject, ShownFrom.NOTICE)
+            .setWhen(notice.sentMs)
+            .setTimeoutAfter(notice.removeAfterMs)
+            .setSubText(more(notice.more.toInt()))
+            .setGroupAlertBehavior(alertBehavior(notice.shouldSound))
+            .addExtras(Bundle().apply { putBoolean(EXTRA_IS_CLAIM, true) })
+        post(workspace, subject, builder.build())
+    }
+
+    fun showAlert(workspace: NoticeWorkspace, alert: PendingAlert) {
+        val builder = builder(workspace, alert.subject, ShownFrom.SAVED_ALERT)
+            .setWhen(alert.receivedMs)
+            .setSubText(more(alert.more.toInt()))
+            .setGroupAlertBehavior(alertBehavior(alert.isLoud))
+        post(workspace, alert.subject, builder.build())
+    }
+
+    /** The notifications of [workspaceId] that show a message or a page mention, for the check after a sync. */
+    override fun shownIn(workspaceId: String): List<ShownNotification> = active(CHILD_ID)
+        .filter { it.notification.extras.getString(EXTRA_WORKSPACE) == workspaceId }
+        .map { child -> ShownNotification(child.tag, standsFor(child.notification.extras)) }
+
+    /**
+     * Does what the core said after a sync: updates or removes each of [shown] (checked in that
+     * order), then shows the notices that waited and the saved alerts.
+     */
+    override fun apply(workspace: NoticeWorkspace, shown: List<ShownNotification>, after: NotificationsAfterSync) {
+        check(shown.size == after.shown.size) { "one check for each notification shown" }
+        shown.zip(after.shown).forEach { (notification, check) ->
+            when (check) {
+                is ShownCheck.Update -> update(workspace, notification, check.subject)
+                ShownCheck.Remove -> manager.cancel(notification.tag, CHILD_ID)
+                ShownCheck.NotYet -> Unit
+            }
+        }
+        dropLoneSummaries()
+        after.notices.forEach { showNotice(workspace, it) }
+        after.alerts.alerts.forEach { showAlert(workspace, it) }
+    }
+
+    /** Takes away the notifications of a conversation opened on the phone. */
+    fun clearConversation(workspaceId: String, conversation: String) = clear { extras ->
+        extras.getString(EXTRA_WORKSPACE) == workspaceId && extras.getString(EXTRA_CONVERSATION) == conversation
+    }
+
+    /** Every notification sits on its workspace's channel, so the channels say which workspaces have any. */
+    override fun workspaces(): Set<String> = manager.notificationChannels
+        .filter { it.id.startsWith(MESSAGES_CHANNEL_PREFIX) }
+        .map { it.id.removePrefix(MESSAGES_CHANNEL_PREFIX) }
+        .toSet()
+
+    /** Takes away the notifications of a workspace that left the phone, and its channel, which bears its name. */
+    override fun clearWorkspace(workspaceId: String) {
+        clear { extras -> extras.getString(EXTRA_WORKSPACE) == workspaceId }
+        manager.deleteNotificationChannel(MESSAGES_CHANNEL_PREFIX + workspaceId)
+    }
+
+    /** What a check shows while it runs, on Android versions that need a notification for it. */
+    fun checkingInBackground(): ForegroundInfo {
+        ensureChannel(CHECKS_CHANNEL, context.getString(R.string.checking_channel), NotificationManager.IMPORTANCE_MIN)
+        val notification = NotificationCompat.Builder(context, CHECKS_CHANNEL)
+            .setSmallIcon(R.mipmap.ic_launcher_monochrome)
+            .setContentTitle(context.getString(R.string.checking_for_messages))
+            .setSilent(true)
+            .build()
+        return ForegroundInfo(CHECKING_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+    }
+
+    /**
+     * Shows the message as stored now, quietly, where it was in the list. A saved alert keeps its
+     * count of more; a notice's claimed count goes. One put away since stays away. One already
+     * showing just this isn't posted again: Android drops updates past a few a second.
+     */
+    private fun update(workspace: NoticeWorkspace, notification: ShownNotification, subject: AlertSubject) {
+        val showing = active(CHILD_ID).find { it.tag == notification.tag }?.notification ?: return
+        val from = (notification.shown as? Shown.Message)?.from ?: ShownFrom.SAVED_ALERT
+        val builder = builder(workspace, subject, from)
+            .setWhen(showing.`when`)
+            .setOnlyAlertOnce(true)
+            .setGroupAlertBehavior(alertBehavior(isLoud = false))
+        if (from == ShownFrom.SAVED_ALERT) builder.setSubText(showing.extras.getCharSequence(Notification.EXTRA_SUB_TEXT))
+        val updated = builder.build()
+        if (!showing.extras.getBoolean(EXTRA_IS_CLAIM) && showing.looksLike(updated)) return
+        manager.notify(notification.tag, CHILD_ID, updated)
+    }
+
+    private fun post(workspace: NoticeWorkspace, subject: AlertSubject, notification: Notification) {
+        val tag = tagOf(workspace.id, subject)
+        val group = groupOf(workspace.id, subject)
+        makeRoomFor(tag, group)
+        manager.notify(tag, CHILD_ID, notification)
+        if (active(SUMMARY_ID).none { it.tag == group }) manager.notify(group, SUMMARY_ID, summary(workspace, subject))
+    }
+
+    /**
+     * Android shows an app at most 50 notifications and drops any posted past that. Before a new
+     * one, the oldest notice no sync has checked yet makes room first, so claims can't push out
+     * what a sync confirmed; then the oldest of any.
+     */
+    private fun makeRoomFor(tag: String, group: String) {
+        if (active(CHILD_ID).any { it.tag == tag }) return
+        while (true) {
+            val all = manager.activeNotifications
+            val needed = if (all.any { it.id == SUMMARY_ID && it.tag == group }) 1 else 2
+            if (all.size + needed <= ROOM) return
+            val oldest = all.filter { it.id == CHILD_ID }
+                .minWithOrNull(compareBy<StatusBarNotification>({ !it.notification.extras.getBoolean(EXTRA_IS_CLAIM) }, { it.notification.`when` }))
+                ?: return
+            manager.cancel(oldest.tag, CHILD_ID)
+            dropLoneSummaries()
+        }
+    }
+
+    /** A summary whose notifications all went would otherwise stay on its own. */
+    private fun dropLoneSummaries() {
+        val groups = active(CHILD_ID).map { it.notification.group }.toSet()
+        active(SUMMARY_ID).filter { it.notification.group !in groups }.forEach { manager.cancel(it.tag, SUMMARY_ID) }
+    }
+
+    private fun clear(matches: (Bundle) -> Boolean) {
+        (active(CHILD_ID) + active(SUMMARY_ID)).filter { matches(it.notification.extras) }.forEach { manager.cancel(it.tag, it.id) }
+    }
+
+    private fun active(id: Int): List<StatusBarNotification> = manager.activeNotifications.filter { it.id == id }
+
+    private fun builder(workspace: NoticeWorkspace, subject: AlertSubject, from: ShownFrom): NotificationCompat.Builder {
+        val (title, text) = when (subject) {
+            is AlertSubject.Message -> messageTitle(subject) to subject.preview
+            is AlertSubject.PageMention -> context.getString(
+                R.string.mentioned_you_in_page,
+                displayName(subject.authorName, subject.author),
+                pageTitle(subject),
+            ) to subject.preview
+        }
+        val extras = placeOf(workspace.id, subject)
+        when (subject) {
+            is AlertSubject.Message -> {
+                extras.putString(EXTRA_MESSAGE, subject.message)
+                extras.putString(EXTRA_FROM, from.name)
+            }
+            is AlertSubject.PageMention -> extras.putString(EXTRA_PAGE_AUTHOR, subject.author)
+        }
+        return privateBuilder(workspace)
+            .setContentTitle(title)
+            .setContentText(text.ifEmpty { context.getString(R.string.new_message) })
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setGroup(groupOf(workspace.id, subject))
+            .setContentIntent(opening(workspace.id, subject, tagOf(workspace.id, subject)))
+            .addExtras(extras)
+    }
+
+    /** The silent head of a conversation's group, titled by the place alone. */
+    private fun summary(workspace: NoticeWorkspace, subject: AlertSubject): Notification = privateBuilder(workspace)
+        .setContentTitle(
+            when (subject) {
+                is AlertSubject.Message -> if (subject.channelName.isEmpty()) displayName(subject.authorName, subject.author) else "#${subject.channelName}"
+                is AlertSubject.PageMention -> pageTitle(subject)
+            },
+        )
+        .setGroup(groupOf(workspace.id, subject))
+        .setGroupSummary(true)
+        .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+        .setContentIntent(opening(workspace.id, subject, groupOf(workspace.id, subject)))
+        .addExtras(placeOf(workspace.id, subject))
+        .build()
+
+    /** On the workspace's channel, and only "New message" on the lock screen. */
+    private fun privateBuilder(workspace: NoticeWorkspace): NotificationCompat.Builder {
+        val channel = ensureChannel(MESSAGES_CHANNEL_PREFIX + workspace.id, workspace.name, NotificationManager.IMPORTANCE_HIGH)
+        val lockScreen = NotificationCompat.Builder(context, channel)
+            .setSmallIcon(R.mipmap.ic_launcher_monochrome)
+            .setContentTitle(context.getString(R.string.new_message))
+            .build()
+        return NotificationCompat.Builder(context, channel)
+            .setSmallIcon(R.mipmap.ic_launcher_monochrome)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(lockScreen)
+            .setAutoCancel(true)
+    }
+
+    /** "Grace in #plans"; for a DM, or a conversation not known here yet, only who wrote. */
+    private fun messageTitle(subject: AlertSubject.Message): String {
+        val name = displayName(subject.authorName, subject.author)
+        return if (subject.channelName.isEmpty()) name else context.getString(R.string.name_in_channel, name, subject.channelName)
+    }
+
+    private fun pageTitle(subject: AlertSubject.PageMention) = subject.pageTitle.ifEmpty { context.getString(R.string.untitled_page) }
+
+    private fun opening(workspaceId: String, subject: AlertSubject, key: String): PendingIntent {
+        val intent = Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        if (subject is AlertSubject.Message) intent.putExtra(EXTRA_WORKSPACE, workspaceId).putExtra(EXTRA_CHANNEL, subject.channel)
+        return PendingIntent.getActivity(context, key.hashCode(), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    }
+
+    private fun more(count: Int): String? = if (count > 0) context.resources.getQuantityString(R.plurals.more_messages, count, count) else null
+
+    private fun ensureChannel(id: String, name: String, importance: Int): String {
+        val existing = manager.getNotificationChannel(id)
+        if (existing == null || existing.name != name) manager.createNotificationChannel(NotificationChannel(id, name, importance))
+        return id
+    }
+
+    companion object {
+        private const val CHILD_ID = 1
+        private const val CHECKING_ID = 2
+        private const val SUMMARY_ID = 3
+
+        /** Android's limit of 50 notifications, less one for a check's own and one to spare. */
+        private const val ROOM = 48
+        private const val MESSAGES_CHANNEL_PREFIX = "messages-"
+        private const val CHECKS_CHANNEL = "checks"
+        private const val EXTRA_WORKSPACE = "dev.shynewt.shyspace.workspace"
+        private const val EXTRA_CHANNEL = "dev.shynewt.shyspace.channel"
+        private const val EXTRA_CONVERSATION = "dev.shynewt.shyspace.conversation"
+        private const val EXTRA_MESSAGE = "dev.shynewt.shyspace.message"
+        private const val EXTRA_FROM = "dev.shynewt.shyspace.from"
+        private const val EXTRA_PAGE_AUTHOR = "dev.shynewt.shyspace.page_author"
+
+        /** Shows a notice's claim, which no sync has checked yet. */
+        private const val EXTRA_IS_CLAIM = "dev.shynewt.shyspace.is_claim"
+
+        /** The extras every notification here has: its workspace and conversation. */
+        private fun placeOf(workspaceId: String, subject: AlertSubject) = Bundle().apply {
+            putString(EXTRA_WORKSPACE, workspaceId)
+            putString(EXTRA_CONVERSATION, conversationOf(subject))
+        }
+
+        private fun conversationOf(subject: AlertSubject) = when (subject) {
+            is AlertSubject.Message -> subject.channel
+            is AlertSubject.PageMention -> subject.page
+        }
+
+        private fun tagOf(workspaceId: String, subject: AlertSubject) = when (subject) {
+            is AlertSubject.Message -> "$workspaceId/message:${subject.message}"
+            is AlertSubject.PageMention -> "$workspaceId/page:${subject.page}"
+        }
+
+        private fun groupOf(workspaceId: String, subject: AlertSubject) = "$workspaceId/${conversationOf(subject)}"
+
+        private fun alertBehavior(isLoud: Boolean) =
+            if (isLoud) NotificationCompat.GROUP_ALERT_ALL else NotificationCompat.GROUP_ALERT_SUMMARY
+
+        private fun standsFor(extras: Bundle): Shown {
+            val message = extras.getString(EXTRA_MESSAGE)
+            if (message != null) return Shown.Message(message, ShownFrom.valueOf(required(extras, EXTRA_FROM)))
+            return Shown.PageMention(required(extras, EXTRA_CONVERSATION), required(extras, EXTRA_PAGE_AUTHOR))
+        }
+
+        private fun required(extras: Bundle, key: String) = checkNotNull(extras.getString(key)) { "every notification here has $key" }
+
+        private fun Notification.looksLike(other: Notification) =
+            listOf(Notification.EXTRA_TITLE, Notification.EXTRA_TEXT, Notification.EXTRA_SUB_TEXT).all { key ->
+                extras.getCharSequence(key)?.toString() == other.extras.getCharSequence(key)?.toString()
+            }
+
+        /** The conversation a tapped notification opens, if [intent] came from one. */
+        fun openedBy(intent: Intent): OpenedConversation? {
+            val workspaceId = intent.getStringExtra(EXTRA_WORKSPACE) ?: return null
+            val channelId = intent.getStringExtra(EXTRA_CHANNEL) ?: return null
+            return OpenedConversation(workspaceId, channelId)
+        }
+    }
+}

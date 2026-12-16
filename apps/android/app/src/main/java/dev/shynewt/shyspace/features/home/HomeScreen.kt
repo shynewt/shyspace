@@ -73,12 +73,14 @@ fun HomeScreen(
     onRemoveFromDevice: (workspaceId: String) -> Unit,
     bottomBar: @Composable () -> Unit,
     noWorkspaceContent: @Composable (HomeState.NoWorkspace) -> Unit,
+    /** Above the channels: what helps notifications arrive, when something does. */
+    notice: @Composable () -> Unit = {},
 ) {
     when (state) {
         HomeState.Loading -> Centered { CircularProgressIndicator() }
         is HomeState.NoWorkspace -> noWorkspaceContent(state)
         is HomeState.Failed -> OpenFailed(state, onRetry, onRemoveFromDevice)
-        is HomeState.Ready -> ChannelList(state, onOpenChannel, onRemoveFromDevice, bottomBar)
+        is HomeState.Ready -> ChannelList(state, onOpenChannel, onRemoveFromDevice, bottomBar, notice)
     }
 }
 
@@ -98,6 +100,7 @@ private fun ChannelList(
     onOpenChannel: (Channel, String) -> Unit,
     onRemoveFromDevice: (workspaceId: String) -> Unit,
     bottomBar: @Composable () -> Unit,
+    notice: @Composable () -> Unit,
 ) {
     val background = LocalShyColors.current.palette.bg
     var isConfirmingRemove by remember { mutableStateOf(false) }
@@ -161,6 +164,7 @@ private fun ChannelList(
                     }
                 }
             }
+            item { notice() }
             item { SectionLabel(stringResource(R.string.channels), modifier = Modifier.padding(horizontal = 12.dp)) }
             items(channels, key = { it.id }) { channel -> ChannelRow(channel, state.members, onOpen = onOpenChannel) }
             if (direct.isNotEmpty()) {

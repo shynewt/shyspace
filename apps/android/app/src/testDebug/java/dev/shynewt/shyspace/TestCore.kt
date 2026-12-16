@@ -27,7 +27,11 @@ class MemoryKeyStore : DeviceKeyStore {
     }
 }
 
-/** A real core in [folder], offline, on a bucket kept in memory; pass [keys] again to start it anew on the same phone. */
+/**
+ * A real core in [folder], offline, on a bucket kept in memory; pass [keys] again to start it anew
+ * on the same phone. Never under Robolectric: its sandbox loads the bindings a second time, but the
+ * core holds one set of callbacks per process, so a core freed on one side calls into the other.
+ */
 fun testCore(folder: File, keys: MemoryKeyStore = MemoryKeyStore()): ShyCore {
     CoreCallbackCrashes.failIfAny()
     return ShyCore(ShyApp.withMemoryBucket(folder.path, keys, Networking.OFFLINE))

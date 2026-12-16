@@ -38,12 +38,17 @@ import dev.shynewt.shyspace.features.channel.ThreadViewModel
 import dev.shynewt.shyspace.features.home.HomeScreen
 import dev.shynewt.shyspace.features.home.HomeState
 import dev.shynewt.shyspace.features.home.HomeViewModel
+import dev.shynewt.shyspace.features.home.channelTitle
 import dev.shynewt.shyspace.features.home.workspaceCreator
 import dev.shynewt.shyspace.features.onboarding.WelcomeScreen
 import dev.shynewt.shyspace.features.settings.AppSettings
 import dev.shynewt.shyspace.features.settings.DevicesScreen
 import dev.shynewt.shyspace.features.settings.DevicesViewModel
 import dev.shynewt.shyspace.features.settings.YouScreen
+import dev.shynewt.shyspace.features.notices.GetNtfyCard
+import dev.shynewt.shyspace.features.notices.NoticeScreens
+import dev.shynewt.shyspace.features.notices.NotificationsSection
+import dev.shynewt.shyspace.notices.PushStatus
 import androidx.navigation3.ui.NavDisplay.popTransitionSpec
 import androidx.navigation3.ui.NavDisplay.predictivePopTransitionSpec
 import androidx.navigation3.ui.NavDisplay.transitionSpec
@@ -99,7 +104,7 @@ private val backStackSaver = listSaver<SnapshotStateList<Route>, List<String>>(
 private fun List<Route>.toMutableStateList() = mutableStateListOf<Route>().also { it.addAll(this) }
 
 @Composable
-fun ShyspaceNavigation(core: ShyCore, settings: AppSettings, linkKeeper: LinkKeeper) {
+fun ShyspaceNavigation(core: ShyCore, settings: AppSettings, linkKeeper: LinkKeeper, notices: NoticeScreens) {
     val lastInput = remember { LastInput() }
     val backStack = rememberSaveable(saver = backStackSaver) { mutableStateListOf<Route>(Route.Home) }
     val tabs = Tabs(backStack)
@@ -132,6 +137,14 @@ fun ShyspaceNavigation(core: ShyCore, settings: AppSettings, linkKeeper: LinkKee
             HomeState.Loading -> Unit
         }
     }
+    val opening by notices.opening.collectAsStateWithLifecycle()
+    LaunchedEffect(opening) {
+        val conversation = opening ?: return@LaunchedEffect
+        backStack.add(Route.Channel(conversation.workspaceId, conversation.channelId, title = ""))
+        notices.onOpeningHandled()
+    }
+    val pushStatus by notices.status.collectAsStateWithLifecycle()
+    val isNtfyCardPutAway by notices.isNtfyCardPutAway.collectAsStateWithLifecycle(initialValue = true)
     val tabBar: @Composable (MainTab) -> Unit = { selected ->
         MainTabBar(selected, activityCount = activityState.attentionCount, onSelect = { tabs.select(it) })
     }
@@ -156,9 +169,14 @@ fun ShyspaceNavigation(core: ShyCore, settings: AppSettings, linkKeeper: LinkKee
                         onRetry = home::retry,
                         onRemoveFromDevice = { workspaceId ->
                             activity.stopFollowing()
-                            home.removeFromDevice(workspaceId)
+                            home.removeFromDevice(workspaceId, onRemoved = notices.onWorkspacesChanged)
                         },
                         bottomBar = { tabBar(MainTab.HOME) },
+                        notice = {
+                            if (pushStatus == PushStatus.NO_WAY_TO_PUSH && !isNtfyCardPutAway) {
+                                GetNtfyCard(onGetNtfy = notices.onGetNtfy, onNotNow = notices.onPutNtfyCardAway)
+                            }
+                        },
                         noWorkspaceContent = { noWorkspace ->
                             WelcomeScreen(
                                 onLinkThisPhone = {
@@ -186,6 +204,7 @@ fun ShyspaceNavigation(core: ShyCore, settings: AppSettings, linkKeeper: LinkKee
                         linkKeeper.waitUntilAdded()
                         tabs.select(MainTab.HOME)
                         home.retry()
+                        notices.onWorkspacesChanged()
                     }
                     // Leaving part way stops the link, before the screen goes. If the workspace had
                     // added this phone just before, the joined workspace is what Home now shows.
@@ -194,6 +213,7 @@ fun ShyspaceNavigation(core: ShyCore, settings: AppSettings, linkKeeper: LinkKee
                             if (link.stop() is StopOutcome.AlreadyJoined) {
                                 tabs.select(MainTab.HOME)
                                 home.retry()
+                                notices.onWorkspacesChanged()
                             } else {
                                 tabs.back()
                             }
@@ -214,8 +234,11 @@ fun ShyspaceNavigation(core: ShyCore, settings: AppSettings, linkKeeper: LinkKee
                         ChannelViewModel(core, route.workspaceId, route.channelId)
                     }
                     val state by channel.state.collectAsStateWithLifecycle()
+                    LaunchedEffect(route) { notices.onConversationOpened(route.workspaceId, route.channelId) }
+                    // Opened from a notification, the route has no title: the core's channel names it.
+                    val title = route.title.ifEmpty { state.channel?.let { channelTitle(it, state.people) }.orEmpty() }
                     ChannelScreen(
-                        title = route.title,
+                        title = title,
                         state = state,
                         onBack = tabs::back,
                         onSend = channel::send,
@@ -224,7 +247,7 @@ fun ShyspaceNavigation(core: ShyCore, settings: AppSettings, linkKeeper: LinkKee
                         onReact = channel::react,
                         onDelete = channel::delete,
                         onLoadOlder = channel::loadOlder,
-                        onOpenThread = { root -> backStack.add(Route.Thread(route.workspaceId, route.channelId, root.id, route.title)) },
+                        onOpenThread = { root -> backStack.add(Route.Thread(route.workspaceId, route.channelId, root.id, title)) },
                     )
                 }
                 entry<Route.Thread> { route ->
@@ -267,6 +290,11 @@ fun ShyspaceNavigation(core: ShyCore, settings: AppSettings, linkKeeper: LinkKee
                         saveFailed = saveFailed,
                         onOpenDevices = ready?.let { { backStack.add(Route.Devices(it.workspaceId)) } },
                         bottomBar = { tabBar(MainTab.YOU) },
+                        notifications = {
+                            pushStatus?.let { status ->
+                                NotificationsSection(status, onGetNtfy = notices.onGetNtfy, onOpenSettings = notices.onOpenNotificationSettings)
+                            }
+                        },
                     )
                 }
                 entry<Route.Devices> { route ->

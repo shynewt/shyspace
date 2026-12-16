@@ -1,0 +1,102 @@
+package dev.shynewt.shyspace.features.notices
+
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.provider.Settings
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
+import dev.shynewt.shyspace.R
+import dev.shynewt.shyspace.notices.PushStatus
+import dev.shynewt.shyspace.ui.SectionLabel
+import dev.shynewt.shyspace.ui.theme.LocalShyColors
+
+/** You › Notifications: how notices reach this phone, and the one step that helps when they can't. */
+@Composable
+fun NotificationsSection(status: PushStatus, onGetNtfy: () -> Unit, onOpenSettings: () -> Unit) {
+    SectionLabel(stringResource(R.string.notifications), modifier = Modifier.padding(start = 16.dp))
+    Text(
+        stringResource(
+            when (status) {
+                PushStatus.OFF -> R.string.notifications_off
+                PushStatus.BEING_ADDED -> R.string.notifications_being_added
+                PushStatus.NO_WAY_TO_PUSH -> R.string.notifications_no_way
+                PushStatus.WORKING -> R.string.notifications_working
+            },
+        ),
+        style = MaterialTheme.typography.bodyMedium,
+        color = LocalShyColors.current.palette.textMuted,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+    )
+    when (status) {
+        PushStatus.OFF -> OutlinedButton(onClick = onOpenSettings, modifier = Modifier.padding(horizontal = 16.dp)) {
+            Text(stringResource(R.string.open_settings))
+        }
+        PushStatus.NO_WAY_TO_PUSH -> GetNtfyCard(onGetNtfy = onGetNtfy, onNotNow = null)
+        PushStatus.BEING_ADDED, PushStatus.WORKING -> Unit
+    }
+}
+
+/**
+ * What to do when no app on the phone can deliver notices: install ntfy. [onNotNow] puts it away
+ * where it was offered unasked; Settings keeps it without that button.
+ */
+@Composable
+fun GetNtfyCard(onGetNtfy: () -> Unit, onNotNow: (() -> Unit)?) {
+    val colors = LocalShyColors.current.palette
+    Card(
+        colors = CardDefaults.cardColors(containerColor = colors.surface),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                stringResource(R.string.get_ntfy_title),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.semantics { heading() },
+            )
+            Text(stringResource(R.string.get_ntfy_detail), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onGetNtfy) { Text(stringResource(R.string.get_ntfy)) }
+                if (onNotNow != null) TextButton(onClick = onNotNow) { Text(stringResource(R.string.not_now)) }
+            }
+        }
+    }
+}
+
+/** ntfy's page in the phone's app store (F-Droid and Play both answer it), else its site. */
+fun openNtfyInstall(context: Context) {
+    val store = Intent(Intent.ACTION_VIEW, "market://details?id=io.heckel.ntfy".toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    try {
+        context.startActivity(store)
+    } catch (noStore: ActivityNotFoundException) {
+        context.startActivity(Intent(Intent.ACTION_VIEW, "https://ntfy.sh/".toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+}
+
+/** This app's page in Android's notification settings. */
+fun openNotificationSettings(context: Context) {
+    context.startActivity(
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+    )
+}

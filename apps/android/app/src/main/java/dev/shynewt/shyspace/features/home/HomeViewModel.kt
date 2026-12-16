@@ -92,15 +92,16 @@ class HomeViewModel(private val core: ShyCore) : ViewModel() {
 
     /**
      * Deletes a workspace that couldn't open from this phone (its folder and device key), then opens
-     * again. Everyone else keeps it.
+     * again. Everyone else keeps it. [onRemoved] runs once it's gone.
      */
-    fun removeFromDevice(workspaceId: String) {
+    fun removeFromDevice(workspaceId: String, onRemoved: () -> Unit) {
         // The core deletes only a workspace nothing holds open.
         stopShowing()
         mutableState.value = HomeState.Loading
         viewModelScope.launch {
             var removeError: String? = null
-            coreCall({ reason -> removeError = reason }) { core.app.leave(workspaceId) }
+            val isRemoved = coreCall({ reason -> removeError = reason }) { core.app.leave(workspaceId) } != null
+            if (isRemoved) onRemoved()
             open()
             val error = removeError ?: return@launch
             mutableState.value = when (val state = mutableState.value) {

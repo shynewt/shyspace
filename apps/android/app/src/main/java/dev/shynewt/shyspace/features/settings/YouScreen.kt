@@ -38,6 +38,8 @@ fun YouScreen(
     /** Opens your devices in the workspace Home shows; null while there's none. */
     onOpenDevices: (() -> Unit)?,
     bottomBar: @Composable () -> Unit,
+    /** How notifications reach this phone; nothing until there is a workspace. */
+    notifications: @Composable () -> Unit = {},
 ) {
     val colors = LocalShyColors.current.palette
     Scaffold(
@@ -71,6 +73,7 @@ fun YouScreen(
                     Text(stringResource(R.string.your_devices))
                 }
             }
+            notifications()
             SectionLabel(stringResource(R.string.privacy), modifier = Modifier.padding(start = 16.dp))
             // A setting, not a selection: only the switch shows its state, so the card stays plain.
             SegmentedListItem(

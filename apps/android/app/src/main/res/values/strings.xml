@@ -189,4 +189,22 @@
     <string name="remove">Remove</string>
     <string name="remove_this_one">Remove this one</string>
     <string name="remove_with_its_links">Also remove the devices it linked</string>
+    <string name="new_message">New message</string>
+    <string name="name_in_channel">%1$s in #%2$s</string>
+    <string name="mentioned_you_in_page">%1$s mentioned you in %2$s</string>
+    <string name="untitled_page">Untitled</string>
+    <plurals name="more_messages">
+        <item quantity="one">+%1$d more</item>
+        <item quantity="other">+%1$d more</item>
+    </plurals>
+    <string name="checking_channel">Background checks</string>
+    <string name="checking_for_messages">Checking for new messages</string>
+    <string name="notifications">Notifications</string>
+    <string name="notifications_working">Notifications usually arrive within seconds.</string>
+    <string name="notifications_no_way">Notifications can be hours late while your phone is idle.</string>
+    <string name="notifications_being_added">Notifications start once this phone is fully added to the workspace.</string>
+    <string name="notifications_off">Notifications are off for shyspace in Android settings.</string>
+    <string name="get_ntfy_title">Get notified right away</string>
+    <string name="get_ntfy_detail">Install ntfy, a free app that delivers notifications without Google. ntfy shows its own small notification while it runs; you can hide it in Android\'s settings.</string>
+    <string name="get_ntfy">Get ntfy</string>
 </resources>

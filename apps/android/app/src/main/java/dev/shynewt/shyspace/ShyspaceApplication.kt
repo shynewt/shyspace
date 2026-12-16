@@ -4,10 +4,20 @@ import dev.shynewt.shyspace.features.onboarding.LinkKeeper
 import dev.shynewt.shyspace.features.onboarding.CorePhoneLinking
 import android.app.Application
 import dev.shynewt.shyspace.core.AndroidDeviceKeyStore
+import androidx.core.app.NotificationManagerCompat
+import androidx.work.WorkManager
 import dev.shynewt.shyspace.core.KeystoreSealer
 import dev.shynewt.shyspace.core.PlatformTls
 import dev.shynewt.shyspace.core.ShyCore
 import dev.shynewt.shyspace.features.settings.AppSettings
+import dev.shynewt.shyspace.notices.NoticeHandling
+import dev.shynewt.shyspace.notices.NoticeInbox
+import dev.shynewt.shyspace.notices.NoticeIntake
+import dev.shynewt.shyspace.notices.NoticeSettings
+import dev.shynewt.shyspace.notices.NoticeWork
+import dev.shynewt.shyspace.notices.PushSetup
+import dev.shynewt.shyspace.notices.ShyNotifications
+import dev.shynewt.shyspace.notices.UnifiedPushDistributors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -27,6 +37,33 @@ class ShyspaceApplication : Application() {
     val settings: AppSettings by lazy {
         AppSettings(noBackupFilesDir.resolve(AppFiles.SETTINGS), CoroutineScope(SupervisorJob() + Dispatchers.IO))
     }
+
+    /** Work that outlives the screen that started it, such as handing a push over. */
+    val background = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    val notifications: ShyNotifications by lazy { ShyNotifications(this) }
+
+    val noticeSettings: NoticeSettings by lazy { NoticeSettings(noBackupFilesDir.resolve(AppFiles.NOTICE_SETTINGS), background) }
+
+    private val noticeInbox by lazy { NoticeInbox(noBackupFilesDir.resolve(AppFiles.NOTICE_INBOX)) }
+
+    private val noticeWork by lazy { NoticeWork(WorkManager.getInstance(this)) }
+
+    val noticeIntake: NoticeIntake by lazy { NoticeIntake(noticeSettings, noticeInbox, noticeWork) }
+
+    val noticeHandling: NoticeHandling by lazy { NoticeHandling(core, noticeInbox, notifications, noticeWork) }
+
+    val pushSetup: PushSetup by lazy {
+        PushSetup(
+            core,
+            noticeSettings,
+            UnifiedPushDistributors(this),
+            noticeWork,
+            noticeHandling,
+            label = getString(R.string.app_name),
+            areNotificationsEnabled = { NotificationManagerCompat.from(this).areNotificationsEnabled() },
+        )
+    }
 }
 
 /** Where the app keeps its data in `noBackupFilesDir`. Renaming one loses that data on every phone. */
@@ -34,4 +71,6 @@ internal object AppFiles {
     const val DEVICE_KEYS = "device-keys"
     const val WORKSPACES = "workspaces"
     const val SETTINGS = "settings.preferences_pb"
+    const val NOTICE_SETTINGS = "notices.preferences_pb"
+    const val NOTICE_INBOX = "notices"
 }

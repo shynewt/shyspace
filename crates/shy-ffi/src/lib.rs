@@ -21,3 +21,9 @@ pub use keys::{DeviceKeyStore, DeviceKeyStoreError};
 pub use workspace::{ChangeListener, ShyWorkspace, Subscription, SyncProblems};
 
 uniffi::setup_scaffolding!();
+
+/// How many bytes every notice is: a push of any other size isn't one.
+#[uniffi::export]
+pub fn notice_wire_len() -> u32 {
+    shy_core::notices::format::NOTICE_WIRE_LEN as u32
+}
