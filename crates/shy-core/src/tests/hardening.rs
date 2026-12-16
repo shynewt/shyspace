@@ -3194,6 +3194,8 @@ struct FlakyStore {
     unreadable: Mutex<std::collections::HashSet<String>>,
     /// Keys whose next download fails, as a network blip would.
     unreadable_once: Mutex<std::collections::HashSet<String>>,
+    /// Keys whose next download fails on the way, as a dropped connection does.
+    fail_next_get_of: Mutex<std::collections::HashSet<String>>,
     refused_reads: std::sync::atomic::AtomicUsize,
     /// Every download claims a size of one byte, whatever it holds.
     understates_sizes: std::sync::atomic::AtomicBool,
@@ -3304,6 +3306,9 @@ impl ObjectStore for FlakyStore {
     }
     async fn get_opts(&self, location: &Path, options: GetOptions) -> object_store::Result<GetResult> {
         self.downloads.lock().unwrap().push(location.to_string());
+        if self.fail_next_get_of.lock().unwrap().remove(location.as_ref()) {
+            return Err(Self::failure());
+        }
         let is_blip = self.unreadable_once.lock().unwrap().remove(location.as_ref());
         if is_blip || self.unreadable.lock().unwrap().contains(location.as_ref()) {
             self.refused_reads
@@ -8761,6 +8766,100 @@ async fn the_admin_never_clears_a_commit_under_newer_rules_it_signed() {
     assert_eq!(left.as_deref(), Some(newer.as_slice()));
     let error = admin.status().error.unwrap_or_default();
     assert!(error.contains("another device is acting as admin"), "{error}");
+}
+
+/// The check runs only every 10 minutes, but its warning stays up in
+/// between, until a later check finds the slot changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_warning_of_another_admin_device_stays_until_the_slot_changes() {
+    let (_root, bucket, admin, _bob) = admin_and_bob().await;
+    let from_epoch = epoch_of(&admin);
+    bucket
+        .put_commit(from_epoch, Newer::Rules.commit(&admin, from_epoch))
+        .await
+        .unwrap();
+    admin.sync().await;
+
+    admin.check().await;
+    admin.check().await;
+
+    let error = admin.status().error.unwrap_or_default();
+    assert!(error.contains("another device is acting as admin"), "{error}");
+
+    bucket.delete_commit(from_epoch).await.unwrap();
+    admin.sync().await;
+
+    assert_eq!(admin.status().error, None);
+}
+
+/// Writing over a commit made with the admin's key that this device never
+/// made could leave members who followed it and members who didn't in
+/// different groups, so the admin makes no commit of its own while one is
+/// there, and goes on once it is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_admin_makes_no_commit_while_another_device_acts_as_admin() {
+    let (_root, bucket, admin, bob) = admin_and_bob().await;
+    let from_epoch = epoch_of(&admin);
+    let others = commit::sign_in_format(
+        &signing_keys(&admin),
+        from_epoch,
+        commit::COMMIT_FORMAT,
+        DEVICE_RULES,
+    )
+    .unwrap();
+    bucket.put_commit(from_epoch, others.clone()).await.unwrap();
+
+    let refused = admin.remove_member(&bob.my_id()).await.unwrap_err();
+
+    assert!(
+        format!("{refused:#}").contains("another device is acting as admin"),
+        "{refused:#}"
+    );
+    assert_eq!(epoch_of(&admin), from_epoch);
+    let left = bucket.commit(from_epoch).await.unwrap();
+    assert_eq!(left.as_deref(), Some(others.as_slice()));
+
+    bucket.delete_commit(from_epoch).await.unwrap();
+    admin.remove_member(&bob.my_id()).await.unwrap();
+    assert!(epoch_of(&admin) > from_epoch);
+}
+
+/// Anyone with the bucket keys, a member about to be removed too, can put
+/// an object in the admin's next slot that a plain GET is refused. The
+/// admin can't tell whose it is, so it still commits, writing over it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slot_the_admin_cant_read_doesnt_stop_its_commits() {
+    let root = tempfile::tempdir().unwrap();
+    let (store, _bucket, admin, bob, _carol) = on_a_flaky_store(root.path()).await;
+    let from_epoch = epoch_of(&admin);
+    store
+        .plant_unreadable(&format!("mls/commit/{from_epoch:020}"), b"junk")
+        .await;
+
+    admin.remove_member(&bob.my_id()).await.unwrap();
+
+    assert!(epoch_of(&admin) > from_epoch);
+}
+
+/// A read of its next slot that fails on the way proves nothing about what
+/// is there, so the admin waits and tries again rather than write over what
+/// may be another admin device's commit.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_admin_waits_out_a_failed_read_of_its_next_slot() {
+    let root = tempfile::tempdir().unwrap();
+    let (store, _bucket, admin, bob, _carol) = on_a_flaky_store(root.path()).await;
+    let from_epoch = epoch_of(&admin);
+    store
+        .fail_next_get_of
+        .lock()
+        .unwrap()
+        .insert(format!("mls/commit/{from_epoch:020}"));
+
+    assert!(admin.remove_member(&bob.my_id()).await.is_err());
+    assert_eq!(epoch_of(&admin), from_epoch);
+
+    admin.remove_member(&bob.my_id()).await.unwrap();
+    assert!(epoch_of(&admin) > from_epoch);
 }
 
 /// A restore from an old snapshot, made possible by deleting the commit

@@ -2,16 +2,20 @@
 
 use std::sync::atomic::Ordering;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use tracing::warn;
 
 use super::{
     commit,
     mls::{MapKeyMismatch, Mls},
 };
-use crate::{views::Change, workspace::Workspace};
+use crate::{
+    transport::read_failures::is_unreadable_object,
+    views::Change,
+    workspace::{State, Workspace},
+};
 
-const SIGNED_BY_ANOTHER_ADMIN_DEVICE: &str = "the admin's next commit slot holds a commit signed with the admin's key that this device never made: another device is acting as admin, or this one was restored from an old snapshot. Keep only one admin device";
+pub(crate) const ANOTHER_ADMIN_DEVICE: &str = "Your admin key signed a change this device never made: another device is acting as admin, or this one was restored from an old recovery snapshot. Keep only one admin device.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CommitOutcome {
@@ -230,10 +234,10 @@ impl Workspace {
             let state = self.state();
             let current = state.mls.epoch()?;
             let covered = Workspace::commits_the_snapshot_covers(&state.store)?;
-            // The admin saves each commit before it uploads it, so with none
-            // saved from this epoch, whatever is in its slot isn't the admin's.
-            let foreign_slot =
-                (self.is_admin() && state.store.commit_record(current)?.is_none()).then_some(current);
+            let foreign_slot = match self.is_admin() {
+                true => unsaved_next_slot(&state)?,
+                false => None,
+            };
             let mut records = state.store.commit_records()?;
             records.retain(|(from_epoch, _)| {
                 *from_epoch < current && covered.is_none_or(|covered| *from_epoch < covered)
@@ -270,27 +274,73 @@ impl Workspace {
                 _ => self.bucket().put_commit(from_epoch, signed).await?,
             }
         }
-        if let Some(slot) = foreign_slot.filter(|slot| listed.contains_key(slot)) {
-            self.clear_foreign_commit(slot).await?;
-        }
+        let has_commit_from_another_admin_device = match foreign_slot.filter(|slot| listed.contains_key(slot))
+        {
+            Some(slot) if self.is_signed_with_my_admin_key(slot).await? => true,
+            Some(slot) => {
+                self.clear_foreign_commit(slot).await?;
+                false
+            }
+            None => false,
+        };
+        self.inner
+            .has_commit_from_another_admin_device
+            .store(has_commit_from_another_admin_device, Ordering::SeqCst);
         Ok(is_holding_back)
+    }
+
+    /// Refuses a commit of the admin's own while its next slot holds a
+    /// commit signed with its key that it never made: writing over that one
+    /// could leave members who followed it and members who didn't in
+    /// different groups. An object it can't read doesn't stop it: anyone
+    /// with the bucket keys could put one there that a plain GET is refused,
+    /// and so block every commit, their own removal too. A read that fails on
+    /// the way makes it wait, as the slot may hold another device's commit.
+    pub(crate) async fn ensure_no_commit_from_another_admin_device(&self) -> Result<()> {
+        let Some(slot) = unsaved_next_slot(&self.state())? else {
+            return Ok(());
+        };
+        let has_commit_from_another_admin_device = match self.is_signed_with_my_admin_key(slot).await {
+            Ok(is_signed) => is_signed,
+            Err(error) if is_unreadable_object(&error) => {
+                warn!(
+                    "the admin's next commit slot holds an object it can't read; committing over it: {error:#}"
+                );
+                false
+            }
+            Err(error) => {
+                return Err(
+                    error.context("couldn't check the admin's next commit slot before committing; try again")
+                );
+            }
+        };
+        self.inner
+            .has_commit_from_another_admin_device
+            .store(has_commit_from_another_admin_device, Ordering::SeqCst);
+        ensure!(!has_commit_from_another_admin_device, ANOTHER_ADMIN_DEVICE);
+        Ok(())
+    }
+
+    /// Whether a commit slot holds a commit signed with this device's admin
+    /// key, under rules this version knows or newer ones. In the admin's
+    /// next slot, one it never saved means a second device holds the
+    /// admin's key, or this one was restored from an old snapshot: it is
+    /// never cleared.
+    async fn is_signed_with_my_admin_key(&self, slot: u64) -> Result<bool> {
+        let Some(bytes) = self.bucket().commit(slot).await? else {
+            return Ok(false);
+        };
+        let verified = commit::verify(&bytes, slot, &self.inner.signing_keys.signer_id());
+        Ok(match verified {
+            Ok(_) => true,
+            Err(error) => error.downcast_ref::<commit::NewerCommit>().is_some(),
+        })
     }
 
     /// Clears the admin's next commit slot, which holds something this
     /// device never saved: members would wait on it, and one claiming a
-    /// newer format asks them to update, until the admin's next commit. A
-    /// commit the admin signed is never cleared: it means a second device
-    /// holds the admin's key, or this one was restored from an old snapshot.
+    /// newer format asks them to update, until the admin's next commit.
     async fn clear_foreign_commit(&self, slot: u64) -> Result<()> {
-        if let Some(bytes) = self.bucket().commit(slot).await? {
-            match commit::verify(&bytes, slot, &self.inner.signing_keys.signer_id()) {
-                Ok(_) => bail!(SIGNED_BY_ANOTHER_ADMIN_DEVICE),
-                Err(error) if error.downcast_ref::<commit::NewerCommit>().is_some() => {
-                    bail!(SIGNED_BY_ANOTHER_ADMIN_DEVICE)
-                }
-                Err(_) => {}
-            }
-        }
         warn!("the admin's next commit slot holds something the admin didn't put there; clearing it");
         self.bucket().delete_commit(slot).await
     }
@@ -309,4 +359,12 @@ impl Workspace {
         }
         Ok(())
     }
+}
+
+/// The admin's next commit slot, unless this device saved a commit for it:
+/// the admin saves each commit before it uploads it, so whatever is in an
+/// unsaved slot isn't one this device made.
+fn unsaved_next_slot(state: &State) -> Result<Option<u64>> {
+    let current = state.mls.epoch()?;
+    Ok(state.store.commit_record(current)?.is_none().then_some(current))
 }

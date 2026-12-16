@@ -21,7 +21,7 @@ mod replicate;
 pub use heads::Hint;
 pub use relay::RelayState;
 
-use std::time::Duration;
+use std::{sync::atomic::Ordering, time::Duration};
 
 /// How often huddle participants whose refreshes stopped are dropped.
 const HUDDLE_EXPIRY_CHECK: Duration = Duration::from_secs(5);
@@ -35,7 +35,10 @@ pub(crate) use pacing::has_slept;
 use pacing::{Pacing, SHORT_WAIT};
 
 use crate::{
-    membership::commit::{NewerCommit, NewerFormatHint},
+    membership::{
+        commit::{NewerCommit, NewerFormatHint},
+        follow::ANOTHER_ADMIN_DEVICE,
+    },
     ops::now_ms,
     transport::{
         direct::DirectMessage,
@@ -583,6 +586,14 @@ impl Workspace {
                 }
             } else if has_snapshot && let Err(error) = self.publish_late_commits().await {
                 errors.push(error);
+            }
+            // Found only by the slow duties, so kept up in between.
+            if self
+                .inner
+                .has_commit_from_another_admin_device
+                .load(Ordering::SeqCst)
+            {
+                errors.push(anyhow::anyhow!(ANOTHER_ADMIN_DEVICE));
             }
             let pulled = match kind {
                 PassKind::Sweep => self.pull().await,

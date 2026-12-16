@@ -384,6 +384,10 @@ pub(crate) struct Inner {
     /// finished it, or its newcomer's grant couldn't be sealed. In memory
     /// only: a restart's first sweep puts back every missing commit.
     pub has_late_commit: std::sync::atomic::AtomicBool,
+    /// Whether the admin's next commit slot held, at the last check, a
+    /// commit signed with this device's admin key that it never made. In
+    /// memory only: the first slow duties after a restart check again.
+    pub has_commit_from_another_admin_device: std::sync::atomic::AtomicBool,
     /// What we held of each unfinished removed member's log when we last
     /// read it, so a check reads again only once something new came.
     pub removal_reads: Mutex<std::collections::HashMap<PublicKey, u64>>,

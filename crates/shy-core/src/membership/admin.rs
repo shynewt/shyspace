@@ -352,7 +352,7 @@ impl Workspace {
     pub async fn approve_invite(&self, token: &str) -> Result<()> {
         self.ensure_admin()?;
         // No pass may upload the commit before the snapshot below covers it.
-        let _no_pass = self.lock_for_commit().await?;
+        let _no_pass = self.lock_for_own_commit().await?;
         let (from_epoch, signed, sealed) = {
             let mut state = self.state();
             let pending = state
@@ -482,7 +482,7 @@ impl Workspace {
             bail!("a simulated disk error before adding a device");
         }
         // No pass may upload the commit before the snapshot below covers it.
-        let _no_pass = self.lock_for_commit().await?;
+        let _no_pass = self.lock_for_own_commit().await?;
         let workspace_id = &self.inner.config.workspace_id;
         let certificates = std::slice::from_ref(certificate);
         let (from_epoch, signed, welcome) = {
@@ -783,7 +783,7 @@ impl Workspace {
         also: impl FnOnce(&Store) -> Result<()> + Send,
     ) -> Result<()> {
         // No pass may upload the commit before the snapshot below covers it.
-        let _no_pass = self.lock_for_commit().await?;
+        let _no_pass = self.lock_for_own_commit().await?;
         let devices = choose(&self.state())?;
         for device in &devices {
             self.collect_removed_log(device)
@@ -849,6 +849,14 @@ impl Workspace {
             .has_late_commit
             .store(true, std::sync::atomic::Ordering::SeqCst);
         error.context("the change is made and will finish at the next sync")
+    }
+
+    /// Takes the commit lock for a commit of our own, which waits while
+    /// another device acts as admin.
+    async fn lock_for_own_commit(&self) -> Result<tokio::sync::MutexGuard<'_, ()>> {
+        let no_other_commit = self.lock_for_commit().await?;
+        self.ensure_no_commit_from_another_admin_device().await?;
+        Ok(no_other_commit)
     }
 
     /// Seals the grants owed for the current epoch, left unsealed by an add
@@ -1046,7 +1054,7 @@ impl Workspace {
     pub(crate) async fn commit_keys_only(&self) -> Result<()> {
         self.ensure_admin()?;
         // No pass may upload the commit before the snapshot below covers it.
-        let _no_pass = self.lock_for_commit().await?;
+        let _no_pass = self.lock_for_own_commit().await?;
         let (from_epoch, signed) = {
             let mut state = self.state();
             let from_epoch = state.mls.epoch()?;
