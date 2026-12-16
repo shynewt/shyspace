@@ -283,7 +283,8 @@ CREATE TABLE private_closures (
     PRIMARY KEY (origin_author, origin_seq));
 CREATE INDEX private_closures_by_member ON private_closures (channel, member);
 CREATE TABLE forks (author BLOB NOT NULL, seq INTEGER NOT NULL, proof BLOB NOT NULL, PRIMARY KEY (author, seq));
-CREATE TABLE fork_proofs_checked (path TEXT PRIMARY KEY, waiting_for_epoch INTEGER);
+CREATE TABLE fork_proofs_checked (
+    path TEXT PRIMARY KEY, waiting_for_epoch INTEGER, newer_proof_format INTEGER, newer_op_format INTEGER);
 CREATE TABLE fork_proof_failures (path TEXT PRIMARY KEY, failures INTEGER NOT NULL, retry_after_ms INTEGER NOT NULL);
 CREATE TABLE fork_proof_copies (author BLOB NOT NULL, seq INTEGER NOT NULL, path TEXT NOT NULL, version TEXT, PRIMARY KEY (author, seq));
 CREATE TABLE profile_details (

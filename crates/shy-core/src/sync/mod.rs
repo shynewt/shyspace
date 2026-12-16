@@ -30,6 +30,8 @@ use serde::Serialize;
 use tokio::sync::mpsc;
 use tracing::warn;
 
+#[cfg(test)]
+pub(crate) use forks::encode_fork_proof;
 use key_handoff::KeyState;
 pub(crate) use pacing::has_slept;
 use pacing::{Pacing, SHORT_WAIT};

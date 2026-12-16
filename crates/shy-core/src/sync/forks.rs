@@ -11,22 +11,26 @@ use std::collections::{HashMap, HashSet};
 use anyhow::Result;
 use bytes::Bytes;
 use iroh::PublicKey;
-use serde::{Deserialize, Serialize};
 use tracing::warn;
 
+pub(crate) use self::proof::encode_fork_proof;
+use self::proof::{ForkProof, Read};
 use super::receive::{AuthorKey, MAX_PENDING_EPOCHS_AHEAD, author_epoch_key};
 use crate::{
     crypto,
     ops::{Envelope, now_ms},
-    storage::CheckedFork,
+    storage::{CheckedFork, NewerClaim},
     transport::bucket::{ListedProof, MAX_FORK_PROOF_BYTES},
     views::Change,
     workspace::{State, Workspace},
 };
 
+mod proof;
+
 /// Fork proof objects fetched a pass, oldest first: never-tried ones up
 /// to these limits, and as many again that failed before and whose wait
-/// is over, fewest failures first. Each object is fetched once, ever, so
+/// is over, fewest failures first. Each object is fetched once, ever (by
+/// each version, if a newer one wrote it), so
 /// this only spreads out the work junk listed under many names costs;
 /// oldest first, junk put after a proof can't hold it back. No object over
 /// the byte limit is fetched at all.
@@ -39,19 +43,14 @@ enum Fetched {
     Failed,
 }
 
-/// Two versions of one op, each one byte-for-byte as it arrived.
-#[derive(Serialize, Deserialize)]
-struct ForkProof {
-    first: Envelope,
-    second: Envelope,
-}
-
 enum Verdict {
     Forked,
     /// The same op twice, or not a proof at all.
     Refused(String),
     /// It needs this epoch's key, which hasn't arrived yet.
     NotYet(u64),
+    /// A newer version wrote it, or an op in it: nothing can be checked.
+    Newer(NewerClaim),
 }
 
 /// What another copy of an op we already have came to.
@@ -81,10 +80,7 @@ impl Workspace {
         }
         // The new copy is judged first, so junk fails before the stored op
         // (as large as an op gets, and signed hybrid maybe) is opened.
-        let proof = postcard::to_stdvec(&ForkProof {
-            first: envelope.clone(),
-            second: stored,
-        })?;
+        let proof = encode_fork_proof(envelope, &stored)?;
         match judge(state, &author, seq, &proof)? {
             Verdict::Forked => {
                 let fork = CheckedFork { author, seq, proof };
@@ -94,6 +90,9 @@ impl Workspace {
                 "another copy of {author}'s op {seq}: {reason}"
             ))),
             Verdict::NotYet(_) => Ok(SecondLook::NotYet),
+            Verdict::Newer(_) => Ok(SecondLook::Refused(format!(
+                "another copy of {author}'s op {seq}, in a newer format: only a hint"
+            ))),
         }
     }
 
@@ -139,6 +138,7 @@ impl Workspace {
                     state.store.mark_fork_proof_checked(path, None)?;
                 }
                 Verdict::NotYet(epoch) => state.store.mark_fork_proof_checked(path, Some(epoch))?,
+                Verdict::Newer(claim) => state.store.mark_fork_proof_newer(path, claim)?,
             }
         }
         if !proved.is_empty() {
@@ -339,8 +339,10 @@ fn judge(state: &State, author: &PublicKey, seq: u64, proof: &[u8]) -> Result<Ve
     if u64::try_from(proof.len())? > MAX_FORK_PROOF_BYTES {
         return refused("too large to be a proof");
     }
-    let Ok(ForkProof { first, second }) = postcard::from_bytes(proof) else {
-        return refused("unreadable");
+    let ForkProof { first, second } = match proof::read(proof) {
+        Read::Proof(proof) => *proof,
+        Read::Newer(format) => return Ok(Verdict::Newer(NewerClaim::Proof(format))),
+        Read::Unreadable => return refused("unreadable"),
     };
     let newest_epoch = state.mls.epoch()? + MAX_PENDING_EPOCHS_AHEAD;
     let mut signed = Vec::new();
@@ -364,6 +366,9 @@ fn judge(state: &State, author: &PublicKey, seq: u64, proof: &[u8]) -> Result<Ve
                 // The header the author signed holds the epoch, so a
                 // different epoch is a different version too.
                 Ok(body) => signed.push((version.epoch, body)),
+                Err(error) if error.downcast_ref::<crypto::NewerFormat>().is_some() => {
+                    return Ok(Verdict::Newer(NewerClaim::Op(version.format)));
+                }
                 Err(error) => return Ok(Verdict::Refused(format!("{error:#}"))),
             },
         }

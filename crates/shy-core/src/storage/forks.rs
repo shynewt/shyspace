@@ -9,7 +9,11 @@ use iroh::PublicKey;
 use rusqlite::{OptionalExtension, params};
 
 use super::{ApplyContext, Store, private::read_key};
-use crate::ops::Envelope;
+use crate::{crypto::OP_FORMAT, ops::Envelope};
+
+/// The format of the fork proofs this version writes and judges. A proof
+/// leads with it, read before anything else.
+pub(crate) const FORK_PROOF_FORMAT: u32 = 1;
 
 const FIRST_RETRY_MS: i64 = 10 * 60 * 1000;
 const LONGEST_RETRY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -18,6 +22,15 @@ const LONGEST_RETRY_MS: i64 = 24 * 60 * 60 * 1000;
 pub(crate) struct ProofFailures {
     pub count: u32,
     pub retry_after_ms: i64,
+}
+
+/// A format a fork proof object claimed that this version doesn't read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NewerClaim {
+    /// The proof's own.
+    Proof(u32),
+    /// An op's in it.
+    Op(u32),
 }
 
 /// A fork whose proof checked out.
@@ -76,6 +89,23 @@ impl Store {
         Ok(())
     }
 
+    /// Remembers a proof object in a format this version doesn't read: it
+    /// is fetched again only by an app that reads the format it claimed, so
+    /// junk that seems to claim one far ahead is fetched once, like other
+    /// junk.
+    pub(crate) fn mark_fork_proof_newer(&self, path: &str, claim: NewerClaim) -> Result<()> {
+        let (proof_format, op_format) = match claim {
+            NewerClaim::Proof(format) => (Some(format), None),
+            NewerClaim::Op(format) => (None, Some(format)),
+        };
+        self.db.execute(
+            "INSERT OR REPLACE INTO fork_proofs_checked (path, newer_proof_format, newer_op_format)
+             VALUES (?, ?, ?)",
+            params![path, proof_format, op_format],
+        )?;
+        Ok(())
+    }
+
     /// Forgets what was learned about proof objects the bucket no longer
     /// lists: names are never reused, so it can't matter again, and the
     /// store then holds no more of them than the listing does.
@@ -113,15 +143,19 @@ impl Store {
         Ok(slots)
     }
 
-    /// Proof objects not worth fetching again: they proved nothing, or
-    /// still wait for an epoch key we don't have.
+    /// Proof objects not worth fetching again: they proved nothing, still
+    /// wait for an epoch key we don't have, or claimed a format we don't
+    /// read.
     pub(crate) fn settled_fork_proofs(&self) -> Result<HashSet<String>> {
         let mut statement = self.db.prepare(
-            "SELECT path FROM fork_proofs_checked c WHERE c.waiting_for_epoch IS NULL
-                 OR NOT EXISTS (SELECT 1 FROM epoch_keys k WHERE k.epoch = c.waiting_for_epoch)",
+            "SELECT path FROM fork_proofs_checked c
+             WHERE (c.waiting_for_epoch IS NULL
+                    OR NOT EXISTS (SELECT 1 FROM epoch_keys k WHERE k.epoch = c.waiting_for_epoch))
+               AND (c.newer_proof_format IS NULL OR c.newer_proof_format > ?)
+               AND (c.newer_op_format IS NULL OR c.newer_op_format > ?)",
         )?;
         let paths = statement
-            .query_map([], |row| row.get(0))?
+            .query_map([FORK_PROOF_FORMAT, OP_FORMAT], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(paths)
     }
@@ -218,5 +252,39 @@ impl Store {
             .query_map([], |row| Ok((read_key(row.get(0)?)?, row.get(1)?, row.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(forks)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::TEST_DB_KEY;
+
+    /// A proof object marked as newer is fetched again by an app that reads
+    /// the format it claimed, as this one would after an update.
+    #[test]
+    fn a_proof_in_a_format_the_app_reads_is_fetched_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("db"), TEST_DB_KEY).unwrap();
+        let claims = [
+            ("proof ahead", NewerClaim::Proof(FORK_PROOF_FORMAT + 1), true),
+            ("op ahead", NewerClaim::Op(OP_FORMAT + 1), true),
+            ("proof read now", NewerClaim::Proof(FORK_PROOF_FORMAT), false),
+            ("op read now", NewerClaim::Op(OP_FORMAT), false),
+        ];
+        for (path, claim, _) in claims {
+            store.mark_fork_proof_newer(path, claim).unwrap();
+        }
+
+        let settled = store.settled_fork_proofs().unwrap();
+
+        for (path, _, is_settled) in claims {
+            assert_eq!(settled.contains(path), is_settled, "{path}");
+        }
+        store.mark_fork_proof_checked("proof read now", None).unwrap();
+        assert!(
+            store.settled_fork_proofs().unwrap().contains("proof read now"),
+            "judged since"
+        );
     }
 }

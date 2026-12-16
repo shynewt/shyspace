@@ -27,7 +27,8 @@ use crate::{
     },
     ops::{Envelope, Op, OpBody, SignatureKind, now_ms},
     signing::{HybridSignature, Purpose, SigningKeys},
-    storage::DeviceSource,
+    storage::{DeviceSource, FORK_PROOF_FORMAT},
+    sync::encode_fork_proof,
     transport::bucket::{Bucket, parse_segment_name, segment_name_for},
     views::PresenceState,
     workspace::MIN_CHANGE_GAP_MS,
@@ -11337,8 +11338,8 @@ mod fork_proof_names {
         let (store, bucket, admin, bob, carol) = on_a_flaky_store(root.path()).await;
         *store.refuse_overwrites_under.lock().unwrap() = Some("ops/".into());
         let (one, other) = two_versions(&admin, &bob);
-        for proof in [(one.clone(), other.clone()), (other.clone(), one.clone())] {
-            let proof = postcard::to_stdvec(&proof).unwrap();
+        for (first, second) in [(&one, &other), (&other, &one)] {
+            let proof = encode_fork_proof(first, second).unwrap();
             let predictable = format!(
                 "ops/forks/{}/{:020}/{}",
                 bob.my_id(),
@@ -11400,6 +11401,61 @@ mod fork_proof_names {
         assert_eq!(junk_downloads, junk, "each junk name once, never again");
         // Besides, Carol checks once a run that the bucket holds her proof.
         assert!(proof_downloads(&store, &bob) <= first + 1);
+    }
+
+    /// A proof in a newer format, or with an op in a newer format, can't be
+    /// checked: it is only a hint. This version downloads it once, ever,
+    /// like junk, and doesn't take it as a proof; an app that reads what it
+    /// claimed downloads it again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_proof_in_a_newer_format_waits_for_an_app_that_reads_it() {
+        let root = tempfile::tempdir().unwrap();
+        let (store, bucket, admin, bob, carol) = on_a_flaky_store(root.path()).await;
+        let (one, other) = two_versions(&admin, &bob);
+        carol.receive(one.clone()).unwrap();
+        let newer_proofs = [
+            postcard::to_stdvec(&(FORK_PROOF_FORMAT + 1, b"anything at all")).unwrap(),
+            encode_fork_proof(&one, &in_a_newer_format(other)).unwrap(),
+        ];
+        let mut paths = Vec::new();
+        for proof in newer_proofs {
+            let (path, _) = bucket.put_fork_proof(&bob.me(), one.seq, proof).await.unwrap();
+            paths.push(path);
+        }
+        let downloads_of = |store: &FlakyStore, path: &str| {
+            let downloads = store.downloads.lock().unwrap();
+            downloads.iter().filter(|key| key.as_str() == path).count()
+        };
+
+        carol.sync().await;
+        drop(carol);
+        let carol = Workspace::open_with(
+            &data_dir(&root.path().join("carol")),
+            connector(&bucket),
+            Networking::Offline,
+        )
+        .await
+        .unwrap();
+        carol.sync().await;
+
+        for path in &paths {
+            assert_eq!(
+                downloads_of(&store, path),
+                1,
+                "once, also across a restart: {path}"
+            );
+        }
+        assert!(!carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
+
+        // As if Carol's app were updated to read the formats they claimed.
+        carol.state().store.execute_for_test(
+            "UPDATE fork_proofs_checked
+             SET newer_proof_format = newer_proof_format - 1, newer_op_format = newer_op_format - 1",
+        );
+        carol.sync().await;
+        for path in &paths {
+            assert_eq!(downloads_of(&store, path), 2, "read again: {path}");
+        }
     }
 
     /// The admin, holding the proof, keeps one copy in the bucket however
@@ -11611,7 +11667,7 @@ mod fork_proof_names {
         let root = tempfile::tempdir().unwrap();
         let (store, bucket, admin, bob, carol) = on_a_flaky_store(root.path()).await;
         let (one, other) = two_versions(&admin, &bob);
-        let proof = postcard::to_stdvec(&(one.clone(), other)).unwrap();
+        let proof = encode_fork_proof(&one, &other).unwrap();
         for _ in 0..3 {
             bucket
                 .put_fork_proof(&bob.me(), one.seq, proof.clone())
@@ -11679,14 +11735,14 @@ mod fork_proof_names {
                 },
             )
         };
-        let signed_at_the_end = postcard::to_stdvec(&(at_the_end("one"), at_the_end("another"))).unwrap();
+        let signed_at_the_end = encode_fork_proof(&at_the_end("one"), &at_the_end("another")).unwrap();
         bucket
             .put_fork_proof(&bob.me(), u64::MAX - 1, signed_at_the_end)
             .await
             .unwrap();
         let mut far_off = other.clone();
         far_off.epoch = u64::MAX;
-        let huge_epoch = postcard::to_stdvec(&(one.clone(), far_off)).unwrap();
+        let huge_epoch = encode_fork_proof(&one, &far_off).unwrap();
         let huge_epoch_name = format!("ops/forks/{}/{:020}/0-junk", bob.my_id(), one.seq);
         bucket.put_raw(&huge_epoch_name, huge_epoch).await.unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;

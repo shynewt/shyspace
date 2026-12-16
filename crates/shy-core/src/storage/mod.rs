@@ -47,7 +47,7 @@ pub use device_notices::{DEVICE_NOTICE_LIFETIME_MS, DeviceNoticeKind, KeptDevice
 pub use devices::DeviceSource;
 pub(crate) use devices::{CERTIFICATE_LIFETIME_EPOCHS, MAX_DEVICES_PER_PERSON};
 pub use files::{BlobRemoval, StoredFile};
-pub(crate) use forks::CheckedFork;
+pub(crate) use forks::{CheckedFork, FORK_PROOF_FORMAT, NewerClaim};
 pub use invites::PendingRequest;
 pub(crate) use notice_registration::PushEndpoint;
 pub use page_mentions::PageMentionSpot;

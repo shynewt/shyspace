@@ -5,6 +5,7 @@ use super::support::*;
 use crate::{
     Workspace,
     ops::{Envelope, Op, new_owned_id},
+    sync::encode_fork_proof,
     transport::bucket::Bucket,
 };
 
@@ -117,11 +118,11 @@ async fn a_copy_encrypted_again_frames_nobody() {
     // Nor does a "proof" made of two copies, put in the bucket by hand, and
     // it's fetched only once.
     carol.receive(fork.for_admin.clone()).unwrap();
-    let copies = (
-        fork.for_admin.clone(),
-        encrypted_again(&fork.for_admin, &epoch_key, 100),
-    );
-    let proof = postcard::to_stdvec(&copies).unwrap();
+    let proof = encode_fork_proof(
+        &fork.for_admin,
+        &encrypted_again(&fork.for_admin, &epoch_key, 100),
+    )
+    .unwrap();
     let (path, _) = fork
         .bucket
         .put_fork_proof(&fork.bob.me(), fork.for_admin.seq, proof)
@@ -142,13 +143,9 @@ async fn a_proof_about_another_op_proves_nothing() {
     }
 
     // Two real but different ops of Bob's, filed as if they shared a number.
-    let mismatched = (fork.for_admin.clone(), fork.after.clone());
+    let mismatched = encode_fork_proof(&fork.for_admin, &fork.after).unwrap();
     fork.bucket
-        .put_fork_proof(
-            &fork.bob.me(),
-            fork.for_admin.seq,
-            postcard::to_stdvec(&mismatched).unwrap(),
-        )
+        .put_fork_proof(&fork.bob.me(), fork.for_admin.seq, mismatched)
         .await
         .unwrap();
     sync_all(&[admin, carol]).await;
@@ -185,7 +182,7 @@ async fn a_proof_for_an_epoch_far_ahead_is_refused_and_not_fetched_again() {
     carol.receive(fork.for_admin.clone()).unwrap();
     let mut far_ahead = fork.for_carol.clone();
     far_ahead.epoch += 1_000;
-    let proof = postcard::to_stdvec(&(fork.for_admin.clone(), far_ahead)).unwrap();
+    let proof = encode_fork_proof(&fork.for_admin, &far_ahead).unwrap();
     let (path, _) = fork
         .bucket
         .put_fork_proof(&fork.bob.me(), fork.for_admin.seq, proof)
