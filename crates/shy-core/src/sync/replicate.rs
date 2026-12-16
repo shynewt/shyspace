@@ -70,6 +70,8 @@ impl std::error::Error for NewerOwnSegment {}
 /// How often a sweep reads every author past what we hold, at most.
 const SWEEP_EVERY_MS: i64 = 60 * 60 * 1000;
 const LAST_SWEEP_META: &str = "last_sweep_ms";
+/// Followed by an author's id: how far their log is checked against the bucket.
+const CHECKED_AGAINST_BUCKET_META: &str = "checked_against_bucket/";
 
 #[derive(Default)]
 pub(super) struct SegmentsRead {
@@ -99,8 +101,8 @@ impl SegmentsRead {
     }
 }
 
-fn checked_key(author: &PublicKey) -> String {
-    format!("checked_against_bucket/{}", member_id(author))
+fn checked_meta(author: &PublicKey) -> String {
+    format!("{CHECKED_AGAINST_BUCKET_META}{}", member_id(author))
 }
 
 /// How far a log is checked against the bucket once `ranges` are: the
@@ -346,11 +348,11 @@ impl Workspace {
     fn save_checked(&self, author: &PublicKey, checked: u64) -> Result<()> {
         self.state()
             .store
-            .set_meta(&checked_key(author), &checked.to_le_bytes())
+            .set_meta(&checked_meta(author), &checked.to_le_bytes())
     }
 
     pub(crate) fn checked_against_bucket(&self, author: &PublicKey) -> Result<u64> {
-        let Some(saved) = self.state().store.meta(&checked_key(author))? else {
+        let Some(saved) = self.state().store.meta(&checked_meta(author))? else {
             return Ok(0);
         };
         let bytes = <[u8; 8]>::try_from(saved.as_slice())

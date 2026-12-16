@@ -54,12 +54,18 @@ pub(crate) use notice_registration::PushEndpoint;
 pub use page_mentions::PageMentionSpot;
 pub(crate) use pending_alerts::{EarnedAlert, PENDING_ALERT_LIFETIME_MS, PendingAlertRow};
 pub use pending_links::PendingLink;
+#[cfg(test)]
+pub(crate) use private::PRIVATE_STATE_TABLES;
 pub use private::{Origin, StoredKey};
 pub use private_members::{Closure, Ending, Membership};
 pub use queries::SearchFilters;
 pub use reading::{PersonalReading, UnreadMention};
+#[cfg(test)]
+pub(crate) use rebuild::SHARED_VIEW_TABLES;
 pub use revisions::ItemKind;
 pub use schema::StoreVersionRefusal;
+#[cfg(test)]
+pub(crate) use schema::{OP_FORMAT_META, SCHEMA_META};
 pub(crate) use schema::{VIEW_RULES, VIEW_RULES_META};
 pub use sealed::WaitingSealed;
 pub use sealing::{CountedKey, SecretKind};

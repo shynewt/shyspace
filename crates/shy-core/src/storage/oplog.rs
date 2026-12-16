@@ -18,11 +18,11 @@ use crate::{
 const MAX_CLOCK_JUMP: u64 = 1 << 32;
 const MAX_PENDING_PER_AUTHOR: u32 = 2_000;
 const MAX_PENDING_TOTAL: u32 = 20_000;
-const LAMPORT_KEY: &str = "lamport";
+const LAMPORT_META: &str = "lamport";
 
 impl Store {
     fn lamport(&self) -> Result<u64> {
-        let Some(bytes) = self.meta(LAMPORT_KEY)? else {
+        let Some(bytes) = self.meta(LAMPORT_META)? else {
             return Ok(0);
         };
         let bytes: [u8; 8] = bytes
@@ -36,13 +36,13 @@ impl Store {
         let Some(next) = self.lamport()?.checked_add(1) else {
             bail!("lamport clock exhausted");
         };
-        self.set_meta(LAMPORT_KEY, &next.to_be_bytes())?;
+        self.set_meta(LAMPORT_META, &next.to_be_bytes())?;
         Ok(next)
     }
 
     pub(super) fn observe_lamport(&self, lamport: u64) -> Result<()> {
         if lamport > self.lamport()? {
-            self.set_meta(LAMPORT_KEY, &lamport.to_be_bytes())?;
+            self.set_meta(LAMPORT_META, &lamport.to_be_bytes())?;
         }
         Ok(())
     }

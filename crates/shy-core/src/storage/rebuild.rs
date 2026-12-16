@@ -31,7 +31,7 @@ struct ViewWork {
 }
 
 /// Tables that hold only what ops produce.
-pub(super) const SHARED_VIEW_TABLES: &[&str] = &[
+pub(crate) const SHARED_VIEW_TABLES: &[&str] = &[
     "profiles",
     "profile_details",
     "channels",

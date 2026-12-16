@@ -25,7 +25,7 @@ pub(crate) const MIN_CHANGE_GAP_MS: i64 = 1000;
 /// after the last, saying the same, is skipped.
 const MIN_SEND_GAP_MS: i64 = 5000;
 const SIGNATURE_DOMAIN: &str = "shyspace presence v1";
-const APPEAR_OFFLINE_KEY: &str = "appear_offline";
+const APPEAR_OFFLINE_META: &str = "appear_offline";
 
 /// "I'm here", signed by the member, for this workspace only.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -112,7 +112,7 @@ fn signed_bytes(
 }
 
 pub(crate) fn load_appear_offline(store: &crate::storage::Store) -> Result<bool> {
-    Ok(store.meta(APPEAR_OFFLINE_KEY)?.is_some_and(|value| value == [1]))
+    Ok(store.meta(APPEAR_OFFLINE_META)?.is_some_and(|value| value == [1]))
 }
 
 impl Workspace {
@@ -160,7 +160,7 @@ impl Workspace {
     pub fn set_appear_offline(&self, appear_offline: bool) -> Result<()> {
         self.state()
             .store
-            .set_meta(APPEAR_OFFLINE_KEY, &[u8::from(appear_offline)])
+            .set_meta(APPEAR_OFFLINE_META, &[u8::from(appear_offline)])
             .context("saving whether to appear offline")?;
         self.own().appear_offline = appear_offline;
         self.inner.heartbeat_now.notify_one();

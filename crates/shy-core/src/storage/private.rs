@@ -18,7 +18,7 @@ use crate::storage::{
 };
 
 /// Private channel state, all re-derived from the log by a rebuild.
-pub(super) const PRIVATE_STATE_TABLES: &[&str] = &[
+pub(crate) const PRIVATE_STATE_TABLES: &[&str] = &[
     "private_channels",
     "private_owners",
     "private_positions",

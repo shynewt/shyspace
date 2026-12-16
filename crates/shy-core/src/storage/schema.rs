@@ -338,7 +338,7 @@ const NEWER_VERSION: &str =
     "This workspace was opened by a newer version of shyspace. Update shyspace to open it.";
 const OLDER_VERSION: &str = "This workspace was made by an older version of shyspace, which this version can't open. Remove it from this device and set it up again.";
 const OTHER_SCHEMA: &str = "This workspace was made by a different version of shyspace. Update shyspace; if it still won't open, remove it from this device and set it up again.";
-const SCHEMA_META: &str = "schema";
+pub(crate) const SCHEMA_META: &str = "schema";
 
 /// Why a store from another version of shyspace is refused, so the app can
 /// offer only what helps. Its message says the same in words.
