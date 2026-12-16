@@ -457,10 +457,15 @@ async fn a_device_likely_removed_stops_syncing() {
         .receive_heartbeat(&admin.heartbeat(PresenceState::Online).unwrap())
         .unwrap();
 
+    // Asked as a pass asks, under the sync lock: a pass of Carol's own
+    // already under way ends first, rather than after this call and with
+    // its own error.
+    let no_other_pass = carol.inner.sync_lock.lock().await;
     let state = carol
         .recover_storage_key(&Peers::new(&carol, &[&admin, &bob]))
         .await
         .unwrap();
+    drop(no_other_pass);
 
     assert_eq!(state, KeyState::LikelyRemoved);
     assert!(carol.net().is_none());
