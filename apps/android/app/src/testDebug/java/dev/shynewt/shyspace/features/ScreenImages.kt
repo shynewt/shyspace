@@ -15,6 +15,8 @@ import dev.shynewt.shyspace.features.channel.ChannelScreen
 import dev.shynewt.shyspace.features.activity.ActivityScreen
 import dev.shynewt.shyspace.features.activity.ActivityState
 import dev.shynewt.shyspace.features.channel.ChannelState
+import dev.shynewt.shyspace.features.notices.NotificationsSection
+import dev.shynewt.shyspace.notices.PushStatus
 import uniffi.shy_core.InboxItem
 import uniffi.shy_core.InboxReason
 import dev.shynewt.shyspace.features.channel.ThreadScreen
@@ -192,6 +194,7 @@ class ScreenImages {
                 messages = messages.reversed(),
                 plainTexts = mapOf("6" to "@Linus the jump is in the docs too: the docs"),
                 isLoading = false,
+                channel = sampleChannel("general"),
             ),
             onBack = {},
             onSend = { true },
@@ -270,7 +273,16 @@ class ScreenImages {
 
     @Test
     fun you() = capture("you") {
-        YouScreen(hidesScreenContent = true, onHidesScreenContentChange = {}, saveFailed = false, onOpenDevices = {}, bottomBar = { MainTabBar(MainTab.YOU, activityCount = 0, onSelect = {}) })
+        YouScreen(
+            hidesScreenContent = true,
+            onHidesScreenContentChange = {},
+            saveFailed = false,
+            onOpenDevices = {},
+            bottomBar = { MainTabBar(MainTab.YOU, activityCount = 0, onSelect = {}) },
+            notifications = {
+                NotificationsSection(PushStatus.WORKING, onGetNtfy = {}, onOpenSettings = {}, hidesText = false, onHidesTextChange = {})
+            },
+        )
     }
 
     @Test
