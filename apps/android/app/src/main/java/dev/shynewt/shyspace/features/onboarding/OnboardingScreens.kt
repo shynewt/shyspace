@@ -33,6 +33,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusTarget
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -183,14 +186,23 @@ fun LinkScreen(
     }
 }
 
-/** A column of one step that fades in when it first shows; nothing waits for the one it replaced. */
+/**
+ * A column of one step that fades in when it first shows; nothing waits for the one it replaced.
+ * It takes the focus as it shows, holding nothing to press: when the step before had it (the field
+ * a code was typed in), a hardware keyboard's focus would otherwise fall to Back, and the Enter
+ * after the code would cancel the link.
+ */
 @Composable
 private fun FadingIn(modifier: Modifier, content: @Composable ColumnScope.() -> Unit) {
     val opacity = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { opacity.animateTo(1f, tween(ShyMotion.baseMillis, easing = ShyMotion.easeOut)) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        focus.requestFocus()
+        opacity.animateTo(1f, tween(ShyMotion.baseMillis, easing = ShyMotion.easeOut))
+    }
     Column(
         verticalArrangement = Arrangement.spacedBy(16.dp),
-        modifier = modifier.graphicsLayer { alpha = opacity.value },
+        modifier = modifier.focusRequester(focus).focusTarget().graphicsLayer { alpha = opacity.value },
         content = content,
     )
 }
