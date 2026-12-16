@@ -264,7 +264,11 @@ impl DataDir {
             self.keys.load_or_create(&self.path).await?
         };
         let store = Store::open(&self.store_path(), &device_key.database_key(STORE_FILE))?;
-        let identity = identity::load_or_create(&store)?;
+        let identity = if WorkspaceConfig::is_saved_in(&store)? {
+            identity::load(&store)?
+        } else {
+            identity::load_or_create(&store)?
+        };
         Ok(Local {
             lock,
             store,

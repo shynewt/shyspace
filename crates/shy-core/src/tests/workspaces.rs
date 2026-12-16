@@ -1049,3 +1049,72 @@ async fn a_workspace_that_wont_open_can_still_be_left() {
     );
     assert!(names(&workspaces).is_empty());
 }
+
+/// An update finds a device's workspaces and their keys by these names: a
+/// new name for any of them would leave every existing workspace behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_and_its_key_keep_their_names_on_disk() {
+    let device = Device::new();
+    let workspaces = device.workspaces();
+    let acme = workspaces
+        .create("Acme", profile(), test_bucket_config(), Networking::Offline)
+        .await
+        .unwrap();
+    let id = acme.workspace_id().to_owned();
+    workspaces.move_to(&id, 0).unwrap();
+    drop(acme);
+
+    let folder = device.root.path().join("app/workspaces").join(&id);
+    for file in ["shy.db", "mls.db", "workspace.json"] {
+        assert!(folder.join(file).exists(), "{file}");
+    }
+    assert!(device.root.path().join("app/workspaces.json").exists());
+    assert!(device.root.path().join("keys").join(format!("{id}.key")).exists());
+    let data = workspaces.folder(&id).unwrap();
+    assert_eq!(data.path, folder);
+    assert_eq!(
+        data.linking().path,
+        folder.with_file_name(format!("{id}.linking"))
+    );
+    let host = Workspaces::new(
+        device.root.path().join("app"),
+        DeviceKeys::Host(Arc::new(AppKeystore::default())),
+    );
+    let on_host = host.folder(&id).unwrap();
+    assert_eq!(
+        format!("{:?}", on_host.keys),
+        format!("Host {{ account: \"device-key-{id}\" }}")
+    );
+    assert_eq!(
+        format!("{:?}", on_host.linking().keys),
+        format!("Host {{ account: \"device-key-{id}.linking\" }}")
+    );
+}
+
+/// A workspace that was set up always has its identity. If it went missing,
+/// a new one would make this device someone nobody knows, so opening fails.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_set_up_workspace_without_its_identity_refuses_to_open() {
+    let device = Device::new();
+    let acme = device
+        .workspaces()
+        .create("Acme", profile(), test_bucket_config(), Networking::Offline)
+        .await
+        .unwrap();
+    let id = acme.workspace_id().to_owned();
+    acme.state()
+        .store
+        .execute_for_test("DELETE FROM meta WHERE key = 'identity_key'");
+    drop(acme);
+
+    let data = device.workspaces().folder(&id).unwrap();
+    let opened = Workspace::open_with(&data, connector(&device.bucket), Networking::Offline).await;
+
+    let Err(refused) = opened else {
+        panic!("a workspace without its identity opened");
+    };
+    assert!(
+        format!("{refused:#}").contains("identity key is missing"),
+        "{refused:#}"
+    );
+}

@@ -307,6 +307,38 @@ mod tests {
         assert!(format!("{:#}", result.err().unwrap()).contains("checking the keychain"));
     }
 
+    /// The keychain names each folder's key by the folder's path. A new
+    /// service, account form or hash would lose every existing key.
+    #[cfg(unix)]
+    #[test]
+    fn a_folders_keychain_entry_keeps_its_name() {
+        assert_eq!(KEYCHAIN_SERVICE, "shyspace");
+        assert_eq!(
+            keychain_account(Path::new("/")).unwrap(),
+            "device-key-329f85ac6e6310f8fc8148a48307002a"
+        );
+        assert_eq!(
+            keychain_account(Path::new("/not-made-yet")).unwrap(),
+            "device-key-97ad9cf70d84ec75a006068215f740e3"
+        );
+    }
+
+    /// Each database's key comes from the device key and its file's name. A
+    /// new derivation would leave every existing store unreadable.
+    #[test]
+    fn database_keys_keep_their_derivation() {
+        let key = DeviceKey::from_bytes([7; KEY_LEN]);
+
+        assert_eq!(
+            *key.database_key("shy.db"),
+            "x'de71b04aa8ca0ee9d8eaebf504e320b7b624c472fc91a5ed67c6dfcc327379e5'"
+        );
+        assert_eq!(
+            *key.database_key("mls.db"),
+            "x'26941cd7dac71eaebc8a65a208bef52e341a41ac8f27978f99f88e6874c5e13c'"
+        );
+    }
+
     #[tokio::test]
     async fn file_keys_are_created_once_then_reused() {
         let dir = tempfile::tempdir().unwrap();

@@ -110,6 +110,14 @@ class AndroidDeviceKeyStoreTest {
     }
 
     @Test
+    fun aKeyIsKeptAsItsAccountDotSealedHoldingOnlyWhatWasSealed() {
+        store().create("device-key-abc", secret)
+
+        val saved = folder.root.resolve("device-key-abc.sealed").readBytes()
+        assertArrayEquals(sealer.seal("device-key-abc", secret), saved)
+    }
+
+    @Test
     fun theSealingKeyIsMadeOnceForTheFirstSecret() {
         val store = store()
         store.create("device-key-abc", secret)

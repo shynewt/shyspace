@@ -153,30 +153,36 @@ class KeystoreSealer(private val alias: String = ALIAS) : SecretSealer {
         generator.generateKey()
     }
 
-    override fun seal(account: String, secret: ByteArray): ByteArray {
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, requiredKey())
-        cipher.updateAAD(account.toByteArray())
-        return cipher.iv + cipher.doFinal(secret)
-    }
+    override fun seal(account: String, secret: ByteArray): ByteArray = sealWith(requiredKey(), account, secret)
 
-    override fun open(account: String, sealed: ByteArray): ByteArray {
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, requiredKey(), GCMParameterSpec(TAG_BITS, sealed, 0, IV_BYTES))
-        cipher.updateAAD(account.toByteArray())
-        return cipher.doFinal(sealed, IV_BYTES, sealed.size - IV_BYTES)
-    }
+    override fun open(account: String, sealed: ByteArray): ByteArray = openWith(requiredKey(), account, sealed)
 
     private fun existingKey(): SecretKey? =
         KeyStore.getInstance(KEYSTORE).apply { load(null) }.getKey(alias, null) as SecretKey?
 
     private fun requiredKey(): SecretKey = checkNotNull(existingKey()) { "the sealing key is missing" }
 
-    private companion object {
-        const val KEYSTORE = "AndroidKeyStore"
+    internal companion object {
+        private const val KEYSTORE = "AndroidKeyStore"
+        // Every phone's sealing key is kept under this name: renaming it loses their keys.
         const val ALIAS = "shyspace-device-keys"
-        const val TRANSFORMATION = "AES/GCM/NoPadding"
-        const val IV_BYTES = 12
-        const val TAG_BITS = 128
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val IV_BYTES = 12
+        private const val TAG_BITS = 128
+
+        /** A sealed file is the 12-byte nonce, then the ciphertext with its 16-byte tag. */
+        internal fun sealWith(key: SecretKey, account: String, secret: ByteArray): ByteArray {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            cipher.updateAAD(account.toByteArray())
+            return cipher.iv + cipher.doFinal(secret)
+        }
+
+        internal fun openWith(key: SecretKey, account: String, sealed: ByteArray): ByteArray {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, sealed, 0, IV_BYTES))
+            cipher.updateAAD(account.toByteArray())
+            return cipher.doFinal(sealed, IV_BYTES, sealed.size - IV_BYTES)
+        }
     }
 }
