@@ -138,24 +138,6 @@ test.describe("floating surfaces", () => {
     await expect(palette).toHaveCount(0, { timeout: 1 });
   });
 
-  test("a tooltip beside one just shown appears at once", async ({ page }) => {
-    const message = await sendMessage(page, "Hello");
-    await message.hover();
-    await message.getByRole("button", { name: "React" }).hover();
-    await expect(page.getByRole("tooltip").filter({ hasText: "React" })).toBeVisible();
-    await startSampling(page, '[data-radix-popper-content-wrapper] > [data-state="instant-open"]');
-
-    // Down off the button first, away from its tooltip above, as a straight move might look like heading for it.
-    const react = await message.getByRole("button", { name: "React" }).boundingBox();
-    const reply = await message.getByRole("button", { name: "Reply in thread" }).boundingBox();
-    if (!react || !reply) throw new Error("no toolbar buttons");
-    await page.mouse.move(react.x + react.width / 2, react.y + react.height + 6, { steps: 2 });
-    await page.mouse.move(reply.x + reply.width / 2, reply.y + reply.height / 2, { steps: 2 });
-    await expect(page.getByRole("tooltip").filter({ hasText: "Reply in thread" })).toBeVisible();
-    const first = (await sampledFrames(page)).find((frame) => frame.isPresent);
-    expect(first && isSettled(first)).toBe(true);
-  });
-
   test("a menu opens within its budget and leaves soon", async ({ page }) => {
     await startSampling(page, '[role="menu"]');
     await page.getByRole("button", { name: /^Ada\b/ }).click();
@@ -205,6 +187,31 @@ test.describe("floating surfaces", () => {
     );
     expect(filters.every((filter) => filter === "none" || filter === "")).toBe(true);
   });
+});
+
+test("a tooltip beside one just shown appears at once", async ({ page }) => {
+  await page.clock.install();
+  await openApp(page);
+  const message = await sendMessage(page, "Hello");
+  await message.hover();
+  await message.getByRole("button", { name: "React" }).hover();
+  await expect(page.getByRole("tooltip").filter({ hasText: "React" })).toBeVisible();
+  const react = await message.getByRole("button", { name: "React" }).boundingBox();
+  const reply = await message.getByRole("button", { name: "Reply in thread" }).boundingBox();
+  if (!react || !reply) throw new Error("no toolbar buttons");
+
+  // A person gets to the next button well within the skip delay, but on a busy machine the test's
+  // pointer can take longer, so the page's time stands still while it moves. Pausing jumps the
+  // clock ahead, so sampling starts after the jump, which would otherwise end it.
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 5_000);
+  await startSampling(page, '[data-radix-popper-content-wrapper] > [data-state="instant-open"]');
+  // Down off the button first, away from its tooltip above, as a straight move might look like heading for it.
+  await page.mouse.move(react.x + react.width / 2, react.y + react.height + 6, { steps: 2 });
+  await page.mouse.move(reply.x + reply.width / 2, reply.y + reply.height / 2, { steps: 2 });
+  await page.clock.resume();
+  await expect(page.getByRole("tooltip").filter({ hasText: "Reply in thread" })).toBeVisible();
+  const first = (await sampledFrames(page)).find((frame) => frame.isPresent);
+  expect(first && isSettled(first)).toBe(true);
 });
 
 test("with reduced motion, a menu fades without growing", async ({ page }) => {
