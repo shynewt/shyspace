@@ -15,6 +15,7 @@ import dev.shynewt.shyspace.MainActivity
 import dev.shynewt.shyspace.R
 import dev.shynewt.shyspace.ui.displayName
 import uniffi.shy_core.AlertSubject
+import uniffi.shy_core.MessageReceipt
 import uniffi.shy_core.NotificationsAfterSync
 import uniffi.shy_core.PendingAlert
 import uniffi.shy_core.Shown
@@ -28,6 +29,9 @@ data class NoticeWorkspace(val id: String, val name: String)
 /** A notification showing a message or a page mention, and what it stands for when the core checks it. */
 data class ShownNotification(val tag: String, val shown: Shown)
 
+/** An update posted for [tag], to show [receipt]'s message as [notification]. */
+private class PostedUpdate(val tag: String, val receipt: MessageReceipt, val notification: Notification)
+
 /** Where a tapped notification opens. The screen looks the title up, so no intent can name it. */
 data class OpenedConversation(val workspaceId: String, val channelId: String)
 
@@ -37,21 +41,26 @@ data class OpenedConversation(val workspaceId: String, val channelId: String)
  * and where, and what unless [hidesText]; the lock screen shows only "New message". All of a
  * workspace's go to its channel: a quiet one sits beside the rest and only doesn't sound.
  */
-class ShyNotifications(private val context: Context, private val hidesText: () -> Boolean) : NoticeNotifications {
+class ShyNotifications(
+    private val context: Context,
+    private val hidesText: () -> Boolean,
+    private val claims: NoticeClaims,
+    private val pacer: Pacer = Pacer(POST_GAP_MS),
+) : NoticeNotifications {
     private val manager = context.getSystemService(NotificationManager::class.java)
 
-    override fun showNotice(workspace: NoticeWorkspace, notice: ShownNotice) {
+    override suspend fun showNotice(workspace: NoticeWorkspace, notice: ShownNotice) {
         val subject = notice.subject as? AlertSubject.Message ?: error("a notice always shows a message")
         val builder = builder(workspace, subject, ShownFrom.NOTICE)
             .setWhen(notice.sentMs)
             .setTimeoutAfter(notice.removeAfterMs)
             .setSubText(more(notice.more.toInt()))
             .setGroupAlertBehavior(alertBehavior(notice.shouldSound))
-            .addExtras(Bundle().apply { putBoolean(EXTRA_IS_CLAIM, true) })
+        claims.add(tagOf(workspace.id, subject))
         post(workspace, subject, builder.build())
     }
 
-    fun showAlert(workspace: NoticeWorkspace, alert: PendingAlert) {
+    suspend fun showAlert(workspace: NoticeWorkspace, alert: PendingAlert) {
         val builder = builder(workspace, alert.subject, ShownFrom.SAVED_ALERT)
             .setWhen(alert.receivedMs)
             .setSubText(more(alert.more.toInt()))
@@ -66,20 +75,35 @@ class ShyNotifications(private val context: Context, private val hidesText: () -
 
     /**
      * Does what the core said after a sync: updates or removes each of [shown] (checked in that
-     * order), then shows the notices that waited and the saved alerts.
+     * order), then shows the notices that waited and the saved alerts. Returns the messages whose
+     * notifications now show them as stored, which Android doesn't promise for an update.
      */
-    override fun apply(workspace: NoticeWorkspace, shown: List<ShownNotification>, after: NotificationsAfterSync) {
+    override suspend fun apply(
+        workspace: NoticeWorkspace,
+        shown: List<ShownNotification>,
+        after: NotificationsAfterSync,
+    ): List<MessageReceipt> {
         check(shown.size == after.shown.size) { "one check for each notification shown" }
+        claims.keepOnly(active(CHILD_ID).map { it.tag })
+        val updates = mutableListOf<PostedUpdate>()
         shown.zip(after.shown).forEach { (notification, check) ->
             when (check) {
-                is ShownCheck.Update -> update(workspace, notification, check.subject)
+                is ShownCheck.Update -> {
+                    val updated = update(workspace, notification, check.subject)
+                    val subject = check.subject
+                    if (updated != null && subject is AlertSubject.Message) {
+                        updates += PostedUpdate(notification.tag, MessageReceipt(subject.channel, subject.message), updated)
+                    }
+                }
                 ShownCheck.Remove -> manager.cancel(notification.tag, CHILD_ID)
                 ShownCheck.NotYet -> Unit
             }
         }
+        claims.remove(shown.zip(after.shown).filter { (_, check) -> check != ShownCheck.NotYet }.map { (notification, _) -> notification.tag })
         dropLoneSummaries()
         after.notices.forEach { showNotice(workspace, it) }
         after.alerts.alerts.forEach { showAlert(workspace, it) }
+        return showingAsPosted(updates)
     }
 
     /** Takes away the notifications of a conversation opened on the phone. */
@@ -111,12 +135,12 @@ class ShyNotifications(private val context: Context, private val hidesText: () -
     }
 
     /**
-     * Shows the message as stored now, quietly, where it was in the list. A saved alert keeps its
-     * count of more; a notice's claimed count goes. One put away since stays away. One already
-     * showing just this isn't posted again: Android drops updates past a few a second.
+     * Shows the message as stored now, quietly, where it was in the list, and returns what it
+     * shows. A saved alert keeps its count of more; a notice's claimed count goes. One put away
+     * since stays away. One already showing just this isn't posted again.
      */
-    private fun update(workspace: NoticeWorkspace, notification: ShownNotification, subject: AlertSubject) {
-        val showing = active(CHILD_ID).find { it.tag == notification.tag }?.notification ?: return
+    private suspend fun update(workspace: NoticeWorkspace, notification: ShownNotification, subject: AlertSubject): Notification? {
+        val showing = active(CHILD_ID).find { it.tag == notification.tag }?.notification ?: return null
         val from = (notification.shown as? Shown.Message)?.from ?: ShownFrom.SAVED_ALERT
         val builder = builder(workspace, subject, from)
             .setWhen(showing.`when`)
@@ -124,31 +148,42 @@ class ShyNotifications(private val context: Context, private val hidesText: () -
             .setGroupAlertBehavior(alertBehavior(isLoud = false))
         if (from == ShownFrom.SAVED_ALERT) builder.setSubText(showing.extras.getCharSequence(Notification.EXTRA_SUB_TEXT))
         val updated = builder.build()
-        if (!showing.extras.getBoolean(EXTRA_IS_CLAIM) && showing.looksLike(updated)) return
-        manager.notify(notification.tag, CHILD_ID, updated)
+        if (!showing.showsSameAs(updated)) notify(notification.tag, CHILD_ID, updated)
+        return updated
     }
 
-    private fun post(workspace: NoticeWorkspace, subject: AlertSubject, notification: Notification) {
+    /** Read a gap after the last post at the earliest: Android shows a post a moment after it's made. */
+    private suspend fun showingAsPosted(updates: List<PostedUpdate>): List<MessageReceipt> {
+        if (updates.isEmpty()) return emptyList()
+        val showing = pacer.paced { active(CHILD_ID) }.associateBy { it.tag }
+        return updates.filter { showing[it.tag]?.notification?.showsSameAs(it.notification) == true }.map { it.receipt }
+    }
+
+    private suspend fun post(workspace: NoticeWorkspace, subject: AlertSubject, notification: Notification) {
         val tag = tagOf(workspace.id, subject)
         val group = groupOf(workspace.id, subject)
         makeRoomFor(tag, group)
-        manager.notify(tag, CHILD_ID, notification)
-        if (active(SUMMARY_ID).none { it.tag == group }) manager.notify(group, SUMMARY_ID, summary(workspace, subject))
+        notify(tag, CHILD_ID, notification)
+        if (active(SUMMARY_ID).none { it.tag == group }) notify(group, SUMMARY_ID, summary(workspace, subject))
     }
+
+    /** Android drops an app's updates while it posts more than 5 a second. */
+    private suspend fun notify(tag: String, id: Int, notification: Notification) = pacer.paced { manager.notify(tag, id, notification) }
 
     /**
      * Android shows an app at most 50 notifications and drops any posted past that. Before a new
      * one, the oldest notice no sync has checked yet makes room first, so claims can't push out
      * what a sync confirmed; then the oldest of any.
      */
-    private fun makeRoomFor(tag: String, group: String) {
+    private suspend fun makeRoomFor(tag: String, group: String) {
         if (active(CHILD_ID).any { it.tag == tag }) return
+        val claimed = claims.tags()
         while (true) {
             val all = manager.activeNotifications
             val needed = if (all.any { it.id == SUMMARY_ID && it.tag == group }) 1 else 2
             if (all.size + needed <= ROOM) return
             val oldest = all.filter { it.id == CHILD_ID }
-                .minWithOrNull(compareBy<StatusBarNotification>({ !it.notification.extras.getBoolean(EXTRA_IS_CLAIM) }, { it.notification.`when` }))
+                .minWithOrNull(compareBy<StatusBarNotification>({ it.tag !in claimed }, { it.notification.`when` }))
                 ?: return
             manager.cancel(oldest.tag, CHILD_ID)
             dropLoneSummaries()
@@ -252,6 +287,9 @@ class ShyNotifications(private val context: Context, private val hidesText: () -
 
         /** Android's limit of 50 notifications, less one for a check's own and one to spare. */
         private const val ROOM = 48
+
+        /** Keeps this app's posts under Android's 5 a second, past which it drops updates. */
+        private const val POST_GAP_MS = 250L
         private const val MESSAGES_CHANNEL_PREFIX = "messages-"
         private const val CHECKS_CHANNEL = "checks"
         private const val EXTRA_WORKSPACE = "dev.shynewt.shyspace.workspace"
@@ -260,9 +298,6 @@ class ShyNotifications(private val context: Context, private val hidesText: () -
         private const val EXTRA_MESSAGE = "dev.shynewt.shyspace.message"
         private const val EXTRA_FROM = "dev.shynewt.shyspace.from"
         private const val EXTRA_PAGE_AUTHOR = "dev.shynewt.shyspace.page_author"
-
-        /** Shows a notice's claim, which no sync has checked yet. */
-        private const val EXTRA_IS_CLAIM = "dev.shynewt.shyspace.is_claim"
 
         /** The extras every notification here has: its workspace and conversation. */
         private fun placeOf(workspaceId: String, subject: AlertSubject) = Bundle().apply {
@@ -293,7 +328,8 @@ class ShyNotifications(private val context: Context, private val hidesText: () -
 
         private fun required(extras: Bundle, key: String) = checkNotNull(extras.getString(key)) { "every notification here has $key" }
 
-        private fun Notification.looksLike(other: Notification) =
+        /** Shows the same, and goes at the same time: a checked notice no longer times out. */
+        private fun Notification.showsSameAs(other: Notification) = timeoutAfter == other.timeoutAfter &&
             listOf(Notification.EXTRA_TITLE, Notification.EXTRA_TEXT, Notification.EXTRA_SUB_TEXT).all { key ->
                 extras.getCharSequence(key)?.toString() == other.extras.getCharSequence(key)?.toString()
             }

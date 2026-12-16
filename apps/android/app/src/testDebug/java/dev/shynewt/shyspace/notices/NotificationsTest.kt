@@ -4,19 +4,33 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
 import android.service.notification.StatusBarNotification
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowNotificationManager
 import uniffi.shy_core.AlertKind
 import uniffi.shy_core.AlertReceipt
 import uniffi.shy_core.AlertSubject
+import uniffi.shy_core.MessageReceipt
 import uniffi.shy_core.NotificationsAfterSync
 import uniffi.shy_core.PendingAlert
 import uniffi.shy_core.PendingAlerts
@@ -25,13 +39,34 @@ import uniffi.shy_core.ShownCheck
 import uniffi.shy_core.ShownFrom
 import uniffi.shy_core.ShownNotice
 
+/** Android's manager, which drops an app's updates while it posts more than 5 a second. */
+@Implements(NotificationManager::class)
+class ShadowDroppingUpdates : ShadowNotificationManager() {
+    var isDroppingUpdates = false
+
+    @Implementation
+    override fun notify(tag: String?, id: Int, notification: Notification) {
+        if (isDroppingUpdates && getNotification(tag, id) != null) return
+        super.notify(tag, id, notification)
+    }
+}
+
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
+@OptIn(ExperimentalCoroutinesApi::class)
 class NotificationsTest {
+    @get:Rule
+    val folder = TemporaryFolder()
+
     private val context: Context = RuntimeEnvironment.getApplication()
     private val manager = context.getSystemService(NotificationManager::class.java)
-    private val notifications = ShyNotifications(context, hidesText = { false })
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val claims by lazy { NoticeClaims(folder.root.resolve("notice-claims.preferences_pb"), scope) }
+    private val notifications by lazy { ShyNotifications(context, hidesText = { false }, claims) }
     private val acme = NoticeWorkspace("a1b2c3d4e5f60718", "Acme")
+
+    @After
+    fun closeClaims() = scope.cancel()
 
     private fun message(channel: String, channelName: String, message: String, preview: String) = AlertSubject.Message(
         channel = channel, channelName = channelName, message = message, author = "grace-id", authorName = "Grace", preview = preview,
@@ -68,7 +103,7 @@ class NotificationsTest {
     }
 
     @Test
-    fun aNoticeSaysWhoAndWhereAndTheLockScreenOnlyThatAMessageCame() {
+    fun aNoticeSaysWhoAndWhereAndTheLockScreenOnlyThatAMessageCame() = runTest {
         notifications.showNotice(acme, notice(message("plans-id", "plans", "m1", "lunch?"), more = 2))
 
         val shown = shown("${acme.id}/message:m1")
@@ -86,8 +121,8 @@ class NotificationsTest {
     }
 
     @Test
-    fun withTextHiddenANotificationSaysOnlyWhoAndWhere() {
-        val hiding = ShyNotifications(context, hidesText = { true })
+    fun withTextHiddenANotificationSaysOnlyWhoAndWhere() = runTest {
+        val hiding = ShyNotifications(context, hidesText = { true }, claims)
         val mention = AlertSubject.PageMention(
             page = "page-id", pageTitle = "Plan", author = "grace-id", authorName = "Grace", preview = "see here", position = byteArrayOf(),
         )
@@ -112,7 +147,7 @@ class NotificationsTest {
     }
 
     @Test
-    fun aDirectMessageIsTitledByWhoWroteAndAnUnknownPlaceShowsNoText() {
+    fun aDirectMessageIsTitledByWhoWroteAndAnUnknownPlaceShowsNoText() = runTest {
         notifications.showNotice(acme, notice(message("dm-id", "", "m1", ""), isPlaceUnknown = true))
 
         val shown = shown("${acme.id}/message:m1")
@@ -121,7 +156,7 @@ class NotificationsTest {
     }
 
     @Test
-    fun aQuietMessageStaysBesideTheOthersAndOnlyDoesntSound() {
+    fun aQuietMessageStaysBesideTheOthersAndOnlyDoesntSound() = runTest {
         notifications.showNotice(acme, notice(message("plans-id", "plans", "m1", "lunch?")))
         notifications.showNotice(acme, notice(message("plans-id", "plans", "m2", "at noon"), shouldSound = false))
         notifications.showAlert(acme, alert(message("plans-id", "plans", "m3", "or later"), isLoud = false))
@@ -136,7 +171,7 @@ class NotificationsTest {
     }
 
     @Test
-    fun eachMessageShowsOnItsOwnGroupedByConversation() {
+    fun eachMessageShowsOnItsOwnGroupedByConversation() = runTest {
         notifications.showNotice(acme, notice(message("plans-id", "plans", "m2", "at noon"), sentMs = 2_000))
         notifications.showAlert(acme, alert(message("plans-id", "plans", "m1", "lunch?"), receivedMs = 1_000))
         notifications.showNotice(acme, notice(message("ops-id", "ops", "m3", "deploy?")))
@@ -154,7 +189,7 @@ class NotificationsTest {
     }
 
     @Test
-    fun aTappedNotificationOpensItsConversation() {
+    fun aTappedNotificationOpensItsConversation() = runTest {
         notifications.showNotice(acme, notice(message("plans-id", "plans", "m1", "lunch?")))
 
         val opened = shadowOf(shown("${acme.id}/message:m1").contentIntent).savedIntent
@@ -163,7 +198,7 @@ class NotificationsTest {
     }
 
     @Test
-    fun aPageMentionSaysWhereAndIsCheckedAfterASync() {
+    fun aPageMentionSaysWhereAndIsCheckedAfterASync() = runTest {
         val mention = AlertSubject.PageMention(
             page = "page-id", pageTitle = "Plan", author = "grace-id", authorName = "Grace", preview = "see here", position = byteArrayOf(),
         )
@@ -176,7 +211,7 @@ class NotificationsTest {
     }
 
     @Test
-    fun afterASyncNotificationsAreUpdatedRemovedOrLeftAndWhatWaitedShows() {
+    fun afterASyncNotificationsAreUpdatedRemovedOrLeftAndWhatWaitedShows() = runTest {
         notifications.showNotice(acme, notice(message("plans-id", "plans", "m1", "words never written"), more = 2, sentMs = 5_000))
         notifications.showNotice(acme, notice(message("dm-id", "", "m2", "claimed")))
         notifications.showNotice(acme, notice(message("ops-id", "ops", "m3", "not synced yet")))
@@ -213,7 +248,7 @@ class NotificationsTest {
     }
 
     @Test
-    fun aCheckedNotificationThatWouldShowTheSameIsntPostedAgain() {
+    fun aCheckedNotificationThatWouldShowTheSameIsntPostedAgain() = runTest {
         notifications.showAlert(acme, alert(message("plans-id", "plans", "m1", "lunch?"), more = 1))
         val before = shown("${acme.id}/message:m1")
         val after = NotificationsAfterSync(
@@ -228,7 +263,7 @@ class NotificationsTest {
     }
 
     @Test
-    fun aNotificationPutAwayBeforeItsCheckStaysAway() {
+    fun aNotificationPutAwayBeforeItsCheckStaysAway() = runTest {
         notifications.showNotice(acme, notice(message("plans-id", "plans", "m1", "lunch?")))
         val shown = notifications.shownIn(acme.id)
         manager.cancel("${acme.id}/message:m1", 1)
@@ -245,7 +280,7 @@ class NotificationsTest {
     }
 
     @Test
-    fun openingAConversationTakesItsNotificationsAway() {
+    fun openingAConversationTakesItsNotificationsAway() = runTest {
         notifications.showNotice(acme, notice(message("plans-id", "plans", "m1", "lunch?")))
         notifications.showNotice(acme, notice(message("plans-id", "plans", "m2", "at noon")))
         notifications.showNotice(acme, notice(message("ops-id", "ops", "m3", "deploy?")))
@@ -257,7 +292,7 @@ class NotificationsTest {
     }
 
     @Test
-    fun aWorkspaceThatLeftThePhoneTakesItsNotificationsAndChannelAlong() {
+    fun aWorkspaceThatLeftThePhoneTakesItsNotificationsAndChannelAlong() = runTest {
         val other = NoticeWorkspace("ffff000011112222", "Other")
         notifications.showNotice(acme, notice(message("plans-id", "plans", "m1", "lunch?")))
         notifications.showNotice(other, notice(message("ops-id", "ops", "m2", "deploy?")))
@@ -273,7 +308,81 @@ class NotificationsTest {
     }
 
     @Test
-    fun pastAndroidsLimitTheOldestUncheckedNoticeMakesRoomFirst() {
+    fun aCheckSaysWhichMessagesItsNotificationsNowShowAsStored() = runTest {
+        notifications.showNotice(acme, notice(message("plans-id", "plans", "m1", "lunch?")))
+        notifications.showNotice(acme, notice(message("plans-id", "plans", "m2", "claimed")))
+        notifications.showNotice(acme, notice(message("ops-id", "ops", "m3", "not synced yet")))
+        notifications.showAlert(acme, alert(message("random-id", "random", "m4", "hello")))
+        val shown = notifications.shownIn(acme.id).sortedBy { (it.shown as Shown.Message).message }
+        val after = NotificationsAfterSync(
+            notices = emptyList(),
+            shown = listOf(
+                ShownCheck.Update(message("plans-id", "plans", "m1", "lunch at noon?")),
+                ShownCheck.Remove,
+                ShownCheck.NotYet,
+                ShownCheck.Update(message("random-id", "random", "m4", "hello")),
+            ),
+            alerts = PendingAlerts(emptyList(), 0u),
+        )
+
+        val shownAsStored = notifications.apply(acme, shown, after)
+
+        assertEquals(listOf(MessageReceipt("plans-id", "m1"), MessageReceipt("random-id", "m4")), shownAsStored)
+    }
+
+    @Test
+    @Config(shadows = [ShadowDroppingUpdates::class])
+    fun aConfirmedNoticeWhoseUpdateWasDroppedIsntEvictedAsAClaim() = runTest {
+        notifications.showNotice(acme, notice(message("plans-id", "plans", "m1", "lunch?"), sentMs = 1))
+        val checked = NotificationsAfterSync(
+            notices = emptyList(),
+            shown = listOf(ShownCheck.Update(message("plans-id", "plans", "m1", "lunch?"))),
+            alerts = PendingAlerts(emptyList(), 0u),
+        )
+        val android = Shadow.extract<ShadowDroppingUpdates>(manager)
+        android.isDroppingUpdates = true
+        val shownAsStored = notifications.apply(acme, notifications.shownIn(acme.id), checked)
+        android.isDroppingUpdates = false
+
+        repeat(47) { index ->
+            notifications.showNotice(acme, notice(message("busy-id", "busy", "claim$index", "claimed"), sentMs = 100L + index))
+        }
+
+        assertTrue("the update didn't show, so the core keeps its alert", shownAsStored.isEmpty())
+        assertTrue(active().any { it.tag == "${acme.id}/message:m1" })
+        assertGroupsWhole()
+    }
+
+    @Test
+    fun aCheckForgetsWhichNotificationsWereUncheckedNoticesOnceTheyGo() = runTest {
+        notifications.showNotice(acme, notice(message("plans-id", "plans", "m1", "lunch?")))
+        notifications.showNotice(acme, notice(message("plans-id", "plans", "m2", "at noon")))
+        manager.cancel("${acme.id}/message:m1", 1)
+        val nothingShown = NotificationsAfterSync(emptyList(), emptyList(), PendingAlerts(emptyList(), 0u))
+
+        notifications.apply(acme, emptyList(), nothingShown)
+
+        assertEquals(setOf("${acme.id}/message:m2"), claims.tags())
+    }
+
+    @Test
+    fun postsAreSpacedSoAndroidDoesntDropUpdates() = runTest {
+        val paced = ShyNotifications(context, hidesText = { false }, claims, Pacer(250, clock = { testScheduler.currentTime }))
+        repeat(3) { index -> paced.showNotice(acme, notice(message("plans-id", "plans", "m$index", "lunch?"))) }
+        assertEquals("three messages and their summary", 750L, testScheduler.currentTime)
+        val after = NotificationsAfterSync(
+            notices = emptyList(),
+            shown = listOf(ShownCheck.Update(message("plans-id", "plans", "m0", "lunch at noon?"))),
+            alerts = PendingAlerts(emptyList(), 0u),
+        )
+
+        paced.apply(acme, paced.shownIn(acme.id).filter { it.tag.endsWith("m0") }, after)
+
+        assertEquals("the update, then a look at what shows", 1_250L, testScheduler.currentTime)
+    }
+
+    @Test
+    fun pastAndroidsLimitTheOldestUncheckedNoticeMakesRoomFirst() = runTest {
         repeat(20) { index ->
             notifications.showAlert(acme, alert(message("c$index", "c$index", "alert$index", "checked"), receivedMs = index.toLong()))
         }
@@ -288,7 +397,7 @@ class NotificationsTest {
     }
 
     @Test
-    fun withNoUncheckedNoticeTheOldestNotificationMakesRoomAndTakesItsSummaryAlong() {
+    fun withNoUncheckedNoticeTheOldestNotificationMakesRoomAndTakesItsSummaryAlong() = runTest {
         repeat(26) { index ->
             notifications.showAlert(acme, alert(message("c$index", "c$index", "alert$index", "checked"), receivedMs = index.toLong()))
         }

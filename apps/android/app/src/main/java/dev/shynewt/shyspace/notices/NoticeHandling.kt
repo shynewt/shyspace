@@ -4,6 +4,7 @@ import dev.shynewt.shyspace.core.ShyCore
 import dev.shynewt.shyspace.core.coreCall
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import uniffi.shy_core.MessageReceipt
 import uniffi.shy_core.NoticeOutcome
 import uniffi.shy_core.NotificationsAfterSync
 import uniffi.shy_core.ShownNotice
@@ -34,13 +35,16 @@ class NoticeIntake(private val settings: NoticeSettings, private val inbox: Noti
 
 /** The phone's notifications, as the work after a push uses them. */
 interface NoticeNotifications {
-    fun showNotice(workspace: NoticeWorkspace, notice: ShownNotice)
+    suspend fun showNotice(workspace: NoticeWorkspace, notice: ShownNotice)
 
     /** The notifications of [workspaceId] that show a message or a page mention. */
     fun shownIn(workspaceId: String): List<ShownNotification>
 
-    /** Updates or removes each of [shown] as [after] says, in order, then shows what it brought. */
-    fun apply(workspace: NoticeWorkspace, shown: List<ShownNotification>, after: NotificationsAfterSync)
+    /**
+     * Updates or removes each of [shown] as [after] says, in order, then shows what it brought.
+     * Returns the messages whose notifications now show them as stored.
+     */
+    suspend fun apply(workspace: NoticeWorkspace, shown: List<ShownNotification>, after: NotificationsAfterSync): List<MessageReceipt>
 
     /** The workspaces with a notification or a channel. */
     fun workspaces(): Set<String>
@@ -89,7 +93,8 @@ class NoticeHandling(
 
     /**
      * Syncs for at most [deadlineMs], then does what the core says with the notices that waited,
-     * the notifications showing and the saved alerts, and confirms the alerts it showed.
+     * the notifications showing and the saved alerts, and confirms the alerts it showed and the
+     * messages its notifications show as stored.
      */
     suspend fun syncAndCheck(workspaceId: String, deadlineMs: Long) {
         openOnPhone(workspaceId)?.use { workspace ->
@@ -121,8 +126,9 @@ class NoticeHandling(
         val waiting = inbox.waiting(workspaceId)
         val shown = notifications.shownIn(workspaceId)
         val after = workspace.notificationsAfterSync(waiting.map { it.wire }, shown.map { it.shown })
-        notifications.apply(labelOf(workspace), shown, after)
+        val shownAsStored = notifications.apply(labelOf(workspace), shown, after)
         workspace.confirmAlerts(after.alerts.alerts.map { it.receipt })
+        workspace.confirmMessageAlerts(shownAsStored)
         inbox.remove(waiting)
     }
 

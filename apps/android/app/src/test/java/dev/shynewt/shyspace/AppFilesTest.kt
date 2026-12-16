@@ -11,5 +11,6 @@ class AppFilesTest {
         assertEquals("settings.preferences_pb", AppFiles.SETTINGS)
         assertEquals("notices.preferences_pb", AppFiles.NOTICE_SETTINGS)
         assertEquals("notices", AppFiles.NOTICE_INBOX)
+        assertEquals("notice-claims.preferences_pb", AppFiles.NOTICE_CLAIMS)
     }
 }

@@ -13,6 +13,7 @@ import dev.shynewt.shyspace.core.ShyCore
 import dev.shynewt.shyspace.core.coreCall
 import dev.shynewt.shyspace.features.settings.AppSettings
 import dev.shynewt.shyspace.notices.NOTICES_LOG_TAG
+import dev.shynewt.shyspace.notices.NoticeClaims
 import dev.shynewt.shyspace.notices.NoticeHandling
 import dev.shynewt.shyspace.notices.NoticeInbox
 import dev.shynewt.shyspace.notices.NoticeIntake
@@ -49,7 +50,13 @@ class ShyspaceApplication : Application() {
     /** Work that outlives the screen that started it, such as handing a push over. */
     val background = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    val notifications: ShyNotifications by lazy { ShyNotifications(this, hidesText = { settings.hidesNotificationText.value }) }
+    val notifications: ShyNotifications by lazy {
+        ShyNotifications(
+            this,
+            hidesText = { settings.hidesNotificationText.value },
+            claims = NoticeClaims(noBackupFilesDir.resolve(AppFiles.NOTICE_CLAIMS), background),
+        )
+    }
 
     val noticeSettings: NoticeSettings by lazy { NoticeSettings(noBackupFilesDir.resolve(AppFiles.NOTICE_SETTINGS), background) }
 
@@ -95,6 +102,7 @@ internal object AppFiles {
     const val SETTINGS = "settings.preferences_pb"
     const val NOTICE_SETTINGS = "notices.preferences_pb"
     const val NOTICE_INBOX = "notices"
+    const val NOTICE_CLAIMS = "notice-claims.preferences_pb"
 }
 
 private const val LOG_TAG = "shyspace"

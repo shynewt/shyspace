@@ -20,6 +20,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import uniffi.shy_core.AlertSubject
+import uniffi.shy_core.MessageReceipt
 import uniffi.shy_core.NotificationsAfterSync
 import uniffi.shy_core.ShownCheck
 import uniffi.shy_core.ShownFrom
@@ -40,9 +41,13 @@ class FakeQueue : NoticeQueue {
     }
 }
 
-/** Notifications that show [shown], and what the work after a push did with them. [onApply] runs as each check applies. */
+/**
+ * Notifications that show [shown], and what the work after a push did with them. [onApply] runs as
+ * each check applies; each says it now shows [shownAsStored].
+ */
 class FakeNotifications(
     private val shown: List<ShownNotification> = emptyList(),
+    private val shownAsStored: List<MessageReceipt> = emptyList(),
     private val onApply: () -> Unit = {},
 ) : NoticeNotifications {
     val notices = mutableListOf<ShownNotice>()
@@ -51,16 +56,17 @@ class FakeNotifications(
     val withChannels = mutableSetOf<String>()
     val cleared = mutableListOf<String>()
 
-    override fun showNotice(workspace: NoticeWorkspace, notice: ShownNotice) {
+    override suspend fun showNotice(workspace: NoticeWorkspace, notice: ShownNotice) {
         notices += notice
     }
 
     override fun shownIn(workspaceId: String) = shown
 
-    override fun apply(workspace: NoticeWorkspace, shown: List<ShownNotification>, after: NotificationsAfterSync) {
+    override suspend fun apply(workspace: NoticeWorkspace, shown: List<ShownNotification>, after: NotificationsAfterSync): List<MessageReceipt> {
         onApply()
         applied += shown to after
         appliedIn += workspace.id
+        return shownAsStored
     }
 
     override fun workspaces() = withChannels.toSet()
