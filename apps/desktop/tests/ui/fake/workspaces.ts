@@ -36,6 +36,8 @@ export class FakeWorkspaces {
   private badges = new Map<string, Omit<WorkspaceBadge, "workspace_id">>();
   /** Workspaces marked read with "Mark all as read", in order. */
   readonly markedRead: string[] = [];
+  /** Makes reading the list fail with this, as a data folder this device can't read would; opening then fails too. */
+  listFails: string | null = null;
   /** Makes the next `leave_workspace` fail with this, as a folder still in use would. */
   leaveFails: string | null = null;
   /** Until when every workspace's notifications are held, as `set_notifications_paused` left it. */
@@ -122,6 +124,7 @@ export class FakeWorkspaces {
   answer(command: string, args: InvokeArgs | undefined): unknown {
     switch (command) {
       case "workspaces":
+        if (this.listFails) throw new Error(this.listFails);
         return this.items();
       case "open_failures":
         return [...this.failures.values()];

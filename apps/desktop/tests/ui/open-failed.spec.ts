@@ -94,6 +94,63 @@ test("a workspace that keeps failing still leaves a way to set up another", asyn
   await expect(page.getByLabel("Message #general")).toBeVisible();
 });
 
+test("when the list of workspaces can't be read, the screen still says why and tries again", async ({ page }) => {
+  const unreadable = "reading /home/ada/.local/share/shyspace: Permission denied (os error 13)";
+  await page.addInitScript((reason) => {
+    window.prepareFake = (fake) => {
+      fake.workspaces.listFails = reason;
+    };
+  }, unreadable);
+  await page.goto("");
+
+  await expect(page.getByRole("heading", { name: "shyspace couldn't open your workspace" })).toBeVisible();
+  await expect(page.getByRole("main").getByText(unreadable)).toBeVisible();
+  await expect(page.getByRole("alert"), "said once, on the screen").toHaveCount(0);
+  // It writes to the folder that can't be read.
+  await expect(page.getByRole("button", { name: "Set up another workspace" })).toHaveCount(0);
+
+  await page.evaluate(() => {
+    window.fake.workspaces.listFails = null;
+  });
+  await page.getByRole("button", { name: "Try again" }).click();
+
+  await expect(page.getByLabel("Message #general")).toBeVisible();
+});
+
+test("an unreadable list shows why opening failed now, not why it failed before", async ({ page }) => {
+  const unreadable = "reading /home/ada/.local/share/shyspace: Permission denied (os error 13)";
+  await page.addInitScript(
+    ([reason, before]) => {
+      window.prepareFake = (fake) => {
+        const session = fake.session;
+        if (!session) throw new Error("the fake starts with a workspace");
+        fake.workspaces.failToOpen(session.workspace_id, before, null);
+        fake.workspaces.listFails = reason;
+      };
+    },
+    [unreadable, LOCKED] as const,
+  );
+  await page.goto("");
+
+  await expect(page.getByRole("main").getByText(unreadable)).toBeVisible();
+  await expect(page.getByText(LOCKED)).toHaveCount(0);
+});
+
+test("another error reading the list is still reported", async ({ page }) => {
+  const otherError = "the device settings can't be read: expected value at line 1 column 1";
+  await page.addInitScript((listError) => {
+    window.prepareFake = (fake) => {
+      fake.sessionFailure = "couldn't open your workspace: it's already open in another shyspace window";
+      fake.workspaces.listFails = listError;
+    };
+  }, otherError);
+  await page.goto("");
+
+  await expect(page.getByRole("heading", { name: "shyspace couldn't open your workspace" })).toBeVisible();
+  await expect(page.getByRole("main").getByText(LOCKED)).toBeVisible();
+  await expect(page.getByRole("alert").getByText(otherError)).toBeVisible();
+});
+
 test("a workspace that won't open can be removed from this device, after a yes that names it", async ({ page }) => {
   await openWhereNothingOpens(page, DIFFERENT, "different");
 

@@ -766,6 +766,7 @@ export class FakeBackend {
         });
       case "session": {
         if (this.sessionFailure && this.session) throw new Error(this.sessionFailure);
+        if (this.workspaces.listFails) throw new Error(this.workspaces.listFails);
         const nothingOpens = this.workspaces.reasonNothingOpens();
         if (nothingOpens) throw new Error(`couldn't open your workspace: ${nothingOpens}`);
         return this.session;

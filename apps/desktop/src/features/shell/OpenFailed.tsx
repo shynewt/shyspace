@@ -1,7 +1,7 @@
 import { motion } from "motion/react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { api, type Change, type StoreVersion } from "../../lib/api";
-import { errorMessage } from "../../lib/toast";
+import { errorMessage, reportError } from "../../lib/toast";
 import { restartToUpdate, useReadyUpdate, useRestartState } from "../../lib/updates";
 import { useFocusOnMount } from "../../lib/useFocusOnMount";
 import { useLive } from "../../lib/useLive";
@@ -25,11 +25,13 @@ export function OpenFailed({
   onRetry: () => void;
   onSetUpAnother: () => void;
 }) {
-  const workspaces = useLive(api.workspaces, isWorkspacesChange);
+  const workspaces = useWorkspacesUnlessUnreadable(reason);
   const failures = useLive(api.openFailures, isWorkspacesChange);
-  if (!workspaces || !failures) return null;
-  const [failure] = failures;
-  const workspace = failure ? workspaces.find((candidate) => candidate.workspace_id === failure.workspace_id) : null;
+  if (workspaces === undefined || !failures) return null;
+  // Failures are kept from the last open that read the list, so without it they may be old.
+  const failure = workspaces ? failures[0] : undefined;
+  const workspace =
+    failure && workspaces ? workspaces.find((candidate) => candidate.workspace_id === failure.workspace_id) : null;
   return (
     <WontOpen
       name={workspace?.name ?? null}
@@ -45,16 +47,35 @@ export function OpenFailed({
           : null
       }
     >
-      <div className="flex flex-col items-center gap-1">
-        <Button variant="ghost" onClick={onSetUpAnother}>
-          Set up another workspace
-        </Button>
-        <p className="text-xs text-muted">
-          Joining or restoring this same workspace won't work while it's still on this device.
-        </p>
-      </div>
+      {/* Setting one up writes to the folder that can't be read. */}
+      {workspaces && (
+        <div className="flex flex-col items-center gap-1">
+          <Button variant="ghost" onClick={onSetUpAnother}>
+            Set up another workspace
+          </Button>
+          <p className="text-xs text-muted">
+            Joining or restoring this same workspace won't work while it's still on this device.
+          </p>
+        </div>
+      )}
     </WontOpen>
   );
+}
+
+/**
+ * The list, or null when it can't be read. Opening fails with the same error
+ * then, which the screen shows as `reason`; any other error is reported.
+ */
+function useWorkspacesUnlessUnreadable(reason: string) {
+  const load = useCallback(
+    () =>
+      api.workspaces().catch((error: unknown): null => {
+        if (errorMessage(error) !== reason) reportError(error);
+        return null;
+      }),
+    [reason],
+  );
+  return useLive(load, isWorkspacesChange);
 }
 
 /**
