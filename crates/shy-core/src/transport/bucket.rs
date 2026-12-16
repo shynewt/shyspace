@@ -21,7 +21,7 @@ use iroh::PublicKey;
 use object_store::{
     GetOptions, ObjectStore, ObjectStoreExt, PutPayload,
     aws::AmazonS3Builder,
-    client::ReqwestConnector,
+    client::{HttpConnector, ReqwestConnector},
     path::Path,
     prefix::PrefixStore,
     signer::{Method, Signer},
@@ -286,6 +286,10 @@ impl BucketConfig {
     }
 
     pub fn connect(&self, workspace_id: &str) -> Result<Bucket> {
+        self.connect_through(workspace_id, ReqwestConnector::default())
+    }
+
+    fn connect_through(&self, workspace_id: &str, connector: impl HttpConnector) -> Result<Bucket> {
         let endpoint = self.endpoint_url()?;
         let s3 = AmazonS3Builder::new()
             .with_endpoint(&endpoint)
@@ -294,7 +298,10 @@ impl BucketConfig {
             .with_bucket_name(&self.bucket)
             .with_access_key_id(&self.access_key_id)
             .with_secret_access_key(&self.secret_access_key)
-            .with_http_connector(readable_listings::ReadableListings(ReqwestConnector::default()))
+            // A bulk delete's reply reports a key the bucket couldn't delete
+            // yet inside a success, which the client never tries again.
+            .with_disable_bulk_delete(true)
+            .with_http_connector(readable_listings::ReadableListings(connector))
             .build()
             .context("invalid bucket settings")?;
         let s3 = Arc::new(s3);
@@ -1098,6 +1105,9 @@ mod readable_listings;
 
 #[cfg(test)]
 pub(crate) mod probe;
+
+#[cfg(test)]
+mod brief_outages;
 
 #[cfg(test)]
 impl Bucket {

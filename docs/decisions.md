@@ -2,6 +2,9 @@
 
 Why things are the way they are. Add an entry when you make a choice that someone might later question. Newest first.
 
+## Deletes go to the bucket one object at a time (2026-12)
+A bulk delete (`DeleteObjects`) reports a key the bucket couldn't delete inside a successful reply, and `object_store` doesn't try that key again, so a moment of "service unavailable" made a recovery kit fail. A plain `DELETE` gets the error as its status, which `object_store` retries with backoff like any other request; we delete one object per call anyway, so bulk deletes saved nothing.
+
 ## The device map's digest covers every pin, and a grant sends them all (2026-12)
 Members who held different pins would check hybrid signatures differently and split for good, so the digest every commit binds covers the pin table, as it covers device records and freezes. A newcomer's grant carries the table as the add left it, its own pin included, and the newcomer leaves its own out before checking the digest: the add brought that pin, so the digest made before it can't cover it. The other way, a second "pins before" copy kept for each owed welcome, would add state for nothing. Safety codes cover the pin too (v2), so every code changed with this release.
 
