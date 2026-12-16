@@ -5,6 +5,7 @@ use std::{sync::Arc, time::Duration};
 use shy_core::{
     Workspace,
     private::person_secrets::PrivateAccess,
+    sync::SyncStatus,
     views::{
         AlertReceipt, Change, Channel, CheckOutcome, DeviceInfo, Inbox, LinkedMessage, Member, Message,
         MessageCursor, PendingAlerts, PrivateMembers,
@@ -28,6 +29,29 @@ pub struct ShyWorkspace {
 #[uniffi::export(with_foreign)]
 pub trait ChangeListener: Send + Sync {
     fn on_change(&self, change: Change);
+}
+
+/// What stands in the way of syncing, for a status line. Removal has its
+/// own calls, `is_removed` and `is_likely_removed`.
+#[derive(Debug, PartialEq, uniffi::Record)]
+pub struct SyncProblems {
+    /// Why the last sync failed.
+    pub error: Option<String>,
+    /// A teammate's newer app sent something this version can't read, or
+    /// the admin's newer app made a change this one can't follow.
+    pub needs_update: bool,
+    /// The member ids whose apps sent it, when known.
+    pub needs_update_from: Vec<String>,
+}
+
+impl From<SyncStatus> for SyncProblems {
+    fn from(status: SyncStatus) -> Self {
+        Self {
+            error: status.error,
+            needs_update: status.needs_update,
+            needs_update_from: status.needs_update_from,
+        }
+    }
 }
 
 /// Changes reach the listener until this is cancelled or dropped.
@@ -150,6 +174,10 @@ impl ShyWorkspace {
     /// removed while away. It stopped syncing until the workspace opens again.
     pub fn is_likely_removed(&self) -> bool {
         self.inner.status().likely_removed
+    }
+
+    pub fn sync_problems(&self) -> SyncProblems {
+        self.inner.status().into()
     }
 
     /// Marks `channel` read up to its newest message.

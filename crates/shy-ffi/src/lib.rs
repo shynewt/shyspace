@@ -18,6 +18,6 @@ mod tests;
 pub use app::{BucketSettings, OpenFailure, ShyApp};
 pub use error::ShyError;
 pub use keys::{DeviceKeyStore, DeviceKeyStoreError};
-pub use workspace::{ChangeListener, ShyWorkspace, Subscription};
+pub use workspace::{ChangeListener, ShyWorkspace, Subscription, SyncProblems};
 
 uniffi::setup_scaffolding!();

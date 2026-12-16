@@ -7,11 +7,14 @@ use std::{
 use shy_core::{
     Networking,
     private::person_secrets::PrivateAccess,
+    sync::SyncStatus,
     views::{Change, Management},
 };
 use tokio::sync::mpsc;
 
-use crate::{BucketSettings, ChangeListener, DeviceKeyStore, DeviceKeyStoreError, ShyApp, ShyError};
+use crate::{
+    BucketSettings, ChangeListener, DeviceKeyStore, DeviceKeyStoreError, ShyApp, ShyError, SyncProblems,
+};
 
 #[derive(Default)]
 struct AppKeystore {
@@ -485,6 +488,41 @@ async fn a_workspace_made_here_is_neither_removed_nor_likely_removed() {
 
     assert!(!acme.is_removed());
     assert!(!acme.is_likely_removed());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_made_here_has_no_sync_problems() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_in(&dir, &Arc::new(AppKeystore::default()));
+    let acme = create_acme(&app).await;
+
+    assert_eq!(
+        acme.sync_problems(),
+        SyncProblems {
+            error: None,
+            needs_update: false,
+            needs_update_from: Vec::new(),
+        }
+    );
+}
+
+#[test]
+fn sync_problems_carry_the_cores_reason_and_whose_apps_need_an_update() {
+    let status = SyncStatus {
+        error: Some("The bucket can't be reached.".into()),
+        needs_update: true,
+        needs_update_from: vec!["bob".into()],
+        ..SyncStatus::default()
+    };
+
+    assert_eq!(
+        SyncProblems::from(status),
+        SyncProblems {
+            error: Some("The bucket can't be reached.".into()),
+            needs_update: true,
+            needs_update_from: vec!["bob".into()],
+        }
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
