@@ -23,6 +23,7 @@ use crate::{
 const INVITE: CodeKind = CodeKind {
     tag: "shy",
     version: 5,
+    oldest_accepted: 5,
     name: "invite",
     if_older: "Ask for an invite from a workspace set up with this version.",
     unrecognised: "not a shyspace invite code",
@@ -65,7 +66,7 @@ impl Invite {
     }
 
     pub fn decode(code: &str) -> Result<Self> {
-        let payload = INVITE.payload(code.trim())?;
+        let (_, payload) = INVITE.payload(code.trim())?;
         let bytes = URL_SAFE_NO_PAD
             .decode(payload)
             .context("invite code is damaged")?;

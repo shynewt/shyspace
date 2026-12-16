@@ -32,6 +32,7 @@ use crate::{
 const RECOVERY_KIT: CodeKind = CodeKind {
     tag: "shyrec",
     version: 3,
+    oldest_accepted: 3,
     name: "recovery kit",
     if_older: "This version can't restore it.",
     unrecognised: "not a shyspace recovery kit",
@@ -96,7 +97,7 @@ impl RecoveryKit {
     }
 
     fn decode(code: &str) -> Result<Self> {
-        let payload = RECOVERY_KIT.payload(code.trim())?;
+        let (_, payload) = RECOVERY_KIT.payload(code.trim())?;
         let bytes = Zeroizing::new(
             URL_SAFE_NO_PAD
                 .decode(payload)

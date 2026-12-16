@@ -1,9 +1,8 @@
 //! The version in an invite, link code or recovery kit's prefix (`shy5_`,
-//! `shyl3_`, `shyrec3_`). Every device in a workspace runs the same version,
-//! so a code from any other is refused before it is read, saying which way
-//! the other version lies.
-
-use std::cmp::Ordering;
+//! `shyl3_`, `shyrec3_`). A code from a version this one doesn't accept is
+//! refused before it is read, saying which way that version lies. Invite
+//! and link codes live days at most, so only this version's are accepted; a
+//! recovery kit is kept for years, so every kit since 0.1.8 stays accepted.
 
 use anyhow::{Result, bail};
 
@@ -22,7 +21,10 @@ impl std::error::Error for OtherVersion {}
 pub(crate) struct CodeKind {
     /// The prefix up to its version number.
     pub tag: &'static str,
+    /// The version this app writes.
     pub version: u32,
+    /// The oldest version this app still reads.
+    pub oldest_accepted: u32,
     /// What the code is called in "This … was made by".
     pub name: &'static str,
     /// What to do about a code from an older version.
@@ -36,28 +38,30 @@ impl CodeKind {
         format!("{}{}_", self.tag, self.version)
     }
 
-    /// What follows this version's prefix in `code`. A code with another
-    /// version in its prefix is an [`OtherVersion`].
-    pub fn payload<'a>(&self, code: &'a str) -> Result<&'a str> {
-        let Some((ordering, payload)) = self.compared(code) else {
+    /// The version in `code`'s prefix and what follows it. A code from a
+    /// version outside what this app accepts is an [`OtherVersion`].
+    pub fn payload<'a>(&self, code: &'a str) -> Result<(u32, &'a str)> {
+        let Some((version, payload)) = self.versioned(code) else {
             bail!(self.unrecognised);
         };
-        match ordering {
-            Ordering::Equal => Ok(payload),
-            Ordering::Less => bail!(OtherVersion(format!(
+        match version {
+            Some(version) if (self.oldest_accepted..=self.version).contains(&version) => {
+                Ok((version, payload))
+            }
+            Some(version) if version < self.oldest_accepted => bail!(OtherVersion(format!(
                 "This {} was made by an older version of shyspace. {}",
                 self.name, self.if_older
             ))),
-            Ordering::Greater => bail!(OtherVersion(format!(
+            _ => bail!(OtherVersion(format!(
                 "This {} was made by a newer version of shyspace. Update shyspace.",
                 self.name
             ))),
         }
     }
 
-    /// How the version in `code`'s prefix compares with ours, and what
-    /// follows the prefix.
-    fn compared<'a>(&self, code: &'a str) -> Option<(Ordering, &'a str)> {
+    /// The version in `code`'s prefix, `None` if too large for a `u32` (so
+    /// far newer), and what follows the prefix.
+    fn versioned<'a>(&self, code: &'a str) -> Option<(Option<u32>, &'a str)> {
         let rest = code.strip_prefix(self.tag)?;
         let digits_end = rest
             .find(|character: char| !character.is_ascii_digit())
@@ -67,11 +71,7 @@ impl CodeKind {
         if digits.is_empty() {
             return None;
         }
-        // Digits that don't fit a u64 can only be a far newer version.
-        let ordering = digits
-            .parse::<u64>()
-            .map_or(Ordering::Greater, |version| version.cmp(&u64::from(self.version)));
-        Some((ordering, payload))
+        Some((digits.parse::<u32>().ok(), payload))
     }
 }
 
@@ -82,6 +82,7 @@ mod tests {
     const KIND: CodeKind = CodeKind {
         tag: "shy",
         version: 4,
+        oldest_accepted: 4,
         name: "invite",
         if_older: "Ask for a new one.",
         unrecognised: "not a shyspace invite code",
@@ -94,7 +95,20 @@ mod tests {
     #[test]
     fn this_versions_code_gives_what_follows_its_prefix() {
         assert_eq!(KIND.prefix(), "shy4_");
-        assert_eq!(KIND.payload("shy4_abc").unwrap(), "abc");
+        assert_eq!(KIND.payload("shy4_abc").unwrap(), (4, "abc"));
+    }
+
+    #[test]
+    fn a_code_from_an_older_version_still_accepted_gives_its_version() {
+        let kept = CodeKind {
+            oldest_accepted: 2,
+            ..KIND
+        };
+
+        assert_eq!(kept.payload("shy2_abc").unwrap(), (2, "abc"));
+        assert_eq!(kept.payload("shy3_abc").unwrap(), (3, "abc"));
+        assert!(kept.payload("shy1_abc").unwrap_err().is::<OtherVersion>());
+        assert!(kept.payload("shy5_abc").unwrap_err().is::<OtherVersion>());
     }
 
     #[test]

@@ -25,6 +25,7 @@ use crate::{
 const LINK_CODE: CodeKind = CodeKind {
     tag: "shyl",
     version: 3,
+    oldest_accepted: 3,
     name: "link code",
     if_older: "Both devices need the same version.",
     unrecognised: "not a shyspace link code",
@@ -138,7 +139,7 @@ impl LinkCode {
             .chars()
             .filter(|character| !character.is_whitespace())
             .collect();
-        let payload = LINK_CODE.payload(&compact)?;
+        let (_, payload) = LINK_CODE.payload(&compact)?;
         let bytes = URL_SAFE_NO_PAD.decode(payload).context("link code is damaged")?;
         postcard::from_bytes(&bytes).context("link code is damaged")
     }
