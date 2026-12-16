@@ -198,7 +198,8 @@ impl Workspace {
         let mut stopped = self.inner.stopped.subscribe();
         tokio::spawn(async move {
             let mut reachable = Vec::new();
-            loop {
+            // Closed while going online, it never says it's around.
+            while !*stopped.borrow() {
                 let wait = match beater.send_heartbeat().await {
                     Ok(held_back) => held_back.unwrap_or(HEARTBEAT_INTERVAL),
                     Err(error) => {
@@ -251,17 +252,18 @@ impl Workspace {
         let syncer = self.clone();
         let mut stopped = self.inner.stopped.subscribe();
         tokio::spawn(async move {
-            syncer.announce_self().await;
-            let mut last_announced = tokio::time::Instant::now();
+            let mut last_announced: Option<tokio::time::Instant> = None;
             let mut pacing = Pacing::default();
             // A sweep at start: things may have moved while we were away.
             let mut is_sweep_due = true;
-            loop {
+            // Closed while going online, it never announces itself.
+            while !*stopped.borrow() {
                 // Staying announced keeps others dialing us while we're online.
-                if last_announced.elapsed() >= Duration::from_millis(peers::ANNOUNCE_EVERY_MS.unsigned_abs())
-                {
+                if last_announced.is_none_or(|announced| {
+                    announced.elapsed() >= Duration::from_millis(peers::ANNOUNCE_EVERY_MS.unsigned_abs())
+                }) {
                     syncer.announce_self().await;
-                    last_announced = tokio::time::Instant::now();
+                    last_announced = Some(tokio::time::Instant::now());
                 }
                 let is_hour_up = syncer.is_sweep_due().unwrap_or_else(|error| {
                     warn!("couldn't tell when we last swept: {error:#}");

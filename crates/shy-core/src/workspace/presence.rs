@@ -207,6 +207,11 @@ impl Workspace {
         self.heartbeat_at(state, now).map(NextBeat::Now)
     }
 
+    #[cfg(test)]
+    pub(crate) fn has_sent_heartbeat(&self) -> bool {
+        self.own().last_sent.is_some()
+    }
+
     pub fn heartbeat(&self, state: PresenceState) -> Result<Heartbeat> {
         self.heartbeat_at(state, now_ms()?)
     }
