@@ -208,7 +208,7 @@ CREATE TABLE ops (
 CREATE INDEX ops_by_hybrid_number ON ops (author, hybrid_number) WHERE hybrid_number IS NOT NULL;
 CREATE TABLE pending_ops (
     hash BLOB PRIMARY KEY, author BLOB NOT NULL, seq INTEGER NOT NULL, epoch INTEGER NOT NULL,
-    envelope BLOB NOT NULL);
+    format INTEGER NOT NULL, envelope BLOB NOT NULL);
 CREATE TABLE profiles (
     member BLOB PRIMARY KEY, name TEXT NOT NULL, is_bot INTEGER NOT NULL, lamport INTEGER NOT NULL);
 CREATE TABLE channels (

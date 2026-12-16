@@ -1682,6 +1682,72 @@ async fn gap_repair_reads_a_skipped_segment_again() {
     }
 }
 
+/// Ops planted for an author that can't be checked (in a newer format, or
+/// for an epoch whose key we don't hold) neither start gap repair nor stop
+/// it: here they push Bob's real parked ops out of the bounded parking
+/// table and one sits where his next op belongs, yet repair still reads
+/// that op again.
+#[tokio::test(flavor = "multi_thread")]
+async fn ops_that_cant_be_checked_neither_start_nor_stop_gap_repair() {
+    for is_next_in_a_newer_format in [false, true] {
+        let (_root, _bucket, admin, bob) = admin_and_bob().await;
+        let general = channel_id(&admin, "general");
+        bob.send_message(&general, "second", None).unwrap();
+        bob.send_message(&general, "third", None).unwrap();
+        bob.sync().await;
+        admin
+            .inner
+            .fail_next_apply
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        admin.check().await;
+        let next = admin.state().store.last_seq(&bob.me()).unwrap() + 1;
+        let (epoch, _) = current_key(&admin);
+        let junk = |seq, epoch| Envelope {
+            format: crate::crypto::OP_FORMAT,
+            author: bob.me(),
+            seq,
+            epoch,
+            nonce: [0; 24],
+            ciphertext: Vec::new(),
+        };
+        for seq in 0..2_000 {
+            admin
+                .receive(in_a_newer_format(junk(1_000_000 + seq, epoch)))
+                .unwrap();
+        }
+        assert!(
+            admin.state().store.authors_missing_next_op().unwrap().is_empty(),
+            "ops that can't be checked start no repair"
+        );
+        let at_next = match is_next_in_a_newer_format {
+            true => in_a_newer_format(junk(next, epoch)),
+            false => junk(next, epoch + 1),
+        };
+        admin.receive(at_next).unwrap();
+        bob.send_message(&general, "fourth", None).unwrap();
+        let fourth = bob
+            .state()
+            .store
+            .unpushed(&bob.me())
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone();
+        admin.receive(fourth).unwrap();
+
+        admin.check().await;
+        admin.check().await;
+
+        let texts = texts_in(&admin, &general);
+        for text in ["second", "third", "fourth"] {
+            assert!(
+                texts.contains(&text.to_string()),
+                "junk at the next op in a newer format: {is_next_in_a_newer_format}; {text}: {texts:?}"
+            );
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lost_op_is_fetched_again_from_the_bucket() {
     let (_root, _bucket, admin, bob) = admin_and_bob().await;
