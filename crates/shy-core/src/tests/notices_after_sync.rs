@@ -299,10 +299,10 @@ async fn a_notice_shown_a_day_before_its_message_leaves_its_saved_alert() {
     assert_eq!(alerted_messages(&after), vec![early.message]);
 }
 
-/// Right after a notice sounded, more from its conversation shows quietly;
-/// other conversations, and the same one later, sound as usual.
+/// Right after a notice sounded, alerts anywhere in its workspace show
+/// quietly: a phone sounds at most once a workspace in 30 seconds.
 #[tokio::test(flavor = "multi_thread")]
-async fn alerts_where_a_notice_just_sounded_are_quiet() {
+async fn alerts_right_after_a_notice_sounded_are_quiet() {
     let (_root, admin, bob, notice) = mention_waiting_for_bob().await;
     assert!(shown(bob.receive_notice(&sealed(&admin, &bob, &notice)).unwrap()).should_sound);
     admin
@@ -317,7 +317,28 @@ async fn alerts_where_a_notice_just_sounded_are_quiet() {
         .unwrap();
 
     assert!(!alert_in(&after, &notice.channel).is_loud);
+    assert!(!alert_in(&after, &dm).is_loud);
+}
+
+/// Alerts a check finds in several conversations sound once, for the
+/// newest.
+#[tokio::test(flavor = "multi_thread")]
+async fn alerts_in_several_conversations_sound_once_for_the_newest() {
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    registered(&bob);
+    let general = channel_id(&admin, "general");
+    admin
+        .send_message(&general, &mentioning(&bob, "lunch?"), None)
+        .unwrap();
+    sync_all(&[&admin, &bob]).await;
+    let dm = admin.open_dm(&[bob.my_id()]).unwrap();
+    admin.send_message(&dm, "see you there", None).unwrap();
+    sync_all(&[&admin, &bob]).await;
+
+    let after = bob.notifications_after_sync(&[], &[], None).unwrap();
+
     assert!(alert_in(&after, &dm).is_loud);
+    assert!(!alert_in(&after, &general).is_loud);
 }
 
 /// A saved alert that sounded counts as a notice that did: a notice right

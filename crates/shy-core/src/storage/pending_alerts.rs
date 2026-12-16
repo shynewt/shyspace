@@ -270,13 +270,12 @@ impl Store {
         Ok(())
     }
 
-    /// Whether a saved alert for a message in `channel` that sounded was
-    /// confirmed between the two times.
-    pub(crate) fn has_alert_sounded_between(&self, channel: &str, from_ms: i64, to_ms: i64) -> Result<bool> {
+    /// Whether a saved alert that sounded was confirmed between the two
+    /// times.
+    pub(crate) fn has_alert_sounded_between(&self, from_ms: i64, to_ms: i64) -> Result<bool> {
         self.exists(
-            "SELECT 1 FROM shown_alerts
-             WHERE kind = ? AND conversation = ? AND is_loud = 1 AND shown_ms BETWEEN ? AND ?",
-            params![kind_number(AlertKind::Message), channel, from_ms, to_ms],
+            "SELECT 1 FROM shown_alerts WHERE is_loud = 1 AND shown_ms BETWEEN ? AND ?",
+            params![from_ms, to_ms],
         )
     }
 

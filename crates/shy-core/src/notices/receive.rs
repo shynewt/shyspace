@@ -25,7 +25,8 @@ const HOUR_MS: i64 = 60 * MINUTE_MS;
 const MAX_SHOWN_PER_AUTHOR_MINUTE: u32 = 20;
 /// One group mention per author per channel in this long.
 const GROUP_MENTION_EVERY_MS: i64 = 10 * MINUTE_MS;
-/// A conversation sounds at most once in this long.
+/// A workspace sounds at most once in this long, so a burst of messages
+/// across its conversations makes one sound.
 const SOUND_EVERY_MS: i64 = 30 * 1000;
 /// How far ahead of this device's clock a sender's may run.
 const MAX_SENT_AHEAD_MS: i64 = 5 * MINUTE_MS;
@@ -58,17 +59,12 @@ impl Workspace {
         self.receive_notice_at(wire, now_ms()?)
     }
 
-    /// Whether a notice or a saved alert in `channel` sounded in the last
-    /// 30 seconds, so whatever comes next there stays quiet.
-    pub(crate) fn has_conversation_sounded_lately(
-        &self,
-        state: &State,
-        channel: &str,
-        now: i64,
-    ) -> Result<bool> {
+    /// Whether a notice or a saved alert sounded in the last 30 seconds, so
+    /// whatever comes next stays quiet.
+    pub(crate) fn has_sounded_lately(&self, state: &State, now: i64) -> Result<bool> {
         let since = now.saturating_sub(SOUND_EVERY_MS);
-        Ok(state.store.has_sounded_between(channel, since, now)?
-            || state.store.has_alert_sounded_between(channel, since, now)?)
+        Ok(state.store.has_notice_sounded_between(since, now)?
+            || state.store.has_alert_sounded_between(since, now)?)
     }
 
     pub(crate) fn receive_notice_at(&self, wire: &[u8], now: i64) -> Result<NoticeOutcome> {
@@ -278,8 +274,8 @@ impl Workspace {
         content: Content<'_>,
     ) -> Result<NoticeOutcome> {
         let sent_ms = notice.sent_ms.min(now);
-        let should_sound = now.saturating_sub(sent_ms) <= ALERT_WINDOW_MS
-            && !self.has_conversation_sounded_lately(state, &notice.channel, now)?;
+        let should_sound =
+            now.saturating_sub(sent_ms) <= ALERT_WINDOW_MS && !self.has_sounded_lately(state, now)?;
         state.store.note_seen_notice(SeenNotice {
             author: &notice.author,
             seq: notice.seq,

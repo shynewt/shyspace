@@ -171,11 +171,11 @@ impl Store {
         )
     }
 
-    /// Whether a notice in `channel` sounded from `from_ms` to `to_ms`.
-    pub(crate) fn has_sounded_between(&self, channel: &str, from_ms: i64, to_ms: i64) -> Result<bool> {
+    /// Whether a notice sounded from `from_ms` to `to_ms`.
+    pub(crate) fn has_notice_sounded_between(&self, from_ms: i64, to_ms: i64) -> Result<bool> {
         self.exists(
-            "SELECT 1 FROM notice_seen WHERE channel = ? AND is_sounded = 1 AND shown_ms BETWEEN ? AND ?",
-            params![channel, from_ms, to_ms],
+            "SELECT 1 FROM notice_seen WHERE is_sounded = 1 AND shown_ms BETWEEN ? AND ?",
+            params![from_ms, to_ms],
         )
     }
 

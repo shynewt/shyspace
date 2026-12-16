@@ -144,13 +144,7 @@ impl Workspace {
             }
         }
         state.store.confirm_message_alerts(&seen_on_screen, now)?;
-        for folding in &mut foldings {
-            if folding.receipt.kind == AlertKind::Message
-                && self.has_conversation_sounded_lately(state, &folding.receipt.conversation, now)?
-            {
-                folding.is_loud = false;
-            }
-        }
+        self.sound_once(state, &mut foldings, now)?;
         Ok(foldings
             .into_iter()
             .filter_map(|folding| {
@@ -167,6 +161,26 @@ impl Workspace {
                 })
             })
             .collect())
+    }
+
+    /// Leaves the newest loud conversation the only one loud, and none if
+    /// the workspace sounded lately.
+    fn sound_once(&self, state: &State, foldings: &mut [Folding], now: i64) -> Result<()> {
+        let sounding = if self.has_sounded_lately(state, now)? {
+            None
+        } else {
+            foldings
+                .iter()
+                .enumerate()
+                .filter(|(_, folding)| folding.is_loud)
+                .filter_map(|(at, folding)| Some((at, folding.newest.as_ref()?.1)))
+                .max_by_key(|&(_, received_ms)| received_ms)
+                .map(|(at, _)| at)
+        };
+        for (at, folding) in foldings.iter_mut().enumerate() {
+            folding.is_loud = sounding == Some(at);
+        }
+        Ok(())
     }
 
     /// Whether the screen in front shows `row`'s message: a channel's screen

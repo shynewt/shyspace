@@ -13069,6 +13069,34 @@ async fn a_flood_in_one_conversation_keeps_twenty_alerts_and_pushes_out_nobody()
     assert!(previews(&alerts).contains(&"honest".to_string()), "{alerts:?}");
 }
 
+/// One member writing in many conversations at once sounds the phone once,
+/// and their next burst within 30 seconds not at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flood_across_conversations_sounds_once() {
+    use super::background_check::checked_admin_and_bob;
+    async fn flood(bob: &Workspace, admin: &Workspace, numbers: std::ops::Range<usize>) {
+        for number in numbers {
+            let channel = bob.create_channel(&format!("flood-{number}")).unwrap();
+            bob.send_message(&channel, "flood", None).unwrap();
+        }
+        bob.sync().await;
+        admin.sync().await;
+    }
+    let loud =
+        |alerts: &crate::views::PendingAlerts| alerts.alerts.iter().filter(|alert| alert.is_loud).count();
+    let (_root, _bucket, admin, bob) = checked_admin_and_bob().await;
+
+    flood(&bob, &admin, 0..5).await;
+    let first = admin.pending_alerts().unwrap();
+    let receipts: Vec<_> = first.alerts.iter().map(|alert| alert.receipt.clone()).collect();
+    admin.confirm_alerts(&receipts).unwrap();
+    flood(&bob, &admin, 5..10).await;
+    let next = admin.pending_alerts().unwrap();
+
+    assert_eq!((first.alerts.len(), loud(&first)), (5, 1));
+    assert_eq!((next.alerts.len(), loud(&next)), (5, 0));
+}
+
 /// One member flooding many conversations keeps alerts in only their 10
 /// newest, and loses their own oldest first.
 #[tokio::test(flavor = "multi_thread")]

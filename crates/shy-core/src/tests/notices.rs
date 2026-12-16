@@ -119,6 +119,28 @@ async fn a_conversation_sounds_once_in_half_a_minute() {
     assert!(!shown.should_sound);
 }
 
+/// A phone sounds at most once a workspace in 30 seconds, whichever
+/// conversation sounded.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_right_after_a_sound_elsewhere_in_its_workspace_is_quiet() {
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    registered(&bob);
+    let dm = admin.open_dm(&[bob.my_id()]).unwrap();
+    sync_all(&[&admin, &bob]).await;
+    let general = channel_id(&admin, "general");
+    let mention = admin
+        .send_message(&general, &mentioning(&bob, "lunch?"), None)
+        .unwrap();
+    let first = notice_of_last(&admin, &general, &mention, Reason::Mention);
+    assert!(shown(bob.receive_notice(&sealed(&admin, &bob, &first)).unwrap()).should_sound);
+    let message = admin.send_message(&dm, "see you there", None).unwrap();
+
+    let next = notice_of_last(&admin, &dm, &message, Reason::Dm);
+    let shown = shown(bob.receive_notice(&sealed(&admin, &bob, &next)).unwrap());
+
+    assert!(!shown.should_sound);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_notice_written_long_ago_shows_quietly() {
     let (_root, admin, bob, notice) = mention_waiting_for_bob().await;
