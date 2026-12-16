@@ -6,7 +6,7 @@ import { useMembers } from "../../lib/members";
 import { displayName } from "../../lib/people";
 import { reportError, showToast } from "../../lib/toast";
 import { useLive } from "../../lib/useLive";
-import { removedLine, useWorkspace } from "../../lib/workspace";
+import { isRemoval, removedLine, useWorkspace } from "../../lib/workspace";
 import { ConfirmDialog, cx, IconButton, Menu, type MenuItem, StatusLine } from "../../ui";
 import { MemberAvatar } from "../members/MemberAvatar";
 import { HeaderAction, ViewHeader } from "../shell/ViewHeader";
@@ -135,9 +135,7 @@ export function PageView({ pageId, mentionAt }: { pageId: string; mentionAt?: nu
               This device can read now. It can edit pages once the admin's app adds it, the next time it syncs.
             </StatusLine>
           )}
-          {(writeBlock === "removed" || writeBlock === "likely_removed") && (
-            <StatusLine className="mb-4">{removedLine(writeBlock, "edit pages")}</StatusLine>
-          )}
+          {isRemoval(writeBlock) && <StatusLine className="mb-4">{removedLine(writeBlock, "edit pages")}</StatusLine>}
           <PageTitle ref={title} pageId={pageId} title={page?.title ?? ""} isReadOnly={isReadOnly} />
           <div className="mt-5">
             <Editor

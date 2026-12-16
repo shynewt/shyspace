@@ -16,7 +16,7 @@ import { api, type SectionSort, type SidebarSection } from "../../lib/api";
 import { reportError } from "../../lib/toast";
 import { useFocusOnMount } from "../../lib/useFocusOnMount";
 import { useLive } from "../../lib/useLive";
-import { useWorkspace } from "../../lib/workspace";
+import { isRemoval, useWorkspace } from "../../lib/workspace";
 import { ConfirmDialog, cx, IconButton, Menu, type MenuItem, springs, tweens } from "../../ui";
 import { NewPrivateChannelDialog } from "../private/NewPrivateDialogs";
 import { ChannelList, listedChannels } from "./ChannelList";
@@ -33,7 +33,7 @@ export function ChannelSections() {
   const [isAddingSection, setAddingSection] = useState(false);
   const [isCreatingPrivate, setCreatingPrivate] = useState(false);
   const { session, writeBlock } = useWorkspace();
-  const canStartPrivate = !session.is_linked_device;
+  const canStartPrivate = !session.is_linked_device && !isRemoval(writeBlock);
   // Each opening of the new-channel field is a fresh one: reopening while
   // the last one fades out must not revive it, already submitted.
   const [newChannelRound, setNewChannelRound] = useState<number | null>(null);

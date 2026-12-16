@@ -15,7 +15,7 @@ import { api, type Member } from "../../lib/api";
 import { displayName } from "../../lib/people";
 import type { ProfileField } from "../../lib/settings";
 import { reportError, showToast } from "../../lib/toast";
-import { useWorkspace } from "../../lib/workspace";
+import { isRemoval, useWorkspace } from "../../lib/workspace";
 import { Button, Menu, type MenuItem } from "../../ui";
 
 const ICON = 13;
@@ -49,7 +49,8 @@ export function ProfileActions({
   /** Absent in the full profile itself. */
   onViewFullProfile: (() => void) | undefined;
 }) {
-  const { session, navigate, openSettings, openSearch, openStatus } = useWorkspace();
+  const { session, writeBlock, navigate, openSettings, openSearch, openStatus } = useWorkspace();
+  const canChangeOwn = !isRemoval(writeBlock);
   const name = displayName(member.name, member.id);
   const isMe = member.id === session.me;
   const canMention = onMention !== undefined && member.active && !isMe && member.name !== "";
@@ -86,53 +87,54 @@ export function ProfileActions({
           },
         ]
       : [];
-  const editStatus: MenuItem[] = member.status
-    ? [{ label: "Edit status", icon: <Smile size={MENU_ICON} />, onSelect: leaveFor(openStatus) }]
-    : [];
+  const editStatus: MenuItem[] =
+    member.status && canChangeOwn
+      ? [{ label: "Edit status", icon: <Smile size={MENU_ICON} />, onSelect: leaveFor(openStatus) }]
+      : [];
   const menuItems: MenuItem[] = isMe
     ? [...fullProfile, ...editStatus, viewInMembers]
     : [...fullProfile, copyName, viewMessages, ...agentSettings, viewInMembers];
 
   return (
     <div className="flex items-center gap-2">
-      {isMe ? (
-        <>
-          {member.status ? (
+      {isMe
+        ? canChangeOwn && (
+            <>
+              {member.status ? (
+                <Button
+                  size="sm"
+                  icon={<X size={ICON} />}
+                  onClick={() => api.clearStatus().then(() => showToast("Status cleared."), reportError)}
+                >
+                  Clear status
+                </Button>
+              ) : (
+                <Button size="sm" variant="primary" icon={<Smile size={ICON} />} onClick={leaveFor(openStatus)}>
+                  Set status
+                </Button>
+              )}
+              <Button
+                size="sm"
+                icon={<Pencil size={ICON} />}
+                onClick={leaveFor(() => openSettings({ section: "profile", field: fieldToEdit(member) }))}
+              >
+                Edit profile
+              </Button>
+            </>
+          )
+        : member.active &&
+          !session.is_linked_device && (
             <Button
               size="sm"
-              icon={<X size={ICON} />}
-              onClick={() => api.clearStatus().then(() => showToast("Status cleared."), reportError)}
+              variant="primary"
+              icon={<MessageCircle size={ICON} />}
+              onClick={leaveFor(() =>
+                api.openDm([member.id]).then((id) => navigate({ kind: "channel", id }), reportError),
+              )}
             >
-              Clear status
-            </Button>
-          ) : (
-            <Button size="sm" variant="primary" icon={<Smile size={ICON} />} onClick={leaveFor(openStatus)}>
-              Set status
+              Message
             </Button>
           )}
-          <Button
-            size="sm"
-            icon={<Pencil size={ICON} />}
-            onClick={leaveFor(() => openSettings({ section: "profile", field: fieldToEdit(member) }))}
-          >
-            Edit profile
-          </Button>
-        </>
-      ) : (
-        member.active &&
-        !session.is_linked_device && (
-          <Button
-            size="sm"
-            variant="primary"
-            icon={<MessageCircle size={ICON} />}
-            onClick={leaveFor(() =>
-              api.openDm([member.id]).then((id) => navigate({ kind: "channel", id }), reportError),
-            )}
-          >
-            Message
-          </Button>
-        )
-      )}
       {canMention && (
         <Button size="sm" icon={<AtSign size={ICON} />} onClick={onMention}>
           Mention

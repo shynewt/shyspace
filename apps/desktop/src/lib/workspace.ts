@@ -30,8 +30,14 @@ export function writeBlockOf(session: Session, status: SyncStatus | undefined): 
   return null;
 }
 
+type Removal = Extract<WriteBlock, "removed" | "likely_removed">;
+
+export function isRemoval(block: WriteBlock | null): block is Removal {
+  return block === "removed" || block === "likely_removed";
+}
+
 /** The still line a removed device shows where it can't `what` ("post here", "edit pages"). */
-export function removedLine(block: "removed" | "likely_removed", what: string): string {
+export function removedLine(block: Removal, what: string): string {
   const why = block === "removed" ? "was removed" : "may have been removed";
   return `This device ${why} from the workspace, so it can't ${what}.`;
 }

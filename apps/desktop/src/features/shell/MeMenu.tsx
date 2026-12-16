@@ -4,7 +4,7 @@ import { api, type Member } from "../../lib/api";
 import { displayName, formatStatusEnd, presenceLabel } from "../../lib/people";
 import { reportError, showToast } from "../../lib/toast";
 import { useLive } from "../../lib/useLive";
-import { useWorkspace } from "../../lib/workspace";
+import { isRemoval, useWorkspace } from "../../lib/workspace";
 import { Menu, type MenuItem } from "../../ui";
 import { MemberAvatar } from "../members/MemberAvatar";
 import { StorageAttentionSign, useStorageNeedsAttention } from "../settings/StorageProtection";
@@ -12,7 +12,7 @@ import { useWorkspaces } from "./Workspaces";
 
 /** You, at the foot of the sidebar: your status, appearing offline, and Settings. */
 export function MeMenu() {
-  const { session, openSettings, openStatus } = useWorkspace();
+  const { session, writeBlock, openSettings, openStatus } = useWorkspace();
   const members = useLive(api.members, (change) => change.kind === "members");
   const isOffline = useLive(api.appearOffline, (change) => change.kind === "members");
   const storageNeedsAttention = useStorageNeedsAttention();
@@ -30,12 +30,15 @@ export function MeMenu() {
       onSelect: () => openSettings({ section: "storage" }),
     });
   }
-  items.push({
-    label: me.status ? "Edit status" : "Set status",
-    icon: <Smile size={14} />,
-    onSelect: openStatus,
-  });
-  if (me.status) {
+  const canChangeStatus = !isRemoval(writeBlock);
+  if (canChangeStatus) {
+    items.push({
+      label: me.status ? "Edit status" : "Set status",
+      icon: <Smile size={14} />,
+      onSelect: openStatus,
+    });
+  }
+  if (me.status && canChangeStatus) {
     items.push({
       label: "Clear status",
       icon: <X size={14} />,

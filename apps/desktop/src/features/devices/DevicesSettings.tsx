@@ -2,7 +2,7 @@ import { X } from "lucide-react";
 import { useState } from "react";
 import { api, type DeviceInfo } from "../../lib/api";
 import { useLive } from "../../lib/useLive";
-import { removedLine, useWorkspace } from "../../lib/workspace";
+import { isRemoval, removedLine, useWorkspace } from "../../lib/workspace";
 import { Button, Card, IconButton, StatusLine } from "../../ui";
 import { Setting } from "../settings/layout";
 import { DeviceRow } from "./DeviceRow";
@@ -54,7 +54,7 @@ function YourDevices() {
         title="Link a device"
         description="Use shyspace as you on another computer or phone. You'll compare a number on both."
       >
-        {writeBlock === "removed" || writeBlock === "likely_removed" ? (
+        {isRemoval(writeBlock) ? (
           <StatusLine>{removedLine(writeBlock, "link devices")}</StatusLine>
         ) : (
           <div>

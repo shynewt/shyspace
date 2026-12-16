@@ -4,8 +4,8 @@ import { api, type Channel, type DeviceInfo, type Management, type Member } from
 import { distinctName } from "../../lib/people";
 import { reportError } from "../../lib/toast";
 import { useLive } from "../../lib/useLive";
-import { useWorkspace } from "../../lib/workspace";
-import { Badge, Button, ConfirmDialog, Dialog, IconButton, Menu, RelativeTime, Spinner } from "../../ui";
+import { isRemoval, removedLine, useWorkspace } from "../../lib/workspace";
+import { Badge, Button, ConfirmDialog, Dialog, IconButton, Menu, RelativeTime, Spinner, StatusLine } from "../../ui";
 import { yourDeviceName } from "../devices/names";
 import { MemberRows } from "../members/MemberList";
 import { MemberPicker, useOtherMembers } from "./MemberPicker";
@@ -41,7 +41,7 @@ export function PrivateMembersDialog({
 type Pending = { kind: "remove" | "hand_over"; member: Member } | { kind: "leave" };
 
 function PrivateMembers({ channel, onLeft }: { channel: Channel; onLeft: () => void }) {
-  const { session } = useWorkspace();
+  const { session, writeBlock } = useWorkspace();
   const loadPrivate = useCallback(() => api.privateMembers(channel.id), [channel.id]);
   const inChannel = useLive(loadPrivate, (change) => change.kind === "channels" || change.kind === "members");
   const others = useOtherMembers();
@@ -63,7 +63,8 @@ function PrivateMembers({ channel, onLeft }: { channel: Channel; onLeft: () => v
   const invited = new Set(inChannel.invited);
   const members = everyone.filter((member) => ids.has(member.id));
   const isOwner = inChannel.is_owner && channel.is_member;
-  const management = isOwner ? inChannel.management : null;
+  const isStopped = isRemoval(writeBlock);
+  const management = isOwner && !isStopped ? inChannel.management : null;
   const canManage = management?.kind === "here";
   const isAlone = inChannel.members.length <= 1;
   const add = async (member: Member) => {
@@ -122,7 +123,8 @@ function PrivateMembers({ channel, onLeft }: { channel: Channel; onLeft: () => v
         </p>
       )}
       {management && management.kind !== "here" && <ManagementLine management={management} devices={devices} />}
-      {channel.is_member && (
+      {isRemoval(writeBlock) && <StatusLine>{removedLine(writeBlock, "change who's in this channel")}</StatusLine>}
+      {channel.is_member && !isStopped && (
         <div className="flex items-center justify-between gap-2">
           {!isOwner || isAlone ? (
             <Button variant="ghost" icon={<LogOut size={14} />} onClick={() => setPending({ kind: "leave" })}>

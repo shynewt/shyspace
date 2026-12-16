@@ -5,7 +5,7 @@ import { api, type Channel, type NotifyLevel, type SidebarSection } from "../../
 import { reportError } from "../../lib/toast";
 import { useFocusOnMount } from "../../lib/useFocusOnMount";
 import { useLive } from "../../lib/useLive";
-import { useWorkspace, type View } from "../../lib/workspace";
+import { isRemoval, useWorkspace, type View } from "../../lib/workspace";
 import { ConfirmDialog, cx, IconButton, Menu, type MenuItem, tweens } from "../../ui";
 import { useHuddleSummary } from "../huddles/HuddleMarker";
 import { NavItem } from "./NavItem";
@@ -90,6 +90,8 @@ function ChannelItem({
   hasDraft: boolean;
   sections: SidebarSection[];
 }) {
+  const { writeBlock } = useWorkspace();
+  const canChange = !isRemoval(writeBlock);
   const [isRenaming, setRenaming] = useState(false);
   const [isConfirmingDelete, setConfirmingDelete] = useState(false);
   const [isMenuOpen, setMenuOpen] = useState(false);
@@ -106,7 +108,7 @@ function ChannelItem({
   }
   const setLevel = (level: NotifyLevel) => api.setNotifyLevel(channel.id, level).catch(reportError);
   const items: MenuItem[] = [
-    { label: "Rename", icon: <Pencil size={14} />, onSelect: () => setRenaming(true) },
+    ...(canChange ? [{ label: "Rename", icon: <Pencil size={14} />, onSelect: () => setRenaming(true) }] : []),
     {
       label: "Notifications",
       icon: <Bell size={14} />,
@@ -127,7 +129,7 @@ function ChannelItem({
       })),
     },
   ];
-  if (channel.can_delete) {
+  if (channel.can_delete && canChange) {
     items.push({
       label: "Delete channel",
       icon: <Trash2 size={14} />,

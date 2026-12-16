@@ -6,8 +6,8 @@ import type { SettingsTarget } from "../../lib/settings";
 import { showToast } from "../../lib/toast";
 import { useFormAction } from "../../lib/useFormAction";
 import { useLive } from "../../lib/useLive";
-import { useWorkspace } from "../../lib/workspace";
-import { Button, Field, FormError, Input, TextArea } from "../../ui";
+import { isRemoval, removedLine, useWorkspace } from "../../lib/workspace";
+import { Button, Field, FormError, Input, StatusLine, TextArea } from "../../ui";
 import { PictureField } from "./PictureField";
 import { ProfileCompletion } from "./ProfileCompletion";
 import { TimeZonePicker } from "./TimeZonePicker";
@@ -54,7 +54,7 @@ function sameDetails(left: ProfileDetails, right: ProfileDetails): boolean {
  * beside its field once you leave the field, or when you save.
  */
 export function ProfileSettings({ target }: { target: SettingsTarget }) {
-  const { session } = useWorkspace();
+  const { session, writeBlock } = useWorkspace();
   const loadMembers = useCallback(() => api.members(), []);
   const members = useLive(loadMembers, (change) => change.kind === "members");
   const me = members?.find((member) => member.id === session.me);
@@ -77,6 +77,7 @@ export function ProfileSettings({ target }: { target: SettingsTarget }) {
     showToast("Your profile is updated for everyone.");
   });
 
+  if (isRemoval(writeBlock)) return <StatusLine>{removedLine(writeBlock, "change your profile")}</StatusLine>;
   if (!draft || !saved) return null;
   const details = draft.details;
   const problems = CHECKED_FIELDS.filter((field) => problemOf(field, details) !== null);

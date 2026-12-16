@@ -4,7 +4,7 @@ import { api, type Channel } from "../../lib/api";
 import { channelTitle } from "../../lib/channels";
 import { reportError } from "../../lib/toast";
 import { useLive } from "../../lib/useLive";
-import { useWorkspace } from "../../lib/workspace";
+import { isRemoval, useWorkspace } from "../../lib/workspace";
 import { IconButton } from "../../ui";
 import { useHuddleSummary } from "../huddles/HuddleMarker";
 import { MemberAvatar } from "../members/MemberAvatar";
@@ -32,9 +32,10 @@ function PrivateComesLater() {
 }
 
 function NotesAndDms() {
-  const { channels } = useWorkspace();
+  const { channels, writeBlock } = useWorkspace();
   const members = useLive(api.members, (change) => change.kind === "members");
   const [isStarting, setStarting] = useState(false);
+  const canStart = !isRemoval(writeBlock);
   const dms = channels.filter((channel) => channel.kind === "dm");
   return (
     <section aria-label="Direct messages" className="mt-3">
@@ -42,20 +43,22 @@ function NotesAndDms() {
         <span className="flex-1 truncate text-2xs font-semibold tracking-wide text-faint uppercase">
           Direct messages
         </span>
-        <IconButton
-          label="New direct message"
-          size="sm"
-          icon={<Plus size={14} />}
-          onClick={() => setStarting(true)}
-          className="opacity-0 group-hover/section:opacity-100 focus-visible:opacity-100"
-        />
+        {canStart && (
+          <IconButton
+            label="New direct message"
+            size="sm"
+            icon={<Plus size={14} />}
+            onClick={() => setStarting(true)}
+            className="opacity-0 group-hover/section:opacity-100 focus-visible:opacity-100"
+          />
+        )}
       </div>
       <div className="flex flex-col gap-px">
         <NotesItem notes={channels.find((channel) => channel.kind === "notes")} />
         {dms.map((dm) => (
           <DmItem key={dm.id} dm={dm} title={channelTitle(dm, members)} />
         ))}
-        {dms.length === 0 && (
+        {dms.length === 0 && canStart && (
           <button
             type="button"
             onClick={() => setStarting(true)}

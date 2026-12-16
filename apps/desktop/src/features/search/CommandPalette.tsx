@@ -82,7 +82,7 @@ function PaletteBody({
   onClose: () => void;
   onMarkAllRead: () => void;
 }) {
-  const { channels, pages, navigate, session, openSettings } = useWorkspace();
+  const { channels, pages, navigate, session, writeBlock, openSettings } = useWorkspace();
   const names = useChannelNames();
   const members = useMembers();
   const [query, setQuery] = useState(initialQuery);
@@ -132,13 +132,17 @@ function PaletteBody({
         onChoose: go({ kind: "drafts" }),
         shortcut: shortcutKeys("draftsAndSent"),
       },
-      {
-        title: "New page",
-        icon: <FilePlus2 size={15} />,
-        onChoose: () => {
-          api.createPage("", null).then((id) => navigate({ kind: "page", id }), reportError);
-        },
-      },
+      ...(writeBlock === null
+        ? [
+            {
+              title: "New page",
+              icon: <FilePlus2 size={15} />,
+              onChoose: () => {
+                api.createPage("", null).then((id) => navigate({ kind: "page", id }), reportError);
+              },
+            },
+          ]
+        : []),
       {
         title: "Mark all as read",
         icon: <CheckCheck size={15} />,
@@ -222,7 +226,19 @@ function PaletteBody({
       ];
     });
     return [...jumpTo, ...found, ...actions];
-  }, [query, hits, channels, names, members, pages, navigate, session.is_admin, onMarkAllRead, openSettings]);
+  }, [
+    query,
+    hits,
+    channels,
+    names,
+    members,
+    pages,
+    navigate,
+    session.is_admin,
+    writeBlock,
+    onMarkAllRead,
+    openSettings,
+  ]);
 
   useEffect(() => {
     list.current?.querySelector(`[data-index="${selected}"]`)?.scrollIntoView({ block: "nearest" });
