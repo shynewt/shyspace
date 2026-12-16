@@ -1,5 +1,11 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
+declare global {
+  interface Window {
+    pageWidths?: number[];
+  }
+}
+
 /** Full screen down to a split screen's half, and the smallest supported window. */
 const SIZES = [
   { width: 640, height: 560 },
@@ -202,6 +208,32 @@ for (const size of SIZES) {
           return box !== null && box.x >= 0 && box.x + box.width <= size.width + 1;
         }, "the thread stays inside the window")
         .toBe(true);
+    });
+
+    test("a thread opening over its channel never widens the page", async ({ page }) => {
+      await openAt(page, size, "channel");
+      // At every change to the page and every frame of the thread's entrance, its start included.
+      await page.evaluate(() => {
+        const widths: number[] = [];
+        window.pageWidths = widths;
+        const record = () => {
+          if (widths.length < 5000) widths.push(document.documentElement.scrollWidth);
+        };
+        new MutationObserver(record).observe(document.body, { childList: true, subtree: true, attributes: true });
+        const sample = () => {
+          record();
+          if (widths.length < 5000) requestAnimationFrame(sample);
+        };
+        requestAnimationFrame(sample);
+      });
+      await page
+        .getByRole("log")
+        .getByRole("button", { name: /1 reply/ })
+        .click();
+      await expect(thread(page).getByText("Me, see")).toBeVisible();
+      await waitUntilStill(thread(page));
+      const widest = await page.evaluate(() => Math.max(...(window.pageWidths ?? [])));
+      expect(widest).toBeLessThanOrEqual(size.width);
     });
 
     test("the inbox fits", async ({ page }) => {

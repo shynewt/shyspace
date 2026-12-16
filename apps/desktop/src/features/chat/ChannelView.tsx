@@ -324,7 +324,8 @@ export function ChannelView({
   };
 
   return (
-    <div className="relative flex h-full">
+    // Clipped sideways so a thread sliding in over the channel never makes the window scroll sideways.
+    <div className="relative flex h-full overflow-x-clip">
       <div className="flex min-w-0 flex-1 flex-col" {...{ [DROP_ZONE]: "" }}>
         <ViewHeader>
           {channel ? <ChannelTitle channel={channel} members={members} /> : <h1 className="text-lg">…</h1>}
