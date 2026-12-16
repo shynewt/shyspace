@@ -624,7 +624,7 @@ async fn a_background_check_finishes_then_says_what_to_show() {
     assert!(acme.sync_once(20_000).await.unwrap());
 
     let after = acme
-        .notifications_after_sync(Vec::new(), Vec::new())
+        .notifications_after_sync(Vec::new(), Vec::new(), None)
         .await
         .unwrap();
     assert!(after.notices.is_empty() && after.shown.is_empty());
@@ -671,7 +671,7 @@ async fn a_push_that_isnt_a_notice_for_this_device_is_dropped() {
         NoticeOutcome::Drop
     );
     let after = acme
-        .notifications_after_sync(vec![junk], Vec::new())
+        .notifications_after_sync(vec![junk], Vec::new(), None)
         .await
         .unwrap();
     assert!(after.notices.is_empty());
@@ -754,6 +754,7 @@ async fn shown_messages_are_checked_after_a_sync() {
                 shown(&stored, ShownFrom::Notice),
                 shown(&never_stored, ShownFrom::Notice),
             ],
+            None,
         )
         .await
         .unwrap()

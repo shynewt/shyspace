@@ -38,13 +38,18 @@ impl Workspace {
     /// them with [`Workspace::confirm_alerts`]; until then they stay, for at
     /// most 7 days. The alert for a message in `showing`, whose notification
     /// the app reports still showing, is left out and stays until the app
-    /// confirms it with [`Workspace::confirm_message_alerts`].
-    pub(crate) fn pending_alerts_except(&self, showing: &[&str]) -> Result<PendingAlerts> {
+    /// confirms it with [`Workspace::confirm_message_alerts`]. Those in the
+    /// channel `on_screen` are confirmed as shown quietly instead.
+    pub(crate) fn pending_alerts_except(
+        &self,
+        showing: &[&str],
+        on_screen: Option<&str>,
+    ) -> Result<PendingAlerts> {
         let state = self.state();
         let now = now_ms()?;
         let mut alerts = state
             .store
-            .atomically(|_| self.standing_alerts(&state, showing, now))?;
+            .atomically(|_| self.standing_alerts(&state, showing, on_screen, now))?;
         alerts.sort_by_key(|alert| std::cmp::Reverse(alert.received_ms));
         let more_conversations = alerts.len().saturating_sub(MAX_RETURNED_CONVERSATIONS);
         alerts.truncate(MAX_RETURNED_CONVERSATIONS);
@@ -79,17 +84,31 @@ impl Workspace {
 
     #[cfg(test)]
     pub(crate) fn pending_alerts(&self) -> Result<PendingAlerts> {
-        self.pending_alerts_except(&[])
+        self.pending_alerts_except(&[], None)
     }
 
     /// Every conversation with an alert still standing, forgetting those
     /// that no longer stand.
-    fn standing_alerts(&self, state: &State, showing: &[&str], now: i64) -> Result<Vec<PendingAlert>> {
+    fn standing_alerts(
+        &self,
+        state: &State,
+        showing: &[&str],
+        on_screen: Option<&str>,
+        now: i64,
+    ) -> Result<Vec<PendingAlert>> {
         let names = self.alert_names(state)?;
         let mut followed = FollowedThreads::default();
         let mut foldings: Vec<Folding> = Vec::new();
         let mut by_conversation: HashMap<(AlertKind, String), usize> = HashMap::new();
+        let mut seen_on_screen = Vec::new();
         for row in state.store.pending_alert_rows(now)? {
+            if row.kind == AlertKind::Message && on_screen == Some(row.conversation.as_str()) {
+                seen_on_screen.push(MessageReceipt {
+                    channel: row.conversation,
+                    message: row.item,
+                });
+                continue;
+            }
             let at = *by_conversation
                 .entry((row.kind, row.conversation.clone()))
                 .or_insert_with(|| {
@@ -124,6 +143,7 @@ impl Workspace {
                 Some(_) => folding.more += 1,
             }
         }
+        state.store.confirm_message_alerts(&seen_on_screen, now)?;
         for folding in &mut foldings {
             if folding.receipt.kind == AlertKind::Message
                 && self.has_conversation_sounded_lately(state, &folding.receipt.conversation, now)?

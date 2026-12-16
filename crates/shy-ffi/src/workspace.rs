@@ -174,16 +174,19 @@ impl ShyWorkspace {
 
     /// After any sync, whether it ran or not, in the background or while
     /// open: `waiting` are the notices that asked for it, `shown` the
-    /// messages whose notifications still show. Says which notices to
-    /// show, what to do with each shown notification, and which saved
-    /// alerts to show; confirm those with `confirm_alerts`.
+    /// messages whose notifications still show, `on_screen` the channel in
+    /// front of the person, whose saved alerts are confirmed rather than
+    /// shown. Says which notices to show, what to do with each shown
+    /// notification, and which saved alerts to show; confirm those with
+    /// `confirm_alerts`.
     pub async fn notifications_after_sync(
         &self,
         waiting: Vec<Vec<u8>>,
         shown: Vec<Shown>,
+        on_screen: Option<String>,
     ) -> Result<NotificationsAfterSync, ShyError> {
         let workspace = self.inner.clone();
-        run_blocking(move || workspace.notifications_after_sync(&waiting, &shown)).await
+        run_blocking(move || workspace.notifications_after_sync(&waiting, &shown, on_screen.as_deref())).await
     }
 
     /// Starts a new registration for notices, with new keys, and returns

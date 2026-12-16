@@ -120,11 +120,22 @@ class NoticeHandlingTest {
         inbox.addArrived(acme.workspaceId(), ByteArray(NOTICE_BYTES) { 1 })
         val notifications = FakeNotifications()
 
-        NoticeHandling(core, inbox, notifications, queue).judgeArrived(acme.workspaceId())
+        NoticeHandling(core, inbox, notifications, queue, ConversationOnScreen()).judgeArrived(acme.workspaceId())
 
         assertTrue(notifications.notices.isEmpty())
         assertTrue(inbox.arrived(acme.workspaceId()).isEmpty())
         assertTrue(queue.synced.isEmpty())
+    }
+
+    @Test
+    fun savedAlertsCanShowWithoutASync() = runBlocking {
+        val core = testCore(folder.newFolder())
+        val acme = core.createAcme()
+        val notifications = FakeNotifications()
+
+        NoticeHandling(core, inbox, notifications, queue, ConversationOnScreen()).showSavedAlerts(acme.workspaceId())
+
+        assertEquals(listOf(acme.workspaceId()), notifications.appliedIn)
     }
 
     @Test
@@ -141,7 +152,7 @@ class NoticeHandlingTest {
         acme.beginNoticeRegistration()
         inbox.addWaiting(acme.workspaceId(), ByteArray(NOTICE_BYTES) { 1 })
 
-        NoticeHandling(core, inbox, notifications, queue).syncAndCheck(acme.workspaceId(), 5_000)
+        NoticeHandling(core, inbox, notifications, queue, ConversationOnScreen()).syncAndCheck(acme.workspaceId(), 5_000)
 
         val (checked, after) = notifications.applied.single()
         assertEquals(shown, checked)
@@ -157,7 +168,7 @@ class NoticeHandlingTest {
         val acme = core.createAcme()
         val general = acme.channels().single()
         val stored = acme.sendMessage(general.id, "lunch?", null)
-        val handling = NoticeHandling(core, inbox, FakeNotifications(), queue)
+        val handling = NoticeHandling(core, inbox, FakeNotifications(), queue, ConversationOnScreen())
         inbox.addArrived("ffff000011112222", ByteArray(NOTICE_BYTES))
 
         handling.swiped(SwipedMessage(acme.workspaceId(), MessageReceipt(general.id, stored)))
@@ -177,7 +188,7 @@ class NoticeHandlingTest {
             applying.complete(Unit)
             runBlocking { finishApplying.await() }
         })
-        val handling = NoticeHandling(core, inbox, notifications, queue)
+        val handling = NoticeHandling(core, inbox, notifications, queue, ConversationOnScreen())
         val checking = launch(Dispatchers.IO) { handling.syncAndCheck(acme.workspaceId(), 5_000) }
         withTimeout(10_000) { applying.await() }
 
@@ -198,7 +209,7 @@ class NoticeHandlingTest {
         val core = testCore(folder.newFolder())
         val gone = "0f1e2d3c4b5a6978"
         inbox.addArrived(gone, ByteArray(NOTICE_BYTES))
-        val handling = NoticeHandling(core, inbox, FakeNotifications(), queue)
+        val handling = NoticeHandling(core, inbox, FakeNotifications(), queue, ConversationOnScreen())
 
         handling.judgeArrived(gone)
         inbox.addWaiting(gone, ByteArray(NOTICE_BYTES))
@@ -219,7 +230,7 @@ class NoticeHandlingTest {
         val notifications = FakeNotifications()
         val failures = mutableListOf<String>()
 
-        NoticeHandling(core, inbox, notifications, queue).checkAll(5_000) { failures += it }
+        NoticeHandling(core, inbox, notifications, queue, ConversationOnScreen()).checkAll(5_000) { failures += it }
 
         assertEquals(1, failures.size)
         assertEquals(listOf(second), notifications.appliedIn)

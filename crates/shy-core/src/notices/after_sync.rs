@@ -16,11 +16,15 @@ impl Workspace {
     /// asked for it, `shown` what the notifications still showing stand
     /// for, as the app reports them. A saved alert counts as shown only for
     /// a message reported there whose check keeps it, never because a notice
-    /// showed it once: that notification may be gone.
+    /// showed it once: that notification may be gone. `on_screen` is the
+    /// channel in front of the person, if any: as on the desktop, nothing
+    /// alerts for it, so its saved alerts are confirmed, quietly, rather
+    /// than returned.
     pub fn notifications_after_sync(
         &self,
         waiting: &[Vec<u8>],
         shown: &[Shown],
+        on_screen: Option<&str>,
     ) -> Result<NotificationsAfterSync> {
         let mut notices = Vec::new();
         for wire in waiting {
@@ -39,7 +43,7 @@ impl Workspace {
             .collect();
         Ok(NotificationsAfterSync {
             notices,
-            alerts: self.pending_alerts_except(&showing)?,
+            alerts: self.pending_alerts_except(&showing, on_screen)?,
             shown: checks,
         })
     }

@@ -58,6 +58,7 @@ class NoticeHandling(
     private val inbox: NoticeInbox,
     private val notifications: NoticeNotifications,
     private val queue: NoticeQueue,
+    private val onScreen: ConversationOnScreen,
 ) {
     /**
      * One at a time: judging during a check could keep a notice the check had already read past,
@@ -103,6 +104,11 @@ class NoticeHandling(
         }
     }
 
+    /** Shows the saved alerts waiting in [workspaceId] now, without a sync: one already brought them. */
+    suspend fun showSavedAlerts(workspaceId: String) {
+        openOnPhone(workspaceId)?.use { workspace -> turn.withLock { check(workspace) } }
+    }
+
     /** Syncs and checks each workspace that opened in turn; one that fails is reported and doesn't stop the rest. */
     suspend fun checkAll(deadlineMs: Long, onFailure: (String) -> Unit) {
         val opened = core.app.workspaces().filter { item -> core.app.workspace(item.workspaceId)?.use { true } ?: false }
@@ -134,7 +140,7 @@ class NoticeHandling(
         val workspaceId = workspace.workspaceId()
         val waiting = inbox.waiting(workspaceId)
         val shown = notifications.shownIn(workspaceId)
-        val after = workspace.notificationsAfterSync(waiting.map { it.wire }, shown.map { it.shown })
+        val after = workspace.notificationsAfterSync(waiting.map { it.wire }, shown.map { it.shown }, onScreen.channelIn(workspaceId))
         val shownAsStored = notifications.apply(labelOf(workspace), shown, after)
         workspace.confirmAlerts(after.alerts.alerts.map { it.receipt })
         workspace.confirmMessageAlerts(shownAsStored)

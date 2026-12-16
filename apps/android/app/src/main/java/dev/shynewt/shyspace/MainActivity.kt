@@ -50,6 +50,7 @@ class MainActivity : ComponentActivity() {
             opening = opening,
             onOpeningHandled = { opening.value = null },
             onConversationOpened = app.notifications::clearConversation,
+            onScreen = app.conversationOnScreen,
         )
         setContent {
             val hidesScreenContent by app.settings.hidesScreenContent.collectAsStateWithLifecycle()

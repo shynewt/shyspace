@@ -15088,7 +15088,7 @@ async fn a_notice_whose_claim_fails_cant_hide_a_saved_alert() {
     }
     sync_all(&[&admin, &bob]).await;
 
-    let after = bob.notifications_after_sync(&[], &[]).unwrap();
+    let after = bob.notifications_after_sync(&[], &[], None).unwrap();
 
     let [alert] = after.alerts.alerts.as_slice() else {
         panic!("one conversation: {after:?}");
@@ -15121,7 +15121,7 @@ async fn a_fake_notice_in_the_same_conversation_cant_hide_anothers_alert() {
     sync_all(&[&admin, &carol, &bob]).await;
 
     let after = bob
-        .notifications_after_sync(&[], &from_notices(&[&fake.message]))
+        .notifications_after_sync(&[], &from_notices(&[&fake.message]), None)
         .unwrap();
 
     assert_eq!(after.shown, vec![ShownCheck::Remove]);

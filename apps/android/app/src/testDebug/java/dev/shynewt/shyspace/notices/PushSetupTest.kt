@@ -89,7 +89,7 @@ class PushSetupTest {
     private val ntfy = "io.heckel.ntfy"
     private var areNotificationsEnabled = true
 
-    private fun handling(core: ShyCore) = NoticeHandling(core, inbox, notifications, FakeQueue())
+    private fun handling(core: ShyCore) = NoticeHandling(core, inbox, notifications, FakeQueue(), ConversationOnScreen())
 
     private fun pushSetup(core: ShyCore, distributors: FakeDistributors, areNoticesSent: Boolean = true) = PushSetup(
         core,

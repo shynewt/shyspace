@@ -70,7 +70,7 @@ async fn a_notice_waiting_for_the_sync_gives_way_to_its_saved_alert() {
     assert_eq!(bob.receive_notice(&wire).unwrap(), NoticeOutcome::Sync);
     assert!(bob.sync_once(Duration::from_secs(20)).await.unwrap());
 
-    let after = bob.notifications_after_sync(&[wire], &[]).unwrap();
+    let after = bob.notifications_after_sync(&[wire], &[], None).unwrap();
 
     assert!(after.notices.is_empty());
     assert_eq!(alerted_messages(&after), vec![message]);
@@ -95,7 +95,7 @@ async fn a_waiting_notice_that_sounds_quiets_its_conversations_alerts() {
     assert_eq!(bob.receive_notice(&wire).unwrap(), NoticeOutcome::Sync);
     assert!(bob.sync_once(Duration::from_secs(20)).await.unwrap());
 
-    let after = bob.notifications_after_sync(&[wire], &[]).unwrap();
+    let after = bob.notifications_after_sync(&[wire], &[], None).unwrap();
 
     let [notice] = after.notices.as_slice() else {
         panic!("one notice: {after:?}");
@@ -114,7 +114,7 @@ async fn a_notice_the_sync_couldnt_check_shows_who_wrote() {
     let wire = sealed(&admin, &bob, &notice_of_last(&admin, &dm, &message, Reason::Dm));
     assert_eq!(bob.receive_notice(&wire).unwrap(), NoticeOutcome::Sync);
 
-    let after = bob.notifications_after_sync(&[wire], &[]).unwrap();
+    let after = bob.notifications_after_sync(&[wire], &[], None).unwrap();
 
     let [notice] = after.notices.as_slice() else {
         panic!("one notice: {after:?}");
@@ -134,7 +134,7 @@ async fn a_saved_alert_for_a_message_a_shown_notice_stands_for_is_left_out() {
     assert!(has_alert(), "the sync saved an alert for it");
 
     let after = bob
-        .notifications_after_sync(&[], &from_notices(&[&notice.message]))
+        .notifications_after_sync(&[], &from_notices(&[&notice.message]), None)
         .unwrap();
 
     assert!(matches!(after.shown.as_slice(), [ShownCheck::Update { .. }]));
@@ -151,11 +151,11 @@ async fn a_showing_messages_alert_stays_until_the_app_confirms_it() {
     shown(bob.receive_notice(&sealed(&admin, &bob, &notice)).unwrap());
     sync_all(&[&admin, &bob]).await;
     let checked = bob
-        .notifications_after_sync(&[], &from_notices(&[&notice.message]))
+        .notifications_after_sync(&[], &from_notices(&[&notice.message]), None)
         .unwrap();
     assert!(checked.alerts.alerts.is_empty(), "{checked:?}");
 
-    let after = bob.notifications_after_sync(&[], &[]).unwrap();
+    let after = bob.notifications_after_sync(&[], &[], None).unwrap();
 
     assert_eq!(alerted_messages(&after), vec![notice.message]);
 }
@@ -165,11 +165,11 @@ async fn a_message_the_app_confirms_showing_doesnt_alert_again() {
     let (_root, admin, bob, notice) = mention_waiting_for_bob().await;
     shown(bob.receive_notice(&sealed(&admin, &bob, &notice)).unwrap());
     sync_all(&[&admin, &bob]).await;
-    bob.notifications_after_sync(&[], &from_notices(&[&notice.message]))
+    bob.notifications_after_sync(&[], &from_notices(&[&notice.message]), None)
         .unwrap();
     bob.confirm_message_alerts(&[receipt_for(&notice)]).unwrap();
 
-    let after = bob.notifications_after_sync(&[], &[]).unwrap();
+    let after = bob.notifications_after_sync(&[], &[], None).unwrap();
 
     assert!(after.alerts.alerts.is_empty(), "{after:?}");
 }
@@ -185,12 +185,12 @@ async fn a_conversation_receipt_doesnt_cover_a_showing_messages_alert() {
         .unwrap();
     sync_all(&[&admin, &bob]).await;
     let checked = bob
-        .notifications_after_sync(&[], &from_notices(&[&notice.message]))
+        .notifications_after_sync(&[], &from_notices(&[&notice.message]), None)
         .unwrap();
     assert_eq!(alerted_messages(&checked), vec![later]);
     bob.confirm_alerts(&receipts_of(&checked)).unwrap();
 
-    let after = bob.notifications_after_sync(&[], &[]).unwrap();
+    let after = bob.notifications_after_sync(&[], &[], None).unwrap();
 
     assert_eq!(alerted_messages(&after), vec![notice.message]);
 }
@@ -204,7 +204,7 @@ async fn an_alert_confirmed_before_its_message_arrives_never_shows() {
     bob.confirm_message_alerts(&[receipt_for(&notice)]).unwrap();
     sync_all(&[&admin, &bob]).await;
 
-    let after = bob.notifications_after_sync(&[], &[]).unwrap();
+    let after = bob.notifications_after_sync(&[], &[], None).unwrap();
 
     assert!(after.alerts.alerts.is_empty(), "{after:?}");
 }
@@ -222,7 +222,7 @@ async fn a_notice_whose_claim_fails_leaves_its_saved_alert() {
     sync_all(&[&admin, &bob]).await;
 
     let after = bob
-        .notifications_after_sync(&[], &from_notices(&[&message]))
+        .notifications_after_sync(&[], &from_notices(&[&message]), None)
         .unwrap();
 
     assert_eq!(after.shown, vec![ShownCheck::Remove]);
@@ -238,13 +238,13 @@ async fn a_notice_removed_before_its_message_came_doesnt_hide_its_alert() {
     shown(bob.receive_notice(&sealed(&admin, &bob, &notice)).unwrap());
     assert!(bob.sync_once(Duration::from_secs(20)).await.unwrap());
     let removed = bob
-        .notifications_after_sync(&[], &from_notices(&[&notice.message]))
+        .notifications_after_sync(&[], &from_notices(&[&notice.message]), None)
         .unwrap();
     assert_eq!(removed.shown, vec![ShownCheck::Remove]);
     admin.sync().await;
     assert!(bob.sync_once(Duration::from_secs(20)).await.unwrap());
 
-    let after = bob.notifications_after_sync(&[], &[]).unwrap();
+    let after = bob.notifications_after_sync(&[], &[], None).unwrap();
 
     assert_eq!(alerted_messages(&after), vec![notice.message]);
 }
@@ -265,7 +265,7 @@ async fn a_notice_shown_a_day_before_its_message_leaves_its_saved_alert() {
     );
     sync_all(&[&admin, &bob]).await;
 
-    let after = bob.notifications_after_sync(&[], &[]).unwrap();
+    let after = bob.notifications_after_sync(&[], &[], None).unwrap();
 
     assert_eq!(alerted_messages(&after), vec![early.message]);
 }
@@ -284,7 +284,7 @@ async fn alerts_where_a_notice_just_sounded_are_quiet() {
     sync_all(&[&admin, &bob]).await;
 
     let after = bob
-        .notifications_after_sync(&[], &from_notices(&[&notice.message]))
+        .notifications_after_sync(&[], &from_notices(&[&notice.message]), None)
         .unwrap();
 
     assert!(!alert_in(&after, &notice.channel).is_loud);
@@ -300,7 +300,7 @@ async fn a_notice_right_after_a_loud_saved_alert_is_quiet() {
     let dm = admin.open_dm(&[bob.my_id()]).unwrap();
     admin.send_message(&dm, "lunch?", None).unwrap();
     sync_all(&[&admin, &bob]).await;
-    let after = bob.notifications_after_sync(&[], &[]).unwrap();
+    let after = bob.notifications_after_sync(&[], &[], None).unwrap();
     assert!(alert_in(&after, &dm).is_loud);
     bob.confirm_alerts(&receipts_of(&after)).unwrap();
     let next = admin.send_message(&dm, "at noon", None).unwrap();
@@ -320,7 +320,7 @@ async fn a_loud_saved_alert_confirmed_again_as_shown_still_quiets_the_next_notic
     let dm = admin.open_dm(&[bob.my_id()]).unwrap();
     let message = admin.send_message(&dm, "lunch?", None).unwrap();
     sync_all(&[&admin, &bob]).await;
-    let after = bob.notifications_after_sync(&[], &[]).unwrap();
+    let after = bob.notifications_after_sync(&[], &[], None).unwrap();
     assert!(alert_in(&after, &dm).is_loud);
     bob.confirm_alerts(&receipts_of(&after)).unwrap();
     bob.confirm_message_alerts(&[MessageReceipt {
@@ -334,6 +334,44 @@ async fn a_loud_saved_alert_confirmed_again_as_shown_still_quiets_the_next_notic
     let shown = shown(bob.receive_notice(&sealed(&admin, &bob, &notice)).unwrap());
 
     assert!(!shown.should_sound);
+}
+
+/// As on the desktop, the channel in front of the person alerts for
+/// nothing: its saved alerts are confirmed, so they don't show once it's
+/// gone either. Other conversations' alerts show as usual.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_channel_on_screen_shows_no_alerts_now_or_later() {
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    let dm = admin.open_dm(&[bob.my_id()]).unwrap();
+    admin.send_message(&dm, "lunch?", None).unwrap();
+    let standup = admin
+        .send_message(&channel_id(&admin, "general"), "standup moved", None)
+        .unwrap();
+    sync_all(&[&admin, &bob]).await;
+
+    let on_screen = bob.notifications_after_sync(&[], &[], Some(&dm)).unwrap();
+    let after = bob.notifications_after_sync(&[], &[], None).unwrap();
+
+    assert_eq!(alerted_messages(&on_screen), vec![standup.clone()]);
+    assert_eq!(alerted_messages(&after), vec![standup]);
+}
+
+/// Nothing sounded for the channel on screen, so a notice right after
+/// still sounds there.
+#[tokio::test(flavor = "multi_thread")]
+async fn alerts_left_out_on_screen_dont_quiet_the_next_notice() {
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    registered(&bob);
+    let dm = admin.open_dm(&[bob.my_id()]).unwrap();
+    admin.send_message(&dm, "lunch?", None).unwrap();
+    sync_all(&[&admin, &bob]).await;
+    bob.notifications_after_sync(&[], &[], Some(&dm)).unwrap();
+    let next = admin.send_message(&dm, "at noon", None).unwrap();
+    let notice = notice_of_last(&admin, &dm, &next, Reason::Dm);
+
+    let shown = shown(bob.receive_notice(&sealed(&admin, &bob, &notice)).unwrap());
+
+    assert!(shown.should_sound);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -357,7 +395,7 @@ async fn alerts_a_while_after_a_notice_sounded_are_loud() {
     sync_all(&[&admin, &bob]).await;
 
     let after = bob
-        .notifications_after_sync(&[], &from_notices(&[&earlier.message]))
+        .notifications_after_sync(&[], &from_notices(&[&earlier.message]), None)
         .unwrap();
 
     assert!(alert_in(&after, &earlier.channel).is_loud);

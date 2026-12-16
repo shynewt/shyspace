@@ -13,6 +13,8 @@ import dev.shynewt.shyspace.core.ShyCore
 import dev.shynewt.shyspace.core.coreCall
 import dev.shynewt.shyspace.features.settings.AppSettings
 import dev.shynewt.shyspace.notices.ARE_NOTICES_SENT
+import dev.shynewt.shyspace.notices.AlertsAtOnce
+import dev.shynewt.shyspace.notices.ConversationOnScreen
 import dev.shynewt.shyspace.notices.NOTICES_LOG_TAG
 import dev.shynewt.shyspace.notices.NoticeClaims
 import dev.shynewt.shyspace.notices.NoticeHandling
@@ -67,7 +69,13 @@ class ShyspaceApplication : Application() {
 
     val noticeIntake: NoticeIntake by lazy { NoticeIntake(noticeSettings, noticeInbox, noticeWork) }
 
-    val noticeHandling: NoticeHandling by lazy { NoticeHandling(core, noticeInbox, notifications, noticeWork) }
+    val conversationOnScreen = ConversationOnScreen()
+
+    val noticeHandling: NoticeHandling by lazy { NoticeHandling(core, noticeInbox, notifications, noticeWork, conversationOnScreen) }
+
+    private val alertsAtOnce by lazy {
+        AlertsAtOnce(core, noticeHandling::showSavedAlerts, background, onFailure = { reason -> Log.w(NOTICES_LOG_TAG, "showing alerts at once failed: $reason") })
+    }
 
     val pushSetup: PushSetup by lazy {
         PushSetup(
@@ -89,10 +97,14 @@ class ShyspaceApplication : Application() {
         }
     }
 
-    /** Registers for notices as the workspaces on the phone now need. A failure in the core is logged; uncaught here, it would end the app. */
+    /**
+     * Registers for notices as the workspaces on the phone now need, and shows each one's alerts as
+     * they come. A failure in the core is logged; uncaught here, it would end the app.
+     */
     fun refreshNotices() {
         background.launch {
             coreCall({ reason -> Log.w(NOTICES_LOG_TAG, "registering for notices failed: $reason") }) { pushSetup.refresh() }
+            coreCall({ reason -> Log.w(NOTICES_LOG_TAG, "following alerts failed: $reason") }) { alertsAtOnce.follow() }
         }
     }
 }

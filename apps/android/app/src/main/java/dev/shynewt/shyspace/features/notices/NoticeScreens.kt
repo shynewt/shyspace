@@ -1,5 +1,6 @@
 package dev.shynewt.shyspace.features.notices
 
+import dev.shynewt.shyspace.notices.ConversationOnScreen
 import dev.shynewt.shyspace.notices.OpenedConversation
 import dev.shynewt.shyspace.notices.PushStatus
 import kotlinx.coroutines.flow.Flow
@@ -18,4 +19,5 @@ class NoticeScreens(
     val opening: StateFlow<OpenedConversation?>,
     val onOpeningHandled: () -> Unit,
     val onConversationOpened: (workspaceId: String, channelId: String) -> Unit,
+    val onScreen: ConversationOnScreen,
 )
