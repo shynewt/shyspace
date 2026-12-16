@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
@@ -23,6 +24,8 @@ import org.junit.rules.TemporaryFolder
 import uniffi.shy_core.Change
 import uniffi.shy_ffi.ShyException
 import uniffi.shy_ffi.ShyWorkspace
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 
 /** Subscriptions handed out instead of the core's, so a test can raise any change. */
 private class FakeSubscriptions {
@@ -62,6 +65,12 @@ class AlertsAtOnceTest {
 
     private suspend fun nextCheck() = withTimeout(5_000) { checked.receive() }
 
+    /** Follows the workspaces and lets the check that following starts with pass. */
+    private suspend fun following(core: ShyCore, workspaceId: String) = alertsAtOnce(core).also {
+        it.follow()
+        assertEquals(workspaceId, nextCheck())
+    }
+
     /** Long enough for a check nobody should have asked for to have started. */
     private suspend fun noCheckFollows() {
         delay(300)
@@ -75,7 +84,7 @@ class AlertsAtOnceTest {
     fun anAlertOrAPageMentionShowsItsWorkspacesSavedAlertsAtOnce() = runBlocking {
         val core = testCore(folder.newFolder())
         val acme = core.createAcme().use { it.workspaceId() }
-        alertsAtOnce(core).follow()
+        following(core, acme)
 
         subscriptions.raise(acme, alert)
         assertEquals(acme, nextCheck())
@@ -87,7 +96,7 @@ class AlertsAtOnceTest {
     fun otherChangesWaitForTheNextCheck() = runBlocking {
         val core = testCore(folder.newFolder())
         val acme = core.createAcme().use { it.workspaceId() }
-        alertsAtOnce(core).follow()
+        following(core, acme)
 
         subscriptions.raise(acme, Change.Sync)
         subscriptions.raise(acme, Change.Channels)
@@ -121,29 +130,101 @@ class AlertsAtOnceTest {
     }
 
     @Test
-    fun followingAgainLetsGoOfTheSubscriptionsBefore() = runBlocking {
+    fun followingAWorkspaceChecksTheAlertsSavedBeforeOnce() = runBlocking {
         val core = testCore(folder.newFolder())
         val acme = core.createAcme().use { it.workspaceId() }
-        val alertsAtOnce = alertsAtOnce(core)
+
+        alertsAtOnce(core).follow()
+
+        assertEquals(acme, nextCheck())
+        noCheckFollows()
+    }
+
+    @Test
+    fun followingAgainKeepsAFollowedWorkspaceAndLetsItsCheckFinish() = runBlocking {
+        val core = testCore(folder.newFolder())
+        val acme = core.createAcme().use { it.workspaceId() }
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val alertsAtOnce = alertsAtOnce(core) { workspaceId ->
+            started.complete(Unit)
+            release.await()
+            checked.send(workspaceId)
+        }
         alertsAtOnce.follow()
+        subscriptions.raise(acme, alert)
+        withTimeout(5_000) { started.await() }
+
+        alertsAtOnce.follow()
+        release.complete(Unit)
+
+        assertEquals(acme, nextCheck())
+        assertEquals(1, subscriptions.count)
+        assertEquals(0, subscriptions.closed)
+    }
+
+    @Test
+    fun aWorkspaceGoneWhenFollowingAgainIsLetGo() = runBlocking {
+        val core = testCore(folder.newFolder())
+        val acme = core.createAcme().use { it.workspaceId() }
+        val alertsAtOnce = following(core, acme)
+        withTimeout(10_000) { core.app.leave(acme) }
 
         alertsAtOnce.follow()
 
         withTimeout(5_000) { while (subscriptions.closed < 1) delay(10) }
-        assertEquals(2, subscriptions.count)
-        subscriptions.raise(acme, alert)
+        assertEquals(1, subscriptions.count)
+    }
+
+    @Test
+    fun aWorkspaceListedButClosedIsLetGoAndFollowedAfreshOnceItOpensAgain() = runBlocking {
+        val core = testCore(folder.newFolder())
+        val acme = core.createAcme().use { it.workspaceId() }
+        val alertsAtOnce = following(core, acme)
+        core.app.closeAll()
+
+        alertsAtOnce.follow()
+        withTimeout(5_000) { while (subscriptions.closed < 1) delay(10) }
+        core.app.openAll()
+        alertsAtOnce.follow()
+
         assertEquals(acme, nextCheck())
+        assertEquals(2, subscriptions.count)
+    }
+
+    @Test
+    fun aFollowerStoppedBeforeItStartsStillLetsGoOfItsSubscription() = runBlocking {
+        val core = testCore(folder.newFolder())
+        core.createAcme().close()
+        val busy = Executors.newSingleThreadExecutor()
+        val release = CountDownLatch(1)
+        busy.execute { release.await() }
+        try {
+            val stopping = CoroutineScope(SupervisorJob() + busy.asCoroutineDispatcher())
+            AlertsAtOnce(core, { checked.send(it) }, stopping, onFailure = {}, subscribe = subscriptions::subscribe).follow()
+
+            stopping.cancel()
+            release.countDown()
+
+            withTimeout(5_000) { while (subscriptions.closed < 1) delay(10) }
+        } finally {
+            release.countDown()
+            busy.shutdown()
+        }
     }
 
     @Test
     fun aJoinedWorkspaceTakingItsReadingOnesPlaceIsFollowedAgain() = runBlocking {
         val core = testCore(folder.newFolder())
         val acme = core.createAcme().use { it.workspaceId() }
-        alertsAtOnce(core).follow()
+        following(core, acme)
 
         subscriptions.raise(acme, Change.ReadingClosed)
 
-        withTimeout(5_000) { while (subscriptions.count < 2) delay(10) }
+        withTimeout(5_000) { while (subscriptions.count < 2 || subscriptions.closed < 1) delay(10) }
+        assertEquals(acme, nextCheck())
+        subscriptions.raise(acme, alert)
+        assertEquals(acme, nextCheck())
     }
 
     @Test
@@ -159,7 +240,6 @@ class AlertsAtOnceTest {
             checked.send(workspaceId)
         }.follow()
 
-        subscriptions.raise(acme, alert)
         withTimeout(5_000) { while (synchronized(failures) { failures.isEmpty() }) delay(10) }
         subscriptions.raise(acme, alert)
 
@@ -180,7 +260,6 @@ class AlertsAtOnceTest {
             checked.send(workspaceId)
         }.follow()
 
-        subscriptions.raise(acme, alert)
         withTimeout(5_000) { while (synchronized(failures) { failures.isEmpty() } && synchronized(uncaught) { uncaught.isEmpty() }) delay(10) }
         subscriptions.raise(acme, alert)
 
@@ -198,7 +277,11 @@ class AlertsAtOnceTest {
             core, NoticeInbox(folder.newFolder()), FakeNotifications(), FakeQueue(), ConversationOnScreen(),
             log = { synchronized(notes) { notes += it } },
         )
-        alertsAtOnce(core, handling::showSavedAlerts).follow()
+        alertsAtOnce(core) { workspaceId ->
+            handling.showSavedAlerts(workspaceId)
+            checked.send(workspaceId)
+        }.follow()
+        assertEquals(acme, nextCheck())
         // Removing waits for every handle to close, after it took the workspace out of those open.
         val held = checkNotNull(core.app.workspace(acme))
         val leaving = scope.async { core.app.leave(acme) }
