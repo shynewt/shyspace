@@ -109,6 +109,15 @@ class NoticeHandling(
         for (workspace in opened) coreCall(onFailure) { syncAndCheck(workspace.workspaceId, deadlineMs) }
     }
 
+    /**
+     * Confirms a message whose notification was swiped away, so its saved alert never shows it
+     * again. Not in turn with the checks: the sooner the core knows, the less likely a check shows
+     * the message again.
+     */
+    suspend fun swiped(swiped: SwipedMessage) {
+        openOnPhone(swiped.workspaceId)?.use { workspace -> workspace.confirmMessageAlerts(listOf(swiped.receipt)) }
+    }
+
     /** The workspaces with a notice kept or a notification showing. */
     fun workspacesKept(): Set<String> = inbox.workspaces() + notifications.workspaces()
 

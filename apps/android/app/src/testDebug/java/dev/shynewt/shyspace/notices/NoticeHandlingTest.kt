@@ -152,6 +152,21 @@ class NoticeHandlingTest {
     }
 
     @Test
+    fun aSwipeIsConfirmedInItsWorkspaceAndOneForAWorkspaceGoneIsLetGo() = runBlocking {
+        val core = testCore(folder.newFolder())
+        val acme = core.createAcme()
+        val general = acme.channels().single()
+        val stored = acme.sendMessage(general.id, "lunch?", null)
+        val handling = NoticeHandling(core, inbox, FakeNotifications(), queue)
+        inbox.addArrived("ffff000011112222", ByteArray(NOTICE_BYTES))
+
+        handling.swiped(SwipedMessage(acme.workspaceId(), MessageReceipt(general.id, stored)))
+        handling.swiped(SwipedMessage("ffff000011112222", MessageReceipt(general.id, stored)))
+
+        assertTrue(inbox.arrived("ffff000011112222").isEmpty())
+    }
+
+    @Test
     fun noticesWaitWhileACheckRuns() = runBlocking {
         val core = testCore(folder.newFolder())
         val acme = core.createAcme()

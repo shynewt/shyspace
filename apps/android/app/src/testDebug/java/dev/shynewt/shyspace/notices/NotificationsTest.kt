@@ -3,6 +3,7 @@ package dev.shynewt.shyspace.notices
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
+import android.os.SystemClock
 import android.service.notification.StatusBarNotification
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -12,6 +13,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -195,6 +198,57 @@ class NotificationsTest {
         val opened = shadowOf(shown("${acme.id}/message:m1").contentIntent).savedIntent
 
         assertEquals(OpenedConversation(acme.id, "plans-id"), ShyNotifications.openedBy(opened))
+    }
+
+    @Test
+    fun aSwipedNoticeDoesntComeBackAsItsSavedAlert() = runTest {
+        notifications.showNotice(acme, notice(message("plans-id", "plans", "m1", "lunch?")))
+        val swiping = shadowOf(shown("${acme.id}/message:m1").deleteIntent).savedIntent
+
+        val swiped = ShyNotifications.swipedBy(swiping, SystemClock.elapsedRealtime())
+
+        assertEquals("the core confirms the message, so no alert shows it again", SwipedMessage(acme.id, MessageReceipt("plans-id", "m1")), swiped)
+        val receiver = context.packageManager.queryBroadcastReceivers(swiping, 0).single().activityInfo
+        assertEquals(NotificationSwipes::class.java.name, receiver.name)
+        assertFalse("no other app can report a swipe", receiver.exported)
+    }
+
+    @Test
+    fun eachNotificationsSwipeNamesItsOwnMessage() = runTest {
+        notifications.showNotice(acme, notice(message("plans-id", "plans", "m1", "lunch?")))
+        notifications.showAlert(acme, alert(message("ops-id", "ops", "m2", "deploy?")))
+
+        val swiped = listOf("m1", "m2").map { id ->
+            ShyNotifications.swipedBy(shadowOf(shown("${acme.id}/message:$id").deleteIntent).savedIntent, SystemClock.elapsedRealtime())
+        }
+
+        assertEquals(listOf(MessageReceipt("plans-id", "m1"), MessageReceipt("ops-id", "m2")), swiped.map { it?.receipt })
+    }
+
+    @Test
+    fun aNoticeThatTimesOutUncheckedIsntTakenForASwipe() = runTest {
+        notifications.showNotice(acme, notice(message("plans-id", "plans", "m1", "lunch?")))
+        val going = shadowOf(shown("${acme.id}/message:m1").deleteIntent).savedIntent
+        val timesOutAt = SystemClock.elapsedRealtime() + 86_400_000
+
+        assertNotNull(ShyNotifications.swipedBy(going, timesOutAt - 1))
+        assertNull(ShyNotifications.swipedBy(going, timesOutAt))
+    }
+
+    @Test
+    fun aCheckedNoticeNoLongerTimesOutSoItsSwipeCountsAfterADay() = runTest {
+        notifications.showNotice(acme, notice(message("plans-id", "plans", "m1", "lunch?")))
+        val after = NotificationsAfterSync(
+            notices = emptyList(),
+            shown = listOf(ShownCheck.Update(message("plans-id", "plans", "m1", "lunch at noon?"))),
+            alerts = PendingAlerts(emptyList(), 0u),
+        )
+        notifications.apply(acme, notifications.shownIn(acme.id), after)
+        val swiping = shadowOf(shown("${acme.id}/message:m1").deleteIntent).savedIntent
+
+        val swiped = ShyNotifications.swipedBy(swiping, SystemClock.elapsedRealtime() + 2 * 86_400_000L)
+
+        assertEquals(SwipedMessage(acme.id, MessageReceipt("plans-id", "m1")), swiped)
     }
 
     @Test

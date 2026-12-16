@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Bundle
+import android.os.SystemClock
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
 import androidx.work.ForegroundInfo
@@ -35,6 +36,9 @@ private class PostedUpdate(val tag: String, val receipt: MessageReceipt, val not
 /** Where a tapped notification opens. The screen looks the title up, so no intent can name it. */
 data class OpenedConversation(val workspaceId: String, val channelId: String)
 
+/** A message whose notification was swiped away in [workspaceId]. */
+data class SwipedMessage(val workspaceId: String, val receipt: MessageReceipt)
+
 /**
  * The phone's notifications: one per message or page mention, grouped by conversation under a
  * summary that never sounds, so a newer message never takes an older one's place. Each says who
@@ -54,6 +58,7 @@ class ShyNotifications(
         val builder = builder(workspace, subject, ShownFrom.NOTICE)
             .setWhen(notice.sentMs)
             .setTimeoutAfter(notice.removeAfterMs)
+            .setDeleteIntent(swiping(workspace.id, subject, timesOutAtMs = SystemClock.elapsedRealtime() + notice.removeAfterMs))
             .setSubText(more(notice.more.toInt()))
             .setGroupAlertBehavior(alertBehavior(notice.shouldSound))
         claims.add(tagOf(workspace.id, subject))
@@ -219,13 +224,15 @@ class ShyNotifications(
             }
             is AlertSubject.PageMention -> extras.putString(EXTRA_PAGE_AUTHOR, subject.author)
         }
-        return privateBuilder(workspace)
+        val builder = privateBuilder(workspace)
             .setContentTitle(title)
             .setContentText(text.takeUnless { hidesText() }.orEmpty().ifEmpty { context.getString(R.string.new_message) })
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setGroup(groupOf(workspace.id, subject))
             .setContentIntent(opening(workspace.id, subject, tagOf(workspace.id, subject)))
             .addExtras(extras)
+        if (subject is AlertSubject.Message) builder.setDeleteIntent(swiping(workspace.id, subject, timesOutAtMs = null))
+        return builder
     }
 
     /** The silent head of a conversation's group, titled by the place alone. */
@@ -272,6 +279,22 @@ class ShyNotifications(
         return PendingIntent.getActivity(context, key.hashCode(), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
+    /**
+     * What Android sends when the notification goes other than by this app or a tap: swiped away,
+     * cleared with the rest, or timed out after [timesOutAtMs]. One per notification, so a newer
+     * one never changes what an older one's says.
+     */
+    private fun swiping(workspaceId: String, subject: AlertSubject.Message, timesOutAtMs: Long?): PendingIntent {
+        val intent = Intent(context, NotificationSwipes::class.java)
+            .setIdentifier(tagOf(workspaceId, subject))
+            .putExtra(EXTRA_WORKSPACE, workspaceId)
+            .putExtra(EXTRA_CHANNEL, subject.channel)
+            .putExtra(EXTRA_MESSAGE, subject.message)
+            // Always set, so a checked notice's never keeps the deadline its unchecked one had.
+            .putExtra(EXTRA_TIMES_OUT_AT, timesOutAtMs ?: Long.MAX_VALUE)
+        return PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    }
+
     private fun more(count: Int): String? = if (count > 0) context.resources.getQuantityString(R.plurals.more_messages, count, count) else null
 
     private fun ensureChannel(id: String, name: String, importance: Int): String {
@@ -298,6 +321,9 @@ class ShyNotifications(
         private const val EXTRA_MESSAGE = "dev.shynewt.shyspace.message"
         private const val EXTRA_FROM = "dev.shynewt.shyspace.from"
         private const val EXTRA_PAGE_AUTHOR = "dev.shynewt.shyspace.page_author"
+
+        /** When a notice no sync checked times out, by [android.os.SystemClock.elapsedRealtime]. */
+        private const val EXTRA_TIMES_OUT_AT = "dev.shynewt.shyspace.times_out_at"
 
         /** The extras every notification here has: its workspace and conversation. */
         private fun placeOf(workspaceId: String, subject: AlertSubject) = Bundle().apply {
@@ -333,6 +359,19 @@ class ShyNotifications(
             listOf(Notification.EXTRA_TITLE, Notification.EXTRA_TEXT, Notification.EXTRA_SUB_TEXT).all { key ->
                 extras.getCharSequence(key)?.toString() == other.extras.getCharSequence(key)?.toString()
             }
+
+        /**
+         * The message whose notification [intent] says went at [nowMs], by
+         * [android.os.SystemClock.elapsedRealtime]. None for a notice that timed out, which Android
+         * reports the same way: it went unchecked, so the message's saved alert may still show it.
+         */
+        fun swipedBy(intent: Intent, nowMs: Long): SwipedMessage? {
+            if (nowMs >= intent.getLongExtra(EXTRA_TIMES_OUT_AT, Long.MAX_VALUE)) return null
+            val receipt = MessageReceipt(requiredExtra(intent, EXTRA_CHANNEL), requiredExtra(intent, EXTRA_MESSAGE))
+            return SwipedMessage(requiredExtra(intent, EXTRA_WORKSPACE), receipt)
+        }
+
+        private fun requiredExtra(intent: Intent, key: String) = checkNotNull(intent.getStringExtra(key)) { "every swipe names its $key" }
 
         /** The conversation a tapped notification opens, if [intent] came from one. */
         fun openedBy(intent: Intent): OpenedConversation? {
