@@ -31,4 +31,16 @@ class ConversationOnScreenTest {
 
         assertEquals("its thread is still in front", plan, onScreen.shownIn("acme"))
     }
+
+    @Test
+    fun aScreenShownOverAnotherThatHidesUncoversIt() {
+        val onScreen = ConversationOnScreen()
+        onScreen.show("acme", plan)
+        val covering = onScreen.show("acme", general)
+        assertEquals(general, onScreen.shownIn("acme"))
+
+        onScreen.hide(covering)
+
+        assertEquals("a back gesture let go of leaves the thread in front", plan, onScreen.shownIn("acme"))
+    }
 }
