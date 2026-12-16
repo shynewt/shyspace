@@ -12,7 +12,10 @@ use super::{
 use crate::{
     notices::format::{Notice, Reason},
     ops::now_ms,
-    views::{AlertSubject, NoticeOutcome, NotificationsAfterSync, PendingAlert, ShownCheck},
+    views::{
+        AlertReceipt, AlertSubject, MessageReceipt, NoticeOutcome, NotificationsAfterSync, PendingAlert,
+        ShownCheck,
+    },
 };
 
 const MINUTE_MS: i64 = 60 * 1000;
@@ -27,6 +30,22 @@ fn alerted_messages(after: &NotificationsAfterSync) -> Vec<String> {
             AlertSubject::PageMention { page, .. } => page.clone(),
         })
         .collect()
+}
+
+fn receipts_of(after: &NotificationsAfterSync) -> Vec<AlertReceipt> {
+    after
+        .alerts
+        .alerts
+        .iter()
+        .map(|alert| alert.receipt.clone())
+        .collect()
+}
+
+fn receipt_for(notice: &Notice) -> MessageReceipt {
+    MessageReceipt {
+        channel: notice.channel.clone(),
+        message: notice.message.clone(),
+    }
 }
 
 fn alert_in<'a>(after: &'a NotificationsAfterSync, channel: &str) -> &'a PendingAlert {
@@ -104,7 +123,8 @@ async fn a_notice_the_sync_couldnt_check_shows_who_wrote() {
 }
 
 /// The sync confirmed what the notice showed, so the notice is updated
-/// and its message's saved alert isn't shown again.
+/// and its message's saved alert isn't shown beside it. The alert stays
+/// saved until the app says the update showed.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_saved_alert_for_a_message_a_shown_notice_stands_for_is_left_out() {
     let (_root, admin, bob, notice) = mention_waiting_for_bob().await;
@@ -119,7 +139,74 @@ async fn a_saved_alert_for_a_message_a_shown_notice_stands_for_is_left_out() {
 
     assert!(matches!(after.shown.as_slice(), [ShownCheck::Update { .. }]));
     assert!(after.alerts.alerts.is_empty(), "{after:?}");
-    assert!(!has_alert(), "forgotten");
+    assert!(has_alert(), "kept until the app confirms the update");
+}
+
+/// The app may fail to show a check's update (Android drops some), so a
+/// showing message's alert waits for the app: if its notification is
+/// gone by the next check, the alert shows the message.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_showing_messages_alert_stays_until_the_app_confirms_it() {
+    let (_root, admin, bob, notice) = mention_waiting_for_bob().await;
+    shown(bob.receive_notice(&sealed(&admin, &bob, &notice)).unwrap());
+    sync_all(&[&admin, &bob]).await;
+    let checked = bob
+        .notifications_after_sync(&[], &from_notices(&[&notice.message]))
+        .unwrap();
+    assert!(checked.alerts.alerts.is_empty(), "{checked:?}");
+
+    let after = bob.notifications_after_sync(&[], &[]).unwrap();
+
+    assert_eq!(alerted_messages(&after), vec![notice.message]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_the_app_confirms_showing_doesnt_alert_again() {
+    let (_root, admin, bob, notice) = mention_waiting_for_bob().await;
+    shown(bob.receive_notice(&sealed(&admin, &bob, &notice)).unwrap());
+    sync_all(&[&admin, &bob]).await;
+    bob.notifications_after_sync(&[], &from_notices(&[&notice.message]))
+        .unwrap();
+    bob.confirm_message_alerts(&[receipt_for(&notice)]).unwrap();
+
+    let after = bob.notifications_after_sync(&[], &[]).unwrap();
+
+    assert!(after.alerts.alerts.is_empty(), "{after:?}");
+}
+
+/// A conversation's receipt leaves alone the alert of a message whose
+/// notification still shows: that one waits for its own confirmation.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_receipt_doesnt_cover_a_showing_messages_alert() {
+    let (_root, admin, bob, notice) = mention_waiting_for_bob().await;
+    shown(bob.receive_notice(&sealed(&admin, &bob, &notice)).unwrap());
+    let later = admin
+        .send_message(&notice.channel, &mentioning(&bob, "and dessert?"), None)
+        .unwrap();
+    sync_all(&[&admin, &bob]).await;
+    let checked = bob
+        .notifications_after_sync(&[], &from_notices(&[&notice.message]))
+        .unwrap();
+    assert_eq!(alerted_messages(&checked), vec![later]);
+    bob.confirm_alerts(&receipts_of(&checked)).unwrap();
+
+    let after = bob.notifications_after_sync(&[], &[]).unwrap();
+
+    assert_eq!(alerted_messages(&after), vec![notice.message]);
+}
+
+/// A notice swiped away before its message came: the app confirms it, so
+/// the message never alerts again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_alert_confirmed_before_its_message_arrives_never_shows() {
+    let (_root, admin, bob, notice) = mention_waiting_for_bob().await;
+    shown(bob.receive_notice(&sealed(&admin, &bob, &notice)).unwrap());
+    bob.confirm_message_alerts(&[receipt_for(&notice)]).unwrap();
+    sync_all(&[&admin, &bob]).await;
+
+    let after = bob.notifications_after_sync(&[], &[]).unwrap();
+
+    assert!(after.alerts.alerts.is_empty(), "{after:?}");
 }
 
 /// A notice whose claim the sync didn't confirm goes, and the message's
@@ -215,13 +302,32 @@ async fn a_notice_right_after_a_loud_saved_alert_is_quiet() {
     sync_all(&[&admin, &bob]).await;
     let after = bob.notifications_after_sync(&[], &[]).unwrap();
     assert!(alert_in(&after, &dm).is_loud);
-    let receipts: Vec<_> = after
-        .alerts
-        .alerts
-        .iter()
-        .map(|alert| alert.receipt.clone())
-        .collect();
-    bob.confirm_alerts(&receipts).unwrap();
+    bob.confirm_alerts(&receipts_of(&after)).unwrap();
+    let next = admin.send_message(&dm, "at noon", None).unwrap();
+    let notice = notice_of_last(&admin, &dm, &next, Reason::Dm);
+
+    let shown = shown(bob.receive_notice(&sealed(&admin, &bob, &notice)).unwrap());
+
+    assert!(!shown.should_sound);
+}
+
+/// The app confirms what its notifications show after every check, saved
+/// alerts too; one that sounded still counts as sounding.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_loud_saved_alert_confirmed_again_as_shown_still_quiets_the_next_notice() {
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    registered(&bob);
+    let dm = admin.open_dm(&[bob.my_id()]).unwrap();
+    let message = admin.send_message(&dm, "lunch?", None).unwrap();
+    sync_all(&[&admin, &bob]).await;
+    let after = bob.notifications_after_sync(&[], &[]).unwrap();
+    assert!(alert_in(&after, &dm).is_loud);
+    bob.confirm_alerts(&receipts_of(&after)).unwrap();
+    bob.confirm_message_alerts(&[MessageReceipt {
+        channel: dm.clone(),
+        message,
+    }])
+    .unwrap();
     let next = admin.send_message(&dm, "at noon", None).unwrap();
     let notice = notice_of_last(&admin, &dm, &next, Reason::Dm);
 

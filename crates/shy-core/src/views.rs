@@ -689,6 +689,18 @@ pub struct AlertReceipt {
     /// They sounded: a notice right after in the same conversation stays
     /// quiet.
     pub is_loud: bool,
+    /// Alerts up to `through` it leaves alone: their messages'
+    /// notifications still show, and each waits for a [`MessageReceipt`].
+    pub still_showing: Vec<i64>,
+}
+
+/// What confirms the alert for one message, saved yet or not: its
+/// notification showed the message as stored, or was swiped away.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct MessageReceipt {
+    pub channel: EntityId,
+    pub message: EntityId,
 }
 
 /// One conversation's saved alerts, folded: its newest still standing,

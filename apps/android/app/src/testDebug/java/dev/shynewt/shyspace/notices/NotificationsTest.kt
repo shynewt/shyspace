@@ -45,7 +45,7 @@ class NotificationsTest {
 
     private fun alert(subject: AlertSubject.Message, more: Int = 0, isLoud: Boolean = true, receivedMs: Long = 1_000) = PendingAlert(
         subject, more.toUInt(), isLoud = isLoud, receivedMs = receivedMs,
-        receipt = AlertReceipt(AlertKind.MESSAGE, subject.channel, receivedMs, isLoud),
+        receipt = AlertReceipt(AlertKind.MESSAGE, subject.channel, receivedMs, isLoud, emptyList()),
     )
 
     private fun active(): List<StatusBarNotification> = manager.activeNotifications.toList()
@@ -93,7 +93,7 @@ class NotificationsTest {
         )
         hiding.showNotice(acme, notice(message("plans-id", "plans", "m1", "lunch?")))
         hiding.showAlert(acme, alert(message("ops-id", "ops", "m2", "deploy now")))
-        hiding.showAlert(acme, PendingAlert(mention, 0u, isLoud = true, receivedMs = 1, receipt = AlertReceipt(AlertKind.PAGE_MENTION, "page-id", 1, true)))
+        hiding.showAlert(acme, PendingAlert(mention, 0u, isLoud = true, receivedMs = 1, receipt = AlertReceipt(AlertKind.PAGE_MENTION, "page-id", 1, true, emptyList())))
         val update = NotificationsAfterSync(
             notices = emptyList(),
             shown = listOf(ShownCheck.Update(message("ops-id", "ops", "m2", "deploy later"))),
@@ -167,7 +167,7 @@ class NotificationsTest {
         val mention = AlertSubject.PageMention(
             page = "page-id", pageTitle = "Plan", author = "grace-id", authorName = "Grace", preview = "see here", position = byteArrayOf(),
         )
-        val alert = PendingAlert(mention, 0u, isLoud = true, receivedMs = 1, receipt = AlertReceipt(AlertKind.PAGE_MENTION, "page-id", 1, true))
+        val alert = PendingAlert(mention, 0u, isLoud = true, receivedMs = 1, receipt = AlertReceipt(AlertKind.PAGE_MENTION, "page-id", 1, true, emptyList()))
 
         notifications.showAlert(acme, alert)
 

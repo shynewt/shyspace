@@ -8,7 +8,10 @@ use shy_core::{
     Networking,
     private::person_secrets::PrivateAccess,
     sync::SyncStatus,
-    views::{AlertSubject, Change, Management, NoticeOutcome, NotifyLevel, Shown, ShownCheck, ShownFrom},
+    views::{
+        AlertSubject, Change, Management, MessageReceipt, NoticeOutcome, NotifyLevel, Shown, ShownCheck,
+        ShownFrom,
+    },
 };
 use tokio::sync::mpsc;
 
@@ -624,6 +627,29 @@ async fn a_background_check_finishes_then_says_what_to_show() {
     assert!(after.notices.is_empty() && after.shown.is_empty());
     assert!(after.alerts.alerts.is_empty());
     acme.confirm_alerts(Vec::new()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn messages_can_be_confirmed_as_shown_before_and_after_they_arrive() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_in(&dir, &Arc::new(AppKeystore::default()));
+    let acme = create_acme(&app).await;
+    let general = general_of(&acme).await;
+    let stored = acme
+        .send_message(general.clone(), "hi".into(), None)
+        .await
+        .unwrap();
+    let receipt = |message: String| MessageReceipt {
+        channel: general.clone(),
+        message,
+    };
+
+    acme.confirm_message_alerts(vec![
+        receipt(stored.clone()),
+        receipt(format!("{stored}-to-come")),
+    ])
+    .await
+    .unwrap();
 }
 
 /// A push that isn't a notice sealed to this device is dropped, whichever

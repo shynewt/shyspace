@@ -8,7 +8,7 @@ use shy_core::{
     sync::SyncStatus,
     views::{
         AlertReceipt, Change, Channel, DeviceInfo, Inbox, LinkedMessage, Member, Message, MessageCursor,
-        NoticeOutcome, NotificationsAfterSync, NotifyLevel, PrivateMembers, Shown,
+        MessageReceipt, NoticeOutcome, NotificationsAfterSync, NotifyLevel, PrivateMembers, Shown,
     },
 };
 use tokio::{sync::broadcast::error::RecvError, task::AbortHandle};
@@ -150,6 +150,13 @@ impl ShyWorkspace {
     pub async fn confirm_alerts(&self, receipts: Vec<AlertReceipt>) -> Result<(), ShyError> {
         let workspace = self.inner.clone();
         run_blocking(move || workspace.confirm_alerts(&receipts)).await
+    }
+
+    /// Forgets the alerts for these messages, and any saved later: each
+    /// notification showed its message as stored, or was swiped away.
+    pub async fn confirm_message_alerts(&self, receipts: Vec<MessageReceipt>) -> Result<(), ShyError> {
+        let workspace = self.inner.clone();
+        run_blocking(move || workspace.confirm_message_alerts(&receipts)).await
     }
 
     /// Judges a notice that arrived by push: show it now, drop it, or sync

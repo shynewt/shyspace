@@ -118,7 +118,9 @@ impl Workspace {
         }
         // Only what was stored counts, and the scans below stay bounded.
         let text = cut_to(text, MAX_MESSAGE_CHARS);
-        if !self.wants_alert(state, channel, id, text, now, &mut FollowedThreads::default())? {
+        if !self.wants_alert(state, channel, id, text, now, &mut FollowedThreads::default())?
+            || state.store.was_alert_shown(AlertKind::Message, id)?
+        {
             return Ok(None);
         }
         state.store.keep_pending_alert(EarnedAlert {

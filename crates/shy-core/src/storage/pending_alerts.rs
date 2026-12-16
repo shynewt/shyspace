@@ -8,7 +8,7 @@ use anyhow::Result;
 use rusqlite::params;
 
 use super::{SEEN_NOTICE_LIFETIME_MS, Store};
-use crate::views::{AlertKind, AlertReceipt};
+use crate::views::{AlertKind, AlertReceipt, MessageReceipt};
 
 pub(crate) const MAX_ALERTS_PER_CONVERSATION: u32 = 20;
 pub(crate) const MAX_ALERT_CONVERSATIONS: u32 = 50;
@@ -210,26 +210,49 @@ impl Store {
         )
     }
 
+    /// Remembers each message as shown at `now_ms` and forgets its alert,
+    /// so none is saved for it later either. One that sounded stays
+    /// remembered as sounding.
+    pub(crate) fn confirm_message_alerts(&self, receipts: &[MessageReceipt], now_ms: i64) -> Result<()> {
+        let kind = kind_number(AlertKind::Message);
+        for receipt in receipts {
+            self.db.execute(
+                "INSERT OR IGNORE INTO shown_alerts (kind, item, conversation, is_loud, shown_ms)
+                 VALUES (?, ?, ?, 0, ?)",
+                params![kind, receipt.message, receipt.channel, now_ms],
+            )?;
+            self.db.execute(
+                "DELETE FROM pending_alerts WHERE kind = ? AND item = ?",
+                params![kind, receipt.message],
+            )?;
+        }
+        self.keep_shown_alerts_bounded(now_ms)
+    }
+
     /// Forgets the alerts `receipt` covers, remembering them as shown at
     /// `now_ms`.
     pub(crate) fn confirm_pending_alerts(&self, receipt: &AlertReceipt, now_ms: i64) -> Result<()> {
-        let kind = kind_number(receipt.kind);
-        self.db.execute(
-            "INSERT OR REPLACE INTO shown_alerts (kind, item, conversation, is_loud, shown_ms)
-             SELECT kind, item, conversation, ?, ? FROM pending_alerts
-             WHERE kind = ? AND conversation = ? AND id <= ?",
-            params![
-                receipt.is_loud,
-                now_ms,
-                kind,
-                receipt.conversation,
-                receipt.through
-            ],
-        )?;
-        self.db.execute(
-            "DELETE FROM pending_alerts WHERE kind = ? AND conversation = ? AND id <= ?",
-            params![kind, receipt.conversation, receipt.through],
-        )?;
+        let covered: Vec<i64> = {
+            let mut statement = self
+                .db
+                .prepare("SELECT id FROM pending_alerts WHERE kind = ? AND conversation = ? AND id <= ?")?;
+            let ids = statement.query_map(
+                params![kind_number(receipt.kind), receipt.conversation, receipt.through],
+                |row| row.get(0),
+            )?;
+            ids.collect::<Result<_, _>>()?
+        };
+        for id in covered
+            .into_iter()
+            .filter(|id| !receipt.still_showing.contains(id))
+        {
+            self.db.execute(
+                "INSERT OR REPLACE INTO shown_alerts (kind, item, conversation, is_loud, shown_ms)
+                 SELECT kind, item, conversation, ?, ? FROM pending_alerts WHERE id = ?",
+                params![receipt.is_loud, now_ms, id],
+            )?;
+            self.forget_pending_alert(id)?;
+        }
         self.keep_shown_alerts_bounded(now_ms)
     }
 

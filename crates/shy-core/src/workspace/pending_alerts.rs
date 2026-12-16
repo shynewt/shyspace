@@ -12,7 +12,7 @@ use crate::{
     ops::now_ms,
     storage::PendingAlertRow,
     sync::alerts::{ALERT_WINDOW_MS, AlertNames, FollowedThreads},
-    views::{AlertKind, AlertReceipt, AlertSubject, PendingAlert, PendingAlerts},
+    views::{AlertKind, AlertReceipt, AlertSubject, MessageReceipt, PendingAlert, PendingAlerts},
 };
 
 const MAX_RETURNED_CONVERSATIONS: usize = 20;
@@ -31,7 +31,8 @@ impl Workspace {
     /// [`Workspace::notifications_after_sync`] returns them, and confirms
     /// them with [`Workspace::confirm_alerts`]; until then they stay, for at
     /// most 7 days. The alert for a message in `showing`, whose notification
-    /// the app reports still showing, counts as shown and drops out.
+    /// the app reports still showing, is left out and stays until the app
+    /// confirms it with [`Workspace::confirm_message_alerts`].
     pub(crate) fn pending_alerts_except(&self, showing: &[&str]) -> Result<PendingAlerts> {
         let state = self.state();
         let now = now_ms()?;
@@ -60,6 +61,16 @@ impl Workspace {
         })
     }
 
+    /// Forgets the alerts for these messages, and any saved later: the
+    /// app showed each message as stored, or it was swiped away.
+    pub fn confirm_message_alerts(&self, receipts: &[MessageReceipt]) -> Result<()> {
+        let state = self.state();
+        let now = now_ms()?;
+        state
+            .store
+            .atomically(|store| store.confirm_message_alerts(receipts, now))
+    }
+
     #[cfg(test)]
     pub(crate) fn pending_alerts(&self) -> Result<PendingAlerts> {
         self.pending_alerts_except(&[])
@@ -85,6 +96,7 @@ impl Workspace {
                             conversation: row.conversation.clone(),
                             through: row.id,
                             is_loud: false,
+                            still_showing: Vec::new(),
                         },
                     });
                     foldings.len() - 1
@@ -92,7 +104,7 @@ impl Workspace {
             let folding = &mut foldings[at];
             folding.receipt.through = folding.receipt.through.max(row.id);
             if row.kind == AlertKind::Message && showing.contains(&row.item.as_str()) {
-                state.store.forget_pending_alert(row.id)?;
+                folding.receipt.still_showing.push(row.id);
                 continue;
             }
             let Some(subject) = self.standing_subject(state, &names, &row, now, &mut followed)? else {
