@@ -2,6 +2,7 @@ package dev.shynewt.shyspace.features.notices
 
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -20,10 +21,35 @@ class NotificationsSectionTest {
     @get:Rule
     val compose = createAndroidComposeRule<ComponentActivity>()
 
-    private fun section(status: PushStatus, onGetNtfy: () -> Unit = {}, onOpenSettings: () -> Unit = {}) = compose.setContent {
+    private fun section(
+        status: PushStatus,
+        onGetNtfy: () -> Unit = {},
+        onOpenSettings: () -> Unit = {},
+        hidesText: Boolean = false,
+        onHidesTextChange: (Boolean) -> Unit = {},
+    ) = compose.setContent {
         ShyTheme(isDark = false) {
-            Column { NotificationsSection(status, onGetNtfy = onGetNtfy, onOpenSettings = onOpenSettings) }
+            Column {
+                NotificationsSection(
+                    status,
+                    onGetNtfy = onGetNtfy,
+                    onOpenSettings = onOpenSettings,
+                    hidesText = hidesText,
+                    onHidesTextChange = onHidesTextChange,
+                )
+            }
         }
+    }
+
+    @Test
+    fun messageTextShowsUntilHiddenWithOneTap() {
+        val changes = mutableListOf<Boolean>()
+        section(PushStatus.WORKING, onHidesTextChange = { changes += it })
+
+        compose.onNodeWithText("Notifications say who wrote and where, not what.").assertExists()
+        compose.onNodeWithText("Hide message text").assertIsOff().performClick()
+
+        assertEquals(listOf(true), changes)
     }
 
     @Test

@@ -47,7 +47,7 @@ class ShyspaceApplication : Application() {
     /** Work that outlives the screen that started it, such as handing a push over. */
     val background = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    val notifications: ShyNotifications by lazy { ShyNotifications(this) }
+    val notifications: ShyNotifications by lazy { ShyNotifications(this, hidesText = { settings.hidesNotificationText.value }) }
 
     val noticeSettings: NoticeSettings by lazy { NoticeSettings(noBackupFilesDir.resolve(AppFiles.NOTICE_SETTINGS), background) }
 

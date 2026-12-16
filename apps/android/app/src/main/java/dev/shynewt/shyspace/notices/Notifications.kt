@@ -34,10 +34,10 @@ data class OpenedConversation(val workspaceId: String, val channelId: String)
 /**
  * The phone's notifications: one per message or page mention, grouped by conversation under a
  * summary that never sounds, so a newer message never takes an older one's place. Each says who
- * and where; the lock screen shows only "New message". All of a workspace's go to its channel: a
- * quiet one sits beside the rest and only doesn't sound.
+ * and where, and what unless [hidesText]; the lock screen shows only "New message". All of a
+ * workspace's go to its channel: a quiet one sits beside the rest and only doesn't sound.
  */
-class ShyNotifications(private val context: Context) : NoticeNotifications {
+class ShyNotifications(private val context: Context, private val hidesText: () -> Boolean) : NoticeNotifications {
     private val manager = context.getSystemService(NotificationManager::class.java)
 
     override fun showNotice(workspace: NoticeWorkspace, notice: ShownNotice) {
@@ -186,7 +186,7 @@ class ShyNotifications(private val context: Context) : NoticeNotifications {
         }
         return privateBuilder(workspace)
             .setContentTitle(title)
-            .setContentText(text.ifEmpty { context.getString(R.string.new_message) })
+            .setContentText(text.takeUnless { hidesText() }.orEmpty().ifEmpty { context.getString(R.string.new_message) })
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setGroup(groupOf(workspace.id, subject))
             .setContentIntent(opening(workspace.id, subject, tagOf(workspace.id, subject)))

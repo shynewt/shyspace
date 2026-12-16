@@ -30,7 +30,7 @@ import uniffi.shy_core.ShownNotice
 class NotificationsTest {
     private val context: Context = RuntimeEnvironment.getApplication()
     private val manager = context.getSystemService(NotificationManager::class.java)
-    private val notifications = ShyNotifications(context)
+    private val notifications = ShyNotifications(context, hidesText = { false })
     private val acme = NoticeWorkspace("a1b2c3d4e5f60718", "Acme")
 
     private fun message(channel: String, channelName: String, message: String, preview: String) = AlertSubject.Message(
@@ -83,6 +83,32 @@ class NotificationsTest {
         val summary = summaries().single().notification
         assertEquals(Notification.VISIBILITY_PRIVATE, summary.visibility)
         assertEquals("New message", summary.publicVersion.title())
+    }
+
+    @Test
+    fun withTextHiddenANotificationSaysOnlyWhoAndWhere() {
+        val hiding = ShyNotifications(context, hidesText = { true })
+        val mention = AlertSubject.PageMention(
+            page = "page-id", pageTitle = "Plan", author = "grace-id", authorName = "Grace", preview = "see here", position = byteArrayOf(),
+        )
+        hiding.showNotice(acme, notice(message("plans-id", "plans", "m1", "lunch?")))
+        hiding.showAlert(acme, alert(message("ops-id", "ops", "m2", "deploy now")))
+        hiding.showAlert(acme, PendingAlert(mention, 0u, isLoud = true, receivedMs = 1, receipt = AlertReceipt(AlertKind.PAGE_MENTION, "page-id", 1, true)))
+        val update = NotificationsAfterSync(
+            notices = emptyList(),
+            shown = listOf(ShownCheck.Update(message("ops-id", "ops", "m2", "deploy later"))),
+            alerts = PendingAlerts(emptyList(), 0u),
+        )
+        hiding.apply(acme, hiding.shownIn(acme.id).filter { it.tag.endsWith("m2") }, update)
+
+        assertEquals("Grace in #plans", shown("${acme.id}/message:m1").title())
+        assertEquals("Grace mentioned you in Plan", shown("${acme.id}/page:page-id").title())
+        assertTrue(children().all { it.notification.text() == "New message" })
+        val everything = active().flatMap { notification ->
+            val extras = notification.notification.extras
+            extras.keySet().mapNotNull { key -> extras.getCharSequence(key)?.toString() }
+        }
+        assertTrue(everything.none { it.contains("lunch") || it.contains("deploy") || it.contains("see here") })
     }
 
     @Test

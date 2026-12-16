@@ -283,6 +283,7 @@ fun ShyspaceNavigation(core: ShyCore, settings: AppSettings, linkKeeper: LinkKee
                 }
                 entry<Route.You>(metadata = switchesAtOnce) {
                     val hidesScreenContent by settings.hidesScreenContent.collectAsStateWithLifecycle()
+                    val hidesNotificationText by settings.hidesNotificationText.collectAsStateWithLifecycle()
                     val saveFailed by settings.saveFailed.collectAsStateWithLifecycle()
                     YouScreen(
                         hidesScreenContent = hidesScreenContent,
@@ -292,7 +293,13 @@ fun ShyspaceNavigation(core: ShyCore, settings: AppSettings, linkKeeper: LinkKee
                         bottomBar = { tabBar(MainTab.YOU) },
                         notifications = {
                             pushStatus?.let { status ->
-                                NotificationsSection(status, onGetNtfy = notices.onGetNtfy, onOpenSettings = notices.onOpenNotificationSettings)
+                                NotificationsSection(
+                                    status,
+                                    onGetNtfy = notices.onGetNtfy,
+                                    onOpenSettings = notices.onOpenNotificationSettings,
+                                    hidesText = hidesNotificationText,
+                                    onHidesTextChange = settings::setHidesNotificationText,
+                                )
                             }
                         },
                     )

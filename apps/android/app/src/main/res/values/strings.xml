@@ -197,6 +197,8 @@
         <item quantity="one">+%1$d more</item>
         <item quantity="other">+%1$d more</item>
     </plurals>
+    <string name="hide_notification_text">Hide message text</string>
+    <string name="hide_notification_text_detail">Notifications say who wrote and where, not what.</string>
     <string name="checking_channel">Background checks</string>
     <string name="checking_for_messages">Checking for new messages</string>
     <string name="notifications">Notifications</string>

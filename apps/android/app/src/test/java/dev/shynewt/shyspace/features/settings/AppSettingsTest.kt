@@ -48,6 +48,22 @@ class AppSettingsTest {
     }
 
     @Test
+    fun notificationTextShowsUntilHiddenAndStaysHiddenAfterARestart() {
+        withSettings { settings ->
+            assertFalse(settings.hidesNotificationText.value)
+            settings.setHidesNotificationText(true)
+            withTimeout(5_000) { settings.hidesNotificationText.first { it } }
+        }
+        withSettings { settings -> assertTrue(settings.hidesNotificationText.value) }
+    }
+
+    @Test
+    fun aDamagedFileHidesNotificationTextToo() {
+        file.writeBytes(byteArrayOf(0x13, 0x37, 0x00, 0x7f, 0x2a))
+        withSettings { settings -> assertTrue(settings.hidesNotificationText.value) }
+    }
+
+    @Test
     fun aDamagedFileHidesTheScreenUntilChosenAgain() {
         file.writeBytes(byteArrayOf(0x13, 0x37, 0x00, 0x7f, 0x2a))
         withSettings { settings ->
@@ -60,7 +76,10 @@ class AppSettingsTest {
     @Test
     fun aFileThatCantBeReadHidesTheScreen() {
         file.mkdirs()
-        withSettings { settings -> assertTrue(settings.hidesScreenContent.value) }
+        withSettings { settings ->
+            assertTrue(settings.hidesScreenContent.value)
+            assertTrue(settings.hidesNotificationText.value)
+        }
     }
 
     @Test

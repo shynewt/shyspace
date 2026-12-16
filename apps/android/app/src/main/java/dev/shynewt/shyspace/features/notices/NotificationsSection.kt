@@ -9,16 +9,21 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -29,9 +34,18 @@ import dev.shynewt.shyspace.notices.PushStatus
 import dev.shynewt.shyspace.ui.SectionLabel
 import dev.shynewt.shyspace.ui.theme.LocalShyColors
 
-/** You › Notifications: how notices reach this phone, and the one step that helps when they can't. */
+/**
+ * You › Notifications: how notices reach this phone, the one step that helps when they can't, and
+ * whether notifications leave out what messages say.
+ */
 @Composable
-fun NotificationsSection(status: PushStatus, onGetNtfy: () -> Unit, onOpenSettings: () -> Unit) {
+fun NotificationsSection(
+    status: PushStatus,
+    onGetNtfy: () -> Unit,
+    onOpenSettings: () -> Unit,
+    hidesText: Boolean,
+    onHidesTextChange: (Boolean) -> Unit,
+) {
     SectionLabel(stringResource(R.string.notifications), modifier = Modifier.padding(start = 16.dp))
     Text(
         stringResource(
@@ -52,6 +66,16 @@ fun NotificationsSection(status: PushStatus, onGetNtfy: () -> Unit, onOpenSettin
         }
         PushStatus.NO_WAY_TO_PUSH -> GetNtfyCard(onGetNtfy = onGetNtfy, onNotNow = null)
         PushStatus.BEING_ADDED, PushStatus.WORKING -> Unit
+    }
+    // A setting, not a selection: only the switch shows its state, so the card stays plain.
+    SegmentedListItem(
+        shapes = ListItemDefaults.segmentedShapes(index = 0, count = 1),
+        colors = ListItemDefaults.colors(containerColor = LocalShyColors.current.palette.surface),
+        modifier = Modifier.padding(top = 8.dp).toggleable(value = hidesText, role = Role.Switch, onValueChange = onHidesTextChange),
+        supportingContent = { Text(stringResource(R.string.hide_notification_text_detail)) },
+        trailingContent = { Switch(checked = hidesText, onCheckedChange = null) },
+    ) {
+        Text(stringResource(R.string.hide_notification_text))
     }
 }
 

@@ -22,32 +22,42 @@ import kotlinx.coroutines.runBlocking
 
 /**
  * Settings kept on this phone only, never synced, in [file]. Read once when made, so the first
- * frame already follows them. A file that's damaged or can't be read hides the screen content,
- * the safe side, rather than stopping the app from starting.
+ * frame already follows them. A file that's damaged or can't be read hides the screen content and
+ * notification text, the safe side, rather than stopping the app from starting.
  */
 class AppSettings(file: File, private val scope: CoroutineScope) {
     private val store = PreferenceDataStoreFactory.create(
-        corruptionHandler = ReplaceFileCorruptionHandler { preferencesOf(HIDES_SCREEN_CONTENT to true) },
+        corruptionHandler = ReplaceFileCorruptionHandler { preferencesOf(HIDES_SCREEN_CONTENT to true, HIDES_NOTIFICATION_TEXT to true) },
         scope = scope,
         produceFile = { file },
     )
 
-    private val hides = store.data
-        .map { it[HIDES_SCREEN_CONTENT] ?: false }
-        .catch { error -> if (error is IOException) emit(true) else throw error }
-
     /** Whether screenshots, screen recording and the recent-apps preview show nothing of the app. */
-    val hidesScreenContent: StateFlow<Boolean> = hides.stateIn(scope, SharingStarted.Eagerly, runBlocking { hides.first() })
+    val hidesScreenContent: StateFlow<Boolean> = hiding(HIDES_SCREEN_CONTENT)
+
+    /** Whether notifications leave out what a message says: only who wrote it and where. */
+    val hidesNotificationText: StateFlow<Boolean> = hiding(HIDES_NOTIFICATION_TEXT)
 
     private val mutableSaveFailed = MutableStateFlow(false)
 
     /** Whether the last change couldn't be written; the setting then stays as it was. */
     val saveFailed: StateFlow<Boolean> = mutableSaveFailed.asStateFlow()
 
-    fun setHidesScreenContent(hides: Boolean) {
+    fun setHidesScreenContent(hides: Boolean) = save(HIDES_SCREEN_CONTENT, hides)
+
+    fun setHidesNotificationText(hides: Boolean) = save(HIDES_NOTIFICATION_TEXT, hides)
+
+    private fun hiding(key: Preferences.Key<Boolean>): StateFlow<Boolean> {
+        val hides = store.data
+            .map { it[key] ?: false }
+            .catch { error -> if (error is IOException) emit(true) else throw error }
+        return hides.stateIn(scope, SharingStarted.Eagerly, runBlocking { hides.first() })
+    }
+
+    private fun save(key: Preferences.Key<Boolean>, value: Boolean) {
         scope.launch {
             mutableSaveFailed.value = try {
-                store.edit { it[HIDES_SCREEN_CONTENT] = hides }
+                store.edit { it[key] = value }
                 false
             } catch (error: IOException) {
                 true
@@ -57,5 +67,6 @@ class AppSettings(file: File, private val scope: CoroutineScope) {
 
     private companion object {
         val HIDES_SCREEN_CONTENT = booleanPreferencesKey("hides_screen_content")
+        val HIDES_NOTIFICATION_TEXT = booleanPreferencesKey("hides_notification_text")
     }
 }
