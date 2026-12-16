@@ -3,13 +3,16 @@ package dev.shynewt.shyspace
 import dev.shynewt.shyspace.features.onboarding.LinkKeeper
 import dev.shynewt.shyspace.features.onboarding.CorePhoneLinking
 import android.app.Application
+import android.util.Log
 import dev.shynewt.shyspace.core.AndroidDeviceKeyStore
 import androidx.core.app.NotificationManagerCompat
 import androidx.work.WorkManager
 import dev.shynewt.shyspace.core.KeystoreSealer
 import dev.shynewt.shyspace.core.PlatformTls
 import dev.shynewt.shyspace.core.ShyCore
+import dev.shynewt.shyspace.core.coreCall
 import dev.shynewt.shyspace.features.settings.AppSettings
+import dev.shynewt.shyspace.notices.NOTICES_LOG_TAG
 import dev.shynewt.shyspace.notices.NoticeHandling
 import dev.shynewt.shyspace.notices.NoticeInbox
 import dev.shynewt.shyspace.notices.NoticeIntake
@@ -21,6 +24,7 @@ import dev.shynewt.shyspace.notices.UnifiedPushDistributors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import uniffi.shy_core.Networking
 import uniffi.shy_ffi.ShyApp
 
@@ -32,7 +36,9 @@ class ShyspaceApplication : Application() {
     }
 
     /** Linking this phone, beyond the link screen: the wait to be added, and resuming after a restart. */
-    val linkKeeper: LinkKeeper by lazy { LinkKeeper(CorePhoneLinking(core.app), CoroutineScope(SupervisorJob() + Dispatchers.Main)) }
+    val linkKeeper: LinkKeeper by lazy {
+        LinkKeeper(CorePhoneLinking(core.app), CoroutineScope(SupervisorJob() + Dispatchers.Main), onAdded = ::refreshNotices)
+    }
 
     val settings: AppSettings by lazy {
         AppSettings(noBackupFilesDir.resolve(AppFiles.SETTINGS), CoroutineScope(SupervisorJob() + Dispatchers.IO))
@@ -63,6 +69,13 @@ class ShyspaceApplication : Application() {
             label = getString(R.string.app_name),
             areNotificationsEnabled = { NotificationManagerCompat.from(this).areNotificationsEnabled() },
         )
+    }
+
+    /** Registers for notices as the workspaces on the phone now need. A failure in the core is logged; uncaught here, it would end the app. */
+    fun refreshNotices() {
+        background.launch {
+            coreCall({ reason -> Log.w(NOTICES_LOG_TAG, "registering for notices failed: $reason") }) { pushSetup.refresh() }
+        }
     }
 }
 

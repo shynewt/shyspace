@@ -19,6 +19,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 import uniffi.shy_ffi.ShyException
 
@@ -74,15 +75,31 @@ class LinkKeeperTest {
     }
 
     @Test
+    fun beingAddedIsToldOnce() = runBlocking {
+        val linking = ScriptedLinking(resumed = null)
+        val added = CompletableDeferred<Unit>()
+        var adds = 0
+        val keeper = LinkKeeper(linking, appScope, onAdded = { adds++; added.complete(Unit) })
+
+        keeper.waitUntilAdded()
+        linking.added.complete(Unit)
+
+        withTimeout(5_000) { added.await() }
+        assertEquals(1, adds)
+    }
+
+    @Test
     fun aWaitThatEndsWithoutBeingAddedSaysWhy() = runBlocking {
         val linking = ScriptedLinking(resumed = null)
-        val keeper = LinkKeeper(linking, appScope)
+        var isAdded = false
+        val keeper = LinkKeeper(linking, appScope, onAdded = { isAdded = true })
         linking.added.completeExceptionally(ShyException.Failed("This device wasn't added within a week, so nothing was kept. Link again from your other device."))
 
         keeper.waitUntilAdded()
 
         val why = withTimeout(5_000) { keeper.problem.first { it != null } }
         assertEquals("This device wasn't added within a week, so nothing was kept. Link again from your other device.", why)
+        assertFalse(isAdded)
     }
 
     @Test

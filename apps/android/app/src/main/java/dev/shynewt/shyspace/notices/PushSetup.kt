@@ -39,9 +39,10 @@ interface BackgroundChecks {
 
 /**
  * Keeps every workspace registered for notices through the distributor [pickDistributor] picks,
- * with no question asked: at each start, after a link or a removal, and in each background check.
- * The core keeps the keys; this registers them with the push service and hands back what it
- * reports. A workspace that left the phone is unregistered, and nothing kept or shown for it stays.
+ * with no question asked: at each start, after a link, once the phone is added, after a removal,
+ * and in each background check. The core keeps the keys; this registers them with the push service
+ * and hands back what it reports. A workspace that left the phone is unregistered, and nothing kept
+ * or shown for it stays.
  */
 class PushSetup(
     private val core: ShyCore,

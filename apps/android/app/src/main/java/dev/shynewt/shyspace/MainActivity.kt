@@ -5,7 +5,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import android.util.Log
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -15,12 +14,10 @@ import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
-import dev.shynewt.shyspace.core.coreCall
 import dev.shynewt.shyspace.features.notices.NoticeScreens
 import dev.shynewt.shyspace.features.notices.openNotificationSettings
 import dev.shynewt.shyspace.features.notices.openNtfyInstall
 import dev.shynewt.shyspace.features.settings.HideScreenContent
-import dev.shynewt.shyspace.notices.NOTICES_LOG_TAG
 import dev.shynewt.shyspace.notices.OpenedConversation
 import dev.shynewt.shyspace.notices.ShyNotifications
 import dev.shynewt.shyspace.ui.theme.ShyTheme
@@ -34,7 +31,7 @@ class MainActivity : ComponentActivity() {
 
     private val opening = MutableStateFlow<OpenedConversation?>(null)
 
-    private val askToNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) { refreshNotices() }
+    private val askToNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) { app.refreshNotices() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -48,7 +45,7 @@ class MainActivity : ComponentActivity() {
             onPutNtfyCardAway = { app.background.launch { app.noticeSettings.putNtfyCardAway() } },
             onGetNtfy = { openNtfyInstall(this) },
             onOpenNotificationSettings = { openNotificationSettings(this) },
-            onWorkspacesChanged = ::refreshNotices,
+            onWorkspacesChanged = app::refreshNotices,
             opening = opening,
             onOpeningHandled = { opening.value = null },
             onConversationOpened = app.notifications::clearConversation,
@@ -71,15 +68,9 @@ class MainActivity : ComponentActivity() {
     /** At each start, and back from installing ntfy or changing Android's settings. */
     override fun onResume() {
         super.onResume()
-        refreshNotices()
+        app.refreshNotices()
     }
 
-    /** A failure in the core is logged; uncaught in the app's background scope, it would end the app. */
-    private fun refreshNotices() {
-        app.background.launch {
-            coreCall({ reason -> Log.w(NOTICES_LOG_TAG, "registering for notices failed: $reason") }) { app.pushSetup.refresh() }
-        }
-    }
 
     /** Android's question, once: right when there is someone who could write to this phone. */
     private fun askToNotifyOnceThereIsAWorkspace() {

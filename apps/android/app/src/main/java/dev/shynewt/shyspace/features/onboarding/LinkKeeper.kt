@@ -16,8 +16,9 @@ import kotlinx.coroutines.launch
 /**
  * The part of linking that outlives the link screen, for the app's whole life ([scope]): the wait
  * until the workspace adds this phone, which can take a while, and a link a restart interrupted.
+ * [onAdded] runs once the workspace has added it.
  */
-class LinkKeeper(private val linking: PhoneLinking, private val scope: CoroutineScope) {
+class LinkKeeper(private val linking: PhoneLinking, private val scope: CoroutineScope, private val onAdded: () -> Unit = {}) {
     private val mutableProblem = MutableStateFlow<String?>(null)
 
     /** Why the last link ended without this phone being added, in the core's words. */
@@ -31,7 +32,10 @@ class LinkKeeper(private val linking: PhoneLinking, private val scope: Coroutine
     fun waitUntilAdded() {
         if (waiting?.isActive == true) return
         mutableProblem.value = null
-        waiting = scope.launch { coreCall({ reason -> mutableProblem.value = reason }) { linking.waitUntilLinked() } }
+        waiting = scope.launch {
+            coreCall({ reason -> mutableProblem.value = reason }) { linking.waitUntilLinked() } ?: return@launch
+            onAdded()
+        }
     }
 
     /**
