@@ -207,7 +207,7 @@
     <string name="checking_for_messages">Checking for new messages</string>
     <string name="notifications">Notifications</string>
     <string name="notifications_working">Notifications usually arrive within seconds.</string>
-    <string name="notifications_no_way">Notifications can be hours late while your phone is idle.</string>
+    <string name="notifications_by_checks">Notifications can be hours late while your phone is idle.</string>
     <string name="notifications_being_added">Notifications start once this phone is fully added to the workspace.</string>
     <string name="notifications_off">Notifications are off for shyspace in Android settings.</string>
     <string name="get_ntfy_title">Get notified right away</string>

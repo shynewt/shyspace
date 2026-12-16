@@ -73,6 +73,14 @@ class NotificationsSectionTest {
     }
 
     @Test
+    fun untilNoticesAreSentTheLineSaysTheyCanBeHoursLateAndOffersNothing() {
+        section(PushStatus.CHECKS_ONLY)
+
+        compose.onNodeWithText("Notifications can be hours late while your phone is idle.").assertExists()
+        compose.onNodeWithText("Get ntfy").assertDoesNotExist()
+    }
+
+    @Test
     fun whileThePhoneIsBeingAddedTheLineSaysWhenNotificationsStart() {
         section(PushStatus.BEING_ADDED)
 

@@ -91,8 +91,15 @@ class PushSetupTest {
 
     private fun handling(core: ShyCore) = NoticeHandling(core, inbox, notifications, FakeQueue())
 
-    private fun pushSetup(core: ShyCore, distributors: FakeDistributors) = PushSetup(
-        core, settings, distributors, checks, handling(core), label = "shyspace", areNotificationsEnabled = { areNotificationsEnabled },
+    private fun pushSetup(core: ShyCore, distributors: FakeDistributors, areNoticesSent: Boolean = true) = PushSetup(
+        core,
+        settings,
+        distributors,
+        checks,
+        handling(core),
+        label = "shyspace",
+        areNotificationsEnabled = { areNotificationsEnabled },
+        areNoticesSent = areNoticesSent,
     )
 
     @After
@@ -130,6 +137,43 @@ class PushSetupTest {
         assertTrue(distributors.registered.isEmpty())
         assertNull(acme.noticeVapidKey())
         assertEquals(15L, checks.everyMinutes)
+    }
+
+    @Test
+    fun untilNoticesAreSentAPhoneStillRegistersButSaysOnlyChecksBringThem() = runBlocking {
+        val core = testCore(folder.newFolder())
+        val acme = core.createAcme()
+        val distributors = FakeDistributors(listOf(OWN_PACKAGE))
+        val setup = pushSetup(core, distributors, areNoticesSent = false)
+
+        setup.refresh()
+        setup.onNewEndpoint(settings.instanceOf(acme.workspaceId()), ENDPOINT, pushKey, pushAuth)
+
+        assertEquals("ready the day notices are sent", acme.noticeVapidKey(), distributors.registered.values.single())
+        assertEquals(PushStatus.CHECKS_ONLY, setup.status.value)
+        assertEquals(15L, checks.everyMinutes)
+    }
+
+    @Test
+    fun untilNoticesAreSentNoPhoneIsOfferedNtfy() = runBlocking {
+        val core = testCore(folder.newFolder())
+        val acme = core.createAcme()
+        val distributors = FakeDistributors(emptyList())
+        val setup = pushSetup(core, distributors, areNoticesSent = false)
+
+        setup.refresh()
+        assertEquals(PushStatus.CHECKS_ONLY, setup.status.value)
+
+        distributors.installed = listOf(OWN_PACKAGE)
+        setup.refresh()
+        setup.onFailed(settings.instanceOf(acme.workspaceId()))
+        assertEquals("a refused registration changes nothing either", PushStatus.CHECKS_ONLY, setup.status.value)
+        assertEquals(15L, checks.everyMinutes)
+
+        areNotificationsEnabled = false
+        setup.refresh()
+        assertEquals(PushStatus.OFF, setup.status.value)
+        assertNull(checks.everyMinutes)
     }
 
     @Test

@@ -52,7 +52,7 @@ fun NotificationsSection(
             when (status) {
                 PushStatus.OFF -> R.string.notifications_off
                 PushStatus.BEING_ADDED -> R.string.notifications_being_added
-                PushStatus.NO_WAY_TO_PUSH -> R.string.notifications_no_way
+                PushStatus.NO_WAY_TO_PUSH, PushStatus.CHECKS_ONLY -> R.string.notifications_by_checks
                 PushStatus.WORKING -> R.string.notifications_working
             },
         ),
@@ -65,7 +65,7 @@ fun NotificationsSection(
             Text(stringResource(R.string.open_settings))
         }
         PushStatus.NO_WAY_TO_PUSH -> GetNtfyCard(onGetNtfy = onGetNtfy, onNotNow = null)
-        PushStatus.BEING_ADDED, PushStatus.WORKING -> Unit
+        PushStatus.BEING_ADDED, PushStatus.WORKING, PushStatus.CHECKS_ONLY -> Unit
     }
     // A setting, not a selection: only the switch shows its state, so the card stays plain.
     SegmentedListItem(

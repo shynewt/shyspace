@@ -12,6 +12,7 @@ import dev.shynewt.shyspace.core.PlatformTls
 import dev.shynewt.shyspace.core.ShyCore
 import dev.shynewt.shyspace.core.coreCall
 import dev.shynewt.shyspace.features.settings.AppSettings
+import dev.shynewt.shyspace.notices.ARE_NOTICES_SENT
 import dev.shynewt.shyspace.notices.NOTICES_LOG_TAG
 import dev.shynewt.shyspace.notices.NoticeClaims
 import dev.shynewt.shyspace.notices.NoticeHandling
@@ -77,6 +78,7 @@ class ShyspaceApplication : Application() {
             noticeHandling,
             label = getString(R.string.app_name),
             areNotificationsEnabled = { NotificationManagerCompat.from(this).areNotificationsEnabled() },
+            areNoticesSent = ARE_NOTICES_SENT,
         )
     }
 

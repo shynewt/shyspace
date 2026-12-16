@@ -28,7 +28,16 @@ enum class PushStatus {
     NO_WAY_TO_PUSH,
 
     WORKING,
+
+    /** Nothing sends notices yet, so only background checks bring messages, however the phone is registered. */
+    CHECKS_ONLY,
 }
+
+/**
+ * Whether members' devices send notices yet. Until they do, the phone still registers, so it can
+ * receive them the day they start, but its line and its checks count on background checks alone.
+ */
+const val ARE_NOTICES_SENT = false
 
 /** Runs the background check every so often, or not at all. */
 interface BackgroundChecks {
@@ -54,6 +63,7 @@ class PushSetup(
     private val label: String,
     /** Whether Android lets the app notify, as the phone's settings say now. */
     private val areNotificationsEnabled: () -> Boolean,
+    private val areNoticesSent: Boolean,
 ) {
     private val mutableStatus = MutableStateFlow<PushStatus?>(null)
 
@@ -78,7 +88,7 @@ class PushSetup(
                     checks.stop()
                     PushStatus.OFF
                 }
-                else -> register(workspaces)
+                else -> reported(register(workspaces))
             }
         } finally {
             workspaces.forEach { it.close() }
@@ -87,12 +97,12 @@ class PushSetup(
 
     private suspend fun register(workspaces: List<ShyWorkspace>): PushStatus {
         val added = workspaces.filterNot { it.isReadingOnly() }
-        if (added.isEmpty()) return PushStatus.BEING_ADDED.also { checks.every(SOON_MINUTES) }
+        if (added.isEmpty()) return PushStatus.BEING_ADDED
         val saved = distributors.saved()
         val picked = pickDistributor(distributors.available(), distributors.ownPackage, saved, distributors.phoneDefault())
         if (picked == null) {
             added.forEach { withdraw(it) }
-            return PushStatus.NO_WAY_TO_PUSH.also { checks.every(SOON_MINUTES) }
+            return PushStatus.NO_WAY_TO_PUSH
         }
         val isNewWay = picked != saved
         if (isNewWay) distributors.save(picked)
@@ -109,9 +119,14 @@ class PushSetup(
 
     private suspend fun statusOfRegistered(): PushStatus {
         val failed = settings.failedWorkspaces.first()
-        val status = if (registered.any { it in failed }) PushStatus.NO_WAY_TO_PUSH else PushStatus.WORKING
-        checks.every(if (status == PushStatus.WORKING) USUAL_MINUTES else SOON_MINUTES)
-        return status
+        return if (registered.any { it in failed }) PushStatus.NO_WAY_TO_PUSH else PushStatus.WORKING
+    }
+
+    /** What the line says for [status], with background checks as often as that calls for. */
+    private fun reported(status: PushStatus): PushStatus {
+        val line = if (areNoticesSent) status else PushStatus.CHECKS_ONLY
+        checks.every(if (line == PushStatus.WORKING) USUAL_MINUTES else SOON_MINUTES)
+        return line
     }
 
     /** Keeps the registrations current, then checks every workspace that opened; neither failing stops the other. */
@@ -178,7 +193,7 @@ class PushSetup(
     /** Only the answer changes the line; registering again would only bring the same answer back. */
     private suspend fun refreshStatus() = turn.withLock {
         val status = mutableStatus.value
-        if (status == PushStatus.WORKING || status == PushStatus.NO_WAY_TO_PUSH) mutableStatus.value = statusOfRegistered()
+        if (status == PushStatus.WORKING || status == PushStatus.NO_WAY_TO_PUSH) mutableStatus.value = reported(statusOfRegistered())
     }
 
     /** A handle the caller closes. */
