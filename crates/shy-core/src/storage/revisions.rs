@@ -327,6 +327,7 @@ mod tests {
                 author: *author,
                 seq,
                 epoch: 1,
+                hybrid_number: None,
                 body: OpBody {
                     lamport,
                     timestamp_ms: lamport as i64,

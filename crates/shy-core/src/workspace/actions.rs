@@ -8,8 +8,9 @@ use crate::{
     crypto,
     ops::{
         EntityId, Envelope, MAX_EMOJI_CHARS, MAX_MESSAGE_CHARS, MAX_OP_BYTES, MAX_PAGE_TITLE_CHARS,
-        MAX_PAGE_UPDATE_BYTES, MAX_PROFILE_NAME_CHARS, Op, OpBody, VerifiedOp, clean_display_name,
-        clean_emoji, clean_page_title, is_emoji_only, new_owned_id, normalize_channel_name, now_ms,
+        MAX_PAGE_UPDATE_BYTES, MAX_PROFILE_NAME_CHARS, Op, OpBody, SignatureKind, VerifiedOp,
+        clean_display_name, clean_emoji, clean_page_title, is_emoji_only, new_owned_id,
+        normalize_channel_name, now_ms,
     },
     pages::{self, CLIENT_ID_NONCE_BYTES, Edit},
     private::{
@@ -30,7 +31,23 @@ const LIKELY_REMOVED: &str =
 
 /// Makes an op once its sequence number is known (sealed content is bound
 /// to it), inside the transaction that stores it.
-pub(crate) type OpMaker<'a> = Box<dyn FnOnce(&Store, u64) -> Result<Op> + 'a>;
+pub(crate) type OpMaker<'a> = Box<dyn FnOnce(&Store, u64) -> Result<MadeOp> + 'a>;
+
+/// An op made for writing. A sealed op also says the signature its private
+/// op needs, which only its maker can see.
+pub(crate) struct MadeOp {
+    pub op: Op,
+    pub sealed_kind: Option<SignatureKind>,
+}
+
+impl From<Op> for MadeOp {
+    fn from(op: Op) -> Self {
+        Self {
+            op,
+            sealed_kind: None,
+        }
+    }
+}
 
 /// Our own private op didn't count on this device, so nothing was written.
 #[derive(Debug)]
@@ -89,7 +106,7 @@ impl Workspace {
             .map(str::to_owned);
         match private_channel {
             Some(channel) => self.write_private_op(&channel, op),
-            None => self.write_with(|_, _| Ok(op)),
+            None => self.write_with(|_, _| Ok(op.into())),
         }
     }
 
@@ -105,13 +122,13 @@ impl Workspace {
             .map(str::to_owned);
         match private_channel {
             Some(channel) => self.private_content_maker(&channel, op),
-            None => Ok(Box::new(move |_, _| Ok(op))),
+            None => Ok(Box::new(move |_, _| Ok(op.into()))),
         }
     }
 
     /// Like [`Workspace::write`], for an op that needs its own sequence number
     /// (sealed content is bound to it).
-    pub(crate) fn write_with(&self, make_op: impl FnOnce(&Store, u64) -> Result<Op>) -> Result<()> {
+    pub(crate) fn write_with(&self, make_op: impl FnOnce(&Store, u64) -> Result<MadeOp>) -> Result<()> {
         self.write_together(vec![Box::new(make_op)])
     }
 
@@ -158,7 +175,7 @@ impl Workspace {
                 let mut changes = Vec::new();
                 for make_op in makers {
                     let seq = store.next_seq(&author)?;
-                    let op = make_op(store, seq)?;
+                    let MadeOp { op, sealed_kind } = make_op(store, seq)?;
                     #[cfg(test)]
                     ensure!(
                         !(should_refuse_sealed && matches!(op, Op::Sealed { .. })),
@@ -175,18 +192,30 @@ impl Workspace {
                         !is_private || !store.has_view_rebuild_pending()?,
                         "private channels wait until this device has caught up; try again in a moment"
                     );
+                    let signature_kind = match sealed_kind {
+                        Some(kind) => kind,
+                        None => store
+                            .required_signature(&op, &author, epoch)?
+                            .context("a sealed op was made without the kind of what it holds")?,
+                    };
+                    let hybrid_number = match signature_kind {
+                        SignatureKind::Ed25519 => None,
+                        SignatureKind::Hybrid => Some(store.next_hybrid_number(&author)?),
+                    };
                     let body = OpBody {
                         lamport: store.next_lamport()?,
                         timestamp_ms: now_ms()?,
                         op,
                     };
-                    let envelope = crypto::seal(&self.inner.identity, &key, epoch, seq, &body)?;
+                    let envelope =
+                        crypto::seal(&self.inner.signing_keys, &key, epoch, seq, hybrid_number, &body)?;
                     ensure!(envelope.fits_size_limit(&body.op), too_large(&body.op));
                     let applied = store.apply_any(
                         &VerifiedOp {
                             author,
                             seq,
                             epoch,
+                            hybrid_number,
                             body,
                         },
                         context,
@@ -195,7 +224,7 @@ impl Workspace {
                     if is_sealed && !store.is_private_applied(&author, seq)? {
                         return Err(anyhow::Error::new(OwnPrivateOpDidntCount));
                     }
-                    store.insert_applied(&envelope, false)?;
+                    store.insert_applied(&envelope, hybrid_number, false)?;
                     changes.extend(applied.changes);
                     if applied.needs_rebuild {
                         store.rebuild_views(context)?;

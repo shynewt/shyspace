@@ -3,10 +3,13 @@ use chacha20poly1305::{
     XChaCha20Poly1305, XNonce,
     aead::{Aead, Generate, KeyInit, Payload},
 };
-use iroh::{PublicKey, SecretKey, Signature};
+use iroh::{PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 
-use crate::ops::{Envelope, OpBody, VerifiedOp};
+use crate::{
+    ops::{Envelope, MAX_STORED_NUMBER, Op, OpBody, SignatureKind, VerifiedOp},
+    signing::{self, ED25519_SIGNATURE_LEN, HybridSignature, Purpose, Scheme, SigningKeys},
+};
 
 pub const EPOCH_KEY_LEN: usize = 32;
 pub type EpochKey = [u8; EPOCH_KEY_LEN];
@@ -14,27 +17,42 @@ pub type EpochKey = [u8; EPOCH_KEY_LEN];
 #[derive(Serialize, Deserialize)]
 struct SignedBody {
     body: Vec<u8>,
-    signature: Vec<u8>,
+    signature: OpSignature,
 }
 
+/// A hybrid signature also numbers the op among its author's hybrid ops,
+/// and signs that number.
+#[derive(Serialize, Deserialize)]
+enum OpSignature {
+    Ed25519(Vec<u8>),
+    Hybrid { number: u64, signature: HybridSignature },
+}
+
+/// The format first, then who wrote the op, where in their log and in
+/// which epoch: what the encryption binds, and both signatures cover. Only
+/// an envelope in [`OP_FORMAT`] is ever opened, so the header holds it.
 pub(crate) fn header_bytes(author: &PublicKey, seq: u64, epoch: u64) -> Vec<u8> {
-    let mut header = Vec::with_capacity(48);
+    let mut header = Vec::with_capacity(52);
+    header.extend_from_slice(&OP_FORMAT.to_be_bytes());
     header.extend_from_slice(author.as_bytes());
     header.extend_from_slice(&seq.to_be_bytes());
     header.extend_from_slice(&epoch.to_be_bytes());
     header
 }
 
-/// The format every op body is signed in, written before the op itself so
-/// any version can read it. Raised whenever how ops are encoded changes:
-/// a workspace's devices all run the same version, so an op in an older
-/// format is junk, and a store holding them is refused. A new kind of op
-/// doesn't raise it: see "New kinds of op" in docs/decisions.md.
-pub const OP_FORMAT: u32 = 2;
+/// The format ops are sealed in, first in an envelope's clear header so
+/// any version can read it. Raised whenever how ops are encrypted, signed
+/// or encoded changes. An envelope in a newer format is only a hint, since
+/// nothing in it can be checked; one in an older format is refused, and so
+/// is a store holding them. A new kind of op doesn't raise it: see "New
+/// kinds of op" in docs/decisions.md.
+pub const OP_FORMAT: u32 = 3;
 
-/// A validly signed op in a newer format than this version's: a teammate's
-/// newer version. It should wait, not be dropped, so it applies once this
-/// app is updated.
+/// An envelope whose clear header names a newer format than this version's.
+/// Nothing in it can be checked, so anyone holding the bucket's keys could
+/// write one: it is only a hint that a teammate updated. It waits, bounded
+/// like any parked op, but never takes its author's place in the log and
+/// never counts toward a fork.
 #[derive(Debug)]
 pub struct NewerFormat;
 
@@ -46,10 +64,20 @@ impl std::fmt::Display for NewerFormat {
 
 impl std::error::Error for NewerFormat {}
 
-/// A validly signed op in an older format, or in ours but not decoding:
-/// junk its author signed, not a newer version.
+#[cfg(test)]
+thread_local! {
+    /// How many envelopes this thread has decrypted, to show which never are.
+    pub(crate) static OPENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A validly signed op in our format that doesn't decode: junk its author
+/// signed, or a kind of op a newer version added.
 #[derive(Debug)]
-pub struct Unreadable;
+pub struct Unreadable {
+    /// Its hybrid number, when the store can hold it: its author never
+    /// uses it again.
+    pub hybrid_number: Option<u64>,
+}
 
 impl std::fmt::Display for Unreadable {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -59,39 +87,64 @@ impl std::fmt::Display for Unreadable {
 
 impl std::error::Error for Unreadable {}
 
-/// Sign-then-encrypt. The signature covers the cleartext header too, so an
-/// envelope cannot be replayed under another author, sequence or epoch.
+/// A validly signed op whose kind needs the other kind of signature. An
+/// Ed25519 signature alone on a hybrid kind is what someone who can forge
+/// Ed25519 would make; a hybrid one on a frequent kind could stand in for
+/// another op at its place. Never stored, and one in the log never counts.
+#[derive(Debug)]
+pub struct WrongSignatureKind;
+
+impl std::fmt::Display for WrongSignatureKind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("an op signed with the wrong kind of signature for its kind")
+    }
+}
+
+impl std::error::Error for WrongSignatureKind {}
+
+/// Sign-then-encrypt. Both cover the clear header, so an envelope can't be
+/// replayed under another format, author, sequence or epoch.
+/// `hybrid_number` is the op's number among its author's hybrid ops, or
+/// `None` to sign it with Ed25519 alone.
 pub fn seal(
-    identity: &SecretKey,
+    keys: &SigningKeys,
     epoch_key: &EpochKey,
     epoch: u64,
     seq: u64,
+    hybrid_number: Option<u64>,
     body: &OpBody,
 ) -> Result<Envelope> {
     seal_bytes(
-        identity,
+        keys,
         epoch_key,
         epoch,
         seq,
-        postcard::to_stdvec(&(OP_FORMAT, body))?,
+        hybrid_number,
+        postcard::to_stdvec(body)?,
     )
 }
 
 pub(crate) fn seal_bytes(
-    identity: &SecretKey,
+    keys: &SigningKeys,
     epoch_key: &EpochKey,
     epoch: u64,
     seq: u64,
+    hybrid_number: Option<u64>,
     body_bytes: Vec<u8>,
 ) -> Result<Envelope> {
-    let author = identity.public();
+    let author = keys.public();
     let header = header_bytes(&author, seq, epoch);
-    let mut signed_message = header.clone();
-    signed_message.extend_from_slice(&body_bytes);
-    let signature = identity.sign(&signed_message);
+    let signed_message = signed_message(&header, hybrid_number, &body_bytes);
+    let signature = match hybrid_number {
+        None => OpSignature::Ed25519(keys.sign_ed25519_alone(&signed_message).to_bytes().to_vec()),
+        Some(number) => OpSignature::Hybrid {
+            number,
+            signature: keys.sign(Purpose::Op, &signed_message)?,
+        },
+    };
     let plaintext = postcard::to_stdvec(&SignedBody {
         body: body_bytes,
-        signature: signature.to_bytes().to_vec(),
+        signature,
     })?;
 
     let nonce = XNonce::generate();
@@ -105,6 +158,7 @@ pub(crate) fn seal_bytes(
         )
         .map_err(|_| anyhow!("encryption failed"))?;
     Ok(Envelope {
+        format: OP_FORMAT,
         author,
         seq,
         epoch,
@@ -113,37 +167,80 @@ pub(crate) fn seal_bytes(
     })
 }
 
-/// Opens an op, arriving or from our own log: only its exact encoding counts.
-pub fn open(envelope: &Envelope, epoch_key: &EpochKey) -> Result<VerifiedOp> {
-    parse_body(envelope, open_body(envelope, epoch_key, Encoding::Exact)?)
+/// What an op's signature covers: its header, its hybrid number if it has
+/// one, then its body.
+fn signed_message(header: &[u8], hybrid_number: Option<u64>, body: &[u8]) -> Vec<u8> {
+    let mut message = header.to_vec();
+    if let Some(number) = hybrid_number {
+        message.extend_from_slice(&number.to_be_bytes());
+    }
+    message.extend_from_slice(body);
+    message
 }
 
-/// What `envelope`'s author signed, unparsed, so ops of kinds a newer
-/// version added can be compared too. Padding doesn't change it.
-pub fn signed_body(envelope: &Envelope, epoch_key: &EpochKey) -> Result<Vec<u8>> {
-    open_body(envelope, epoch_key, Encoding::Any)
-}
-
-fn parse_body(envelope: &Envelope, body_bytes: Vec<u8>) -> Result<VerifiedOp> {
-    let (format, rest) =
-        postcard::take_from_bytes::<u32>(&body_bytes).map_err(|_| anyhow::Error::new(Unreadable))?;
-    if format > OP_FORMAT {
-        return Err(anyhow::Error::new(NewerFormat));
+/// Opens an op, arriving or from our own log: only its exact encoding
+/// counts. `pinned` gives the key hash pinned for a member in a scheme; a
+/// hybrid signature must be made with that key, and with none pinned yet it
+/// fails with [`signing::NotPinned`], so the op can wait for it.
+pub fn open(
+    envelope: &Envelope,
+    epoch_key: &EpochKey,
+    pinned: impl Fn(&PublicKey, Scheme) -> Result<Option<[u8; 32]>>,
+) -> Result<VerifiedOp> {
+    let signed = open_signed(envelope, epoch_key, pinned, Encoding::Exact)?;
+    if signed
+        .hybrid_number
+        .is_some_and(|number| !(1..=MAX_STORED_NUMBER).contains(&number))
+    {
+        return Err(anyhow::Error::new(Unreadable { hybrid_number: None }));
     }
-    let body = match postcard::take_from_bytes::<OpBody>(rest) {
-        Ok((body, [])) if format == OP_FORMAT => body,
-        _ => return Err(anyhow::Error::new(Unreadable)),
-    };
-    // A clock starts at 1; only junk has none.
-    if body.lamport == 0 {
-        return Err(anyhow::Error::new(Unreadable));
-    }
+    let body = parse_body(&signed.body).ok_or(Unreadable {
+        hybrid_number: signed.hybrid_number,
+    })?;
+    check_signature_kind(&body.op, signed.hybrid_number)?;
     Ok(VerifiedOp {
         author: envelope.author,
         seq: envelope.seq,
         epoch: envelope.epoch,
+        hybrid_number: signed.hybrid_number,
         body,
     })
+}
+
+/// What `envelope`'s author signed, unparsed, so ops of kinds a newer
+/// version added can be compared too. Padding doesn't change it. One of a
+/// kind this version knows must carry the signature its kind needs.
+pub fn signed_body(
+    envelope: &Envelope,
+    epoch_key: &EpochKey,
+    pinned: impl Fn(&PublicKey, Scheme) -> Result<Option<[u8; 32]>>,
+) -> Result<Vec<u8>> {
+    let signed = open_signed(envelope, epoch_key, pinned, Encoding::Any)?;
+    if let Some(body) = parse_body(&signed.body) {
+        check_signature_kind(&body.op, signed.hybrid_number)?;
+    }
+    Ok(signed.body)
+}
+
+fn parse_body(body_bytes: &[u8]) -> Option<OpBody> {
+    match postcard::take_from_bytes::<OpBody>(body_bytes) {
+        // A clock starts at 1; only junk has none.
+        Ok((body, [])) if body.lamport != 0 => Some(body),
+        _ => None,
+    }
+}
+
+/// Sealed ops and deletes take either kind here: the private op inside, or
+/// whose item goes, decides when they apply.
+fn check_signature_kind(op: &Op, hybrid_number: Option<u64>) -> Result<()> {
+    let signed_as = match hybrid_number {
+        Some(_) => SignatureKind::Hybrid,
+        None => SignatureKind::Ed25519,
+    };
+    match op.signature_kind() {
+        Some(required) if required != signed_as => Err(anyhow::Error::new(WrongSignatureKind)),
+        _ => Ok(()),
+    }
 }
 
 enum Encoding {
@@ -154,9 +251,30 @@ enum Encoding {
     Any,
 }
 
-/// Decrypts `envelope` and checks its signature, returning the signed body.
-fn open_body(envelope: &Envelope, epoch_key: &EpochKey, encoding: Encoding) -> Result<Vec<u8>> {
+struct Signed {
+    body: Vec<u8>,
+    hybrid_number: Option<u64>,
+}
+
+/// Decrypts `envelope` and checks its signature, returning what was
+/// signed. Its format is read first, before anything is checked.
+fn open_signed(
+    envelope: &Envelope,
+    epoch_key: &EpochKey,
+    pinned: impl Fn(&PublicKey, Scheme) -> Result<Option<[u8; 32]>>,
+    encoding: Encoding,
+) -> Result<Signed> {
+    if envelope.format > OP_FORMAT {
+        return Err(anyhow::Error::new(NewerFormat));
+    }
+    ensure!(
+        envelope.format == OP_FORMAT,
+        "an op in format {}, older than any this version reads",
+        envelope.format
+    );
     let header = header_bytes(&envelope.author, envelope.seq, envelope.epoch);
+    #[cfg(test)]
+    OPENED.with(|opened| opened.set(opened.get() + 1));
     let plaintext = XChaCha20Poly1305::new(epoch_key.into())
         .decrypt(
             &envelope.nonce.into(),
@@ -175,75 +293,349 @@ fn open_body(envelope: &Envelope, epoch_key: &EpochKey, encoding: Encoding) -> R
             envelope.seq
         );
     }
-    let signature_bytes: [u8; 64] = signed
-        .signature
-        .as_slice()
-        .try_into()
-        .context("malformed signature")?;
-    let mut signed_message = header;
-    signed_message.extend_from_slice(&signed.body);
-    envelope
-        .author
-        .verify(&signed_message, &Signature::from_bytes(&signature_bytes))
-        .context("bad signature")?;
-    Ok(signed.body)
+    match signed.signature {
+        OpSignature::Ed25519(signature) => {
+            let signature: [u8; ED25519_SIGNATURE_LEN] =
+                signature.as_slice().try_into().context("malformed signature")?;
+            envelope
+                .author
+                .verify(
+                    &signed_message(&header, None, &signed.body),
+                    &Signature::from_bytes(&signature),
+                )
+                .context("bad signature")?;
+            Ok(Signed {
+                body: signed.body,
+                hybrid_number: None,
+            })
+        }
+        OpSignature::Hybrid { number, signature } => {
+            signing::verify(
+                Purpose::Op,
+                &signed_message(&header, Some(number), &signed.body),
+                &envelope.author,
+                &signature,
+                pinned,
+            )?;
+            Ok(Signed {
+                body: signed.body,
+                hybrid_number: Some(number),
+            })
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::ops::Op;
+    use iroh::SecretKey;
 
-    fn sample_body() -> OpBody {
+    use super::*;
+    use crate::{
+        private::crypto::SealedPayload,
+        signing::{BadSignature, NotPinned, SignerId},
+    };
+
+    const KEY: EpochKey = [7; 32];
+
+    fn keys(byte: u8) -> SigningKeys {
+        SigningKeys::derive(&SecretKey::from_bytes(&[byte; 32])).unwrap()
+    }
+
+    fn pinned_to(signers: &[SignerId]) -> impl Fn(&PublicKey, Scheme) -> Result<Option<[u8; 32]>> + '_ {
+        |member, scheme| {
+            Ok(signers
+                .iter()
+                .find(|signer| signer.ed25519 == *member && signer.scheme == scheme)
+                .map(|signer| signer.key_hash))
+        }
+    }
+
+    fn body(op: Op) -> OpBody {
         OpBody {
             lamport: 1,
             timestamp_ms: 0,
-            op: Op::Profile {
-                name: "Ada".into(),
-                is_bot: false,
+            op,
+        }
+    }
+
+    fn profile() -> Op {
+        Op::Profile {
+            name: "Ada".into(),
+            is_bot: false,
+        }
+    }
+
+    fn message() -> Op {
+        Op::Message {
+            id: "a message".into(),
+            channel: "general".into(),
+            text: "hello".into(),
+            reply_to: None,
+        }
+    }
+
+    fn sealed() -> Op {
+        Op::Sealed {
+            payload: SealedPayload {
+                hint: [1; 8],
+                nonce: [2; 24],
+                ciphertext: vec![3; 40],
             },
         }
     }
 
-    /// The same profile op, signed in format 1 (0.1.5) and in format 2.
-    /// Only the format number differs, and only the current one is read:
-    /// an older op is junk, never a newer version's op left waiting.
-    #[test]
-    fn an_op_signed_in_an_older_format_is_unreadable() {
-        let identity = SecretKey::generate();
-        let key = [7u8; 32];
-        let signed_in = |body: &str| seal_bytes(&identity, &key, 3, 1, hex::decode(body).unwrap()).unwrap();
-
-        let older = open(&signed_in("010100000341646100"), &key).unwrap_err();
-        let current = open(&signed_in("020100000341646100"), &key).unwrap();
-
-        assert!(older.is::<Unreadable>(), "{older:#}");
-        assert_eq!(current.body.op, sample_body().op);
+    /// `envelope` opened with [`KEY`], changed by `change`, and encrypted
+    /// again, as anyone holding the epoch key could.
+    fn encrypted_again(envelope: &Envelope, change: impl FnOnce(&mut SignedBody)) -> Envelope {
+        let header = header_bytes(&envelope.author, envelope.seq, envelope.epoch);
+        let cipher = XChaCha20Poly1305::new((&KEY).into());
+        let plaintext = cipher
+            .decrypt(
+                &envelope.nonce.into(),
+                Payload {
+                    msg: &envelope.ciphertext,
+                    aad: &header,
+                },
+            )
+            .unwrap();
+        let mut signed: SignedBody = postcard::from_bytes(&plaintext).unwrap();
+        change(&mut signed);
+        let plaintext = postcard::to_stdvec(&signed).unwrap();
+        let ciphertext = cipher
+            .encrypt(
+                &envelope.nonce.into(),
+                Payload {
+                    msg: &plaintext,
+                    aad: &header,
+                },
+            )
+            .unwrap();
+        Envelope {
+            ciphertext,
+            ..envelope.clone()
+        }
     }
 
     #[test]
-    fn round_trip_verifies_author() {
-        let identity = SecretKey::generate();
-        let key = [7u8; 32];
-        let envelope = seal(&identity, &key, 3, 1, &sample_body()).unwrap();
-        let opened = open(&envelope, &key).unwrap();
-        assert_eq!(opened.author, identity.public());
-        assert_eq!(opened.body.op, sample_body().op);
+    fn a_frequent_op_round_trips_signed_with_ed25519_alone() {
+        let ada = keys(1);
+        let envelope = seal(&ada, &KEY, 3, 1, None, &body(message())).unwrap();
+
+        let opened = open(&envelope, &KEY, pinned_to(&[])).unwrap();
+
+        assert_eq!(envelope.format, OP_FORMAT);
+        assert_eq!(opened.author, ada.public());
+        assert_eq!(opened.hybrid_number, None);
+        assert_eq!(opened.body.op, message());
+    }
+
+    #[test]
+    fn a_hybrid_op_round_trips_with_its_number() {
+        let ada = keys(1);
+        let envelope = seal(&ada, &KEY, 3, 1, Some(4), &body(profile())).unwrap();
+
+        let opened = open(&envelope, &KEY, pinned_to(&[ada.signer_id()])).unwrap();
+
+        assert_eq!(opened.author, ada.public());
+        assert_eq!(opened.hybrid_number, Some(4));
+        assert_eq!(opened.body.op, profile());
+    }
+
+    /// The pin decides whose ML-DSA key counts: a hybrid op waits while its
+    /// author has none, and is refused when made with another key.
+    #[test]
+    fn a_hybrid_op_needs_its_authors_pinned_key() {
+        let ada = keys(1);
+        let forged = SigningKeys::forged(&SecretKey::from_bytes(&[1; 32]), &SecretKey::from_bytes(&[2; 32]));
+        let real = seal(&ada, &KEY, 3, 1, Some(1), &body(profile())).unwrap();
+        let by_forger = seal(&forged, &KEY, 3, 1, Some(1), &body(profile())).unwrap();
+
+        let unpinned = open(&real, &KEY, pinned_to(&[])).unwrap_err();
+        let not_the_pin = open(&by_forger, &KEY, pinned_to(&[ada.signer_id()])).unwrap_err();
+
+        assert!(unpinned.is::<NotPinned>(), "{unpinned:#}");
+        assert!(not_the_pin.is::<BadSignature>(), "{not_the_pin:#}");
+        let compared = signed_body(&by_forger, &KEY, pinned_to(&[ada.signer_id()])).unwrap_err();
+        assert!(compared.is::<BadSignature>(), "{compared:#}");
+    }
+
+    /// Hybrid unless frequent, both ways: an op of a kind that needs the
+    /// other signature is refused, for comparing too. A sealed op and a
+    /// delete take either here; they are judged when they apply.
+    #[test]
+    fn each_kind_must_carry_the_signature_it_needs() {
+        let ada = keys(1);
+        let pins = [ada.signer_id()];
+        let stripped = seal(&ada, &KEY, 3, 1, None, &body(profile())).unwrap();
+        let hybrid_message = seal(&ada, &KEY, 3, 1, Some(1), &body(message())).unwrap();
+
+        for wrong in [&stripped, &hybrid_message] {
+            let opened = open(wrong, &KEY, pinned_to(&pins)).unwrap_err();
+            let compared = signed_body(wrong, &KEY, pinned_to(&pins)).unwrap_err();
+            assert!(opened.is::<WrongSignatureKind>(), "{opened:#}");
+            assert!(compared.is::<WrongSignatureKind>(), "{compared:#}");
+        }
+        let delete = Op::Delete {
+            id: "a message".into(),
+        };
+        for op in [delete, sealed()] {
+            for hybrid_number in [None, Some(1)] {
+                let envelope = seal(&ada, &KEY, 3, 1, hybrid_number, &body(op.clone())).unwrap();
+                let opened = open(&envelope, &KEY, pinned_to(&pins)).unwrap();
+                assert_eq!(opened.hybrid_number, hybrid_number);
+            }
+        }
+    }
+
+    /// A kind a newer version added can't be judged by its kind, so it
+    /// compares under either signature.
+    #[test]
+    fn an_unknown_kind_compares_under_either_signature() {
+        let ada = keys(1);
+        let unknown = postcard::to_stdvec(&(1u64, 0i64, 200u32, "a new kind")).unwrap();
+        for hybrid_number in [None, Some(1)] {
+            let envelope = seal_bytes(&ada, &KEY, 3, 1, hybrid_number, unknown.clone()).unwrap();
+
+            let opened = open(&envelope, &KEY, pinned_to(&[ada.signer_id()])).unwrap_err();
+
+            assert!(opened.is::<Unreadable>(), "{opened:#}");
+            assert_eq!(
+                signed_body(&envelope, &KEY, pinned_to(&[ada.signer_id()])).unwrap(),
+                unknown
+            );
+        }
+    }
+
+    /// Anyone holding the epoch key can encrypt again; the number is signed,
+    /// so changing it breaks the signature.
+    #[test]
+    fn the_hybrid_number_is_signed() {
+        let ada = keys(1);
+        let envelope = seal(&ada, &KEY, 3, 1, Some(4), &body(profile())).unwrap();
+        let renumbered = encrypted_again(&envelope, |signed| {
+            let OpSignature::Hybrid { number, .. } = &mut signed.signature else {
+                panic!("a hybrid op");
+            };
+            *number = 5;
+        });
+
+        let refused = open(&renumbered, &KEY, pinned_to(&[ada.signer_id()])).unwrap_err();
+
+        assert!(refused.is::<BadSignature>(), "{refused:#}");
+    }
+
+    /// Only its author can sign a hybrid number, so one the store can't
+    /// hold is junk they signed, like an op with no clock.
+    #[test]
+    fn a_hybrid_number_the_store_cant_hold_is_unreadable() {
+        let ada = keys(1);
+        for number in [0, MAX_STORED_NUMBER + 1] {
+            let envelope = seal(&ada, &KEY, 3, 1, Some(number), &body(profile())).unwrap();
+
+            let refused = open(&envelope, &KEY, pinned_to(&[ada.signer_id()])).unwrap_err();
+
+            assert!(refused.is::<Unreadable>(), "{number}: {refused:#}");
+        }
+    }
+
+    /// The format is read before anything is checked. A newer one is only a
+    /// hint, whatever follows it; an older one is refused, and isn't junk
+    /// its author signed, which would take their place in the log.
+    #[test]
+    fn a_newer_format_is_only_a_hint_and_an_older_one_is_refused() {
+        let ada = keys(1);
+        let pins = [ada.signer_id()];
+        let envelope = seal(&ada, &KEY, 3, 1, Some(1), &body(profile())).unwrap();
+        let newer = Envelope {
+            format: OP_FORMAT + 1,
+            ciphertext: b"anything at all".to_vec(),
+            ..envelope.clone()
+        };
+        let older = Envelope {
+            format: OP_FORMAT - 1,
+            ..envelope
+        };
+
+        let opened = open(&newer, &KEY, pinned_to(&pins)).unwrap_err();
+        let compared = signed_body(&newer, &KEY, pinned_to(&pins)).unwrap_err();
+        assert!(opened.is::<NewerFormat>(), "{opened:#}");
+        assert!(compared.is::<NewerFormat>(), "{compared:#}");
+        let refused = open(&older, &KEY, pinned_to(&pins)).unwrap_err();
+        assert!(
+            !refused.is::<Unreadable>() && !refused.is::<NewerFormat>(),
+            "{refused:#}"
+        );
     }
 
     #[test]
     fn rejects_wrong_key_and_tampered_header() {
-        let identity = SecretKey::generate();
-        let key = [7u8; 32];
-        let envelope = seal(&identity, &key, 3, 1, &sample_body()).unwrap();
-        assert!(open(&envelope, &[8u8; 32]).is_err());
+        let ada = keys(1);
+        let envelope = seal(&ada, &KEY, 3, 1, None, &body(message())).unwrap();
+        assert!(open(&envelope, &[8u8; 32], pinned_to(&[])).is_err());
 
         let mut replayed = envelope.clone();
         replayed.seq = 2;
-        assert!(open(&replayed, &key).is_err());
+        assert!(open(&replayed, &KEY, pinned_to(&[])).is_err());
+
+        let mut moved = envelope.clone();
+        moved.epoch = 4;
+        assert!(open(&moved, &KEY, pinned_to(&[])).is_err());
 
         let mut impersonated = envelope;
         impersonated.author = SecretKey::generate().public();
-        assert!(open(&impersonated, &key).is_err());
+        assert!(open(&impersonated, &KEY, pinned_to(&[])).is_err());
+    }
+
+    const STORED_EPOCH_KEY: EpochKey = [5; 32];
+
+    fn stored_ops() -> [(Option<u64>, OpBody); 2] {
+        let body = |op| OpBody {
+            lamport: 2,
+            timestamp_ms: 1_700_000_000_000,
+            op,
+        };
+        [(None, body(message())), (Some(1), body(profile()))]
+    }
+
+    /// Ops sealed once and kept, one with each signature: every later
+    /// version must open them the same way, as an old log or bucket holds
+    /// them.
+    #[test]
+    fn stored_envelopes_keep_opening() {
+        let stored: [&[u8]; 2] = [
+            include_bytes!("crypto/envelope_v3_ed25519.bin"),
+            include_bytes!("crypto/envelope_v3_hybrid.bin"),
+        ];
+        let author = keys(3);
+        for (bytes, (hybrid_number, body)) in stored.into_iter().zip(stored_ops()) {
+            let envelope: Envelope = postcard::from_bytes(bytes).unwrap();
+            assert_eq!(postcard::to_stdvec(&envelope).unwrap(), bytes, "one encoding");
+
+            let opened = open(&envelope, &STORED_EPOCH_KEY, pinned_to(&[author.signer_id()])).unwrap();
+
+            assert_eq!(envelope.format, 3);
+            assert_eq!((opened.author, opened.seq, opened.epoch), (author.public(), 9, 4));
+            assert_eq!(opened.hybrid_number, hybrid_number);
+            assert_eq!(
+                (opened.body.lamport, opened.body.timestamp_ms, opened.body.op),
+                (body.lamport, body.timestamp_ms, body.op)
+            );
+        }
+    }
+
+    /// Writes the stored envelopes' files. Run by hand only, once per format.
+    #[test]
+    #[ignore = "writes the stored envelopes' files"]
+    fn write_the_stored_envelopes() {
+        let author = keys(3);
+        let names = ["envelope_v3_ed25519.bin", "envelope_v3_hybrid.bin"];
+        for (name, (hybrid_number, body)) in names.into_iter().zip(stored_ops()) {
+            let envelope = seal(&author, &STORED_EPOCH_KEY, 4, 9, hybrid_number, &body).unwrap();
+            std::fs::write(
+                format!("{}/src/crypto/{name}", env!("CARGO_MANIFEST_DIR")),
+                postcard::to_stdvec(&envelope).unwrap(),
+            )
+            .unwrap();
+        }
     }
 }

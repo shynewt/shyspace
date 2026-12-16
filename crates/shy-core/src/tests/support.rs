@@ -15,7 +15,7 @@ use crate::{
         invite::{Invite, JoinMailbox},
         mls::{Mls, binding_by},
     },
-    ops::{Envelope, Op, OpBody, now_ms},
+    ops::{Envelope, Op, OpBody, SignatureKind, now_ms},
     pages::{self, CLIENT_ID_NONCE_BYTES, Edit},
     private::{
         self,
@@ -410,17 +410,22 @@ pub fn current_key(workspace: &Workspace) -> (u64, crypto::EpochKey) {
 pub struct Forger<'a> {
     author: &'a Workspace,
     pub next_seq: u64,
+    next_hybrid_number: u64,
     /// Seals in this epoch, with this key, instead of the current one.
     epoch: Option<(u64, crypto::EpochKey)>,
+    /// Signs every op with this kind, instead of the one its kind needs.
+    signature_kind: Option<SignatureKind>,
 }
 
 impl<'a> Forger<'a> {
     pub fn new(author: &'a Workspace) -> Self {
-        let next_seq = author.state().store.next_seq(&author.me()).unwrap();
+        let state = author.state();
         Forger {
             author,
-            next_seq,
+            next_seq: state.store.next_seq(&author.me()).unwrap(),
+            next_hybrid_number: state.store.next_hybrid_number(&author.me()).unwrap(),
             epoch: None,
+            signature_kind: None,
         }
     }
 
@@ -437,30 +442,71 @@ impl<'a> Forger<'a> {
         self
     }
 
+    /// Signs from now on with `kind`, whatever each op's kind needs: with
+    /// Ed25519 alone, what someone who can forge Ed25519 makes.
+    pub fn signing_as(mut self, kind: SignatureKind) -> Self {
+        self.signature_kind = Some(kind);
+        self
+    }
+
     pub fn seal(&mut self, op: Op) -> Envelope {
         self.seal_at(9_000 + self.next_seq, op)
     }
 
     /// Seals `op` at the next slot with a lamport clock of the forger's choosing.
     pub fn seal_at(&mut self, lamport: u64, op: Op) -> Envelope {
-        let (epoch, key) = match &self.epoch {
+        let (epoch, _) = self.epoch_and_key();
+        let required = self
+            .author
+            .state()
+            .store
+            .required_signature(&op, &self.author.me(), epoch)
+            .unwrap();
+        let needed = required.or(self.signature_kind).expect(
+            "a sealed op is signed as the op inside needs: use seal_private, or say how with signing_as",
+        );
+        self.seal_signed(lamport, op, needed)
+    }
+
+    fn epoch_and_key(&self) -> (u64, crypto::EpochKey) {
+        match &self.epoch {
             Some((epoch, key)) => (*epoch, *key),
             None => current_key(self.author),
-        };
+        }
+    }
+
+    fn seal_signed(&mut self, lamport: u64, op: Op, needed: SignatureKind) -> Envelope {
+        let (epoch, key) = self.epoch_and_key();
         let seq = self.next_seq;
         self.next_seq += 1;
+        let hybrid_number = match self.signature_kind.unwrap_or(needed) {
+            SignatureKind::Ed25519 => None,
+            SignatureKind::Hybrid => {
+                self.next_hybrid_number += 1;
+                Some(self.next_hybrid_number - 1)
+            }
+        };
         let body = OpBody {
             lamport,
             timestamp_ms: now_ms().unwrap(),
             op,
         };
-        crypto::seal(&self.author.inner.identity, &key, epoch, seq, &body).unwrap()
+        crypto::seal(
+            &self.author.inner.signing_keys,
+            &key,
+            epoch,
+            seq,
+            hybrid_number,
+            &body,
+        )
+        .unwrap()
     }
 }
 
 impl Forger<'_> {
     /// Seals `op` into a private channel with `key`, bound to the next slot.
     pub fn seal_private(&mut self, key: &StoredKey, op: PrivateOp) -> Envelope {
+        let needed = op.signature_kind();
         let body = PrivateBody {
             channel: key.channel.clone(),
             generation: key.generation,
@@ -473,7 +519,58 @@ impl Forger<'_> {
         };
         let payload =
             private::crypto::seal(key.labeled(), slot, &postcard::to_stdvec(&body).unwrap()).unwrap();
-        self.seal(Op::Sealed { payload })
+        self.seal_signed(9_000 + self.next_seq, Op::Sealed { payload }, needed)
+    }
+}
+
+/// Seals `body` as `identity`'s device would: with the signature its kind
+/// needs, numbering a hybrid op by its seq.
+pub fn seal_as(
+    identity: &iroh::SecretKey,
+    epoch_key: &crypto::EpochKey,
+    epoch: u64,
+    seq: u64,
+    body: &OpBody,
+) -> Result<Envelope> {
+    let kind = body
+        .op
+        .signature_kind()
+        .expect("seal a sealed op or a delete with crypto::seal, saying how it is signed");
+    let hybrid_number = (kind == SignatureKind::Hybrid).then_some(seq);
+    crypto::seal(
+        &SigningKeys::derive(identity)?,
+        epoch_key,
+        epoch,
+        seq,
+        hybrid_number,
+        body,
+    )
+}
+
+/// Seals `bytes` as an op body `identity` signed with Ed25519 alone.
+pub fn seal_bytes_as(
+    identity: &iroh::SecretKey,
+    epoch_key: &crypto::EpochKey,
+    epoch: u64,
+    seq: u64,
+    bytes: Vec<u8>,
+) -> Result<Envelope> {
+    crypto::seal_bytes(
+        &SigningKeys::derive(identity)?,
+        epoch_key,
+        epoch,
+        seq,
+        None,
+        bytes,
+    )
+}
+
+/// `envelope` with its clear header naming a newer format, as anyone
+/// holding the bucket's keys could write it.
+pub fn in_a_newer_format(envelope: Envelope) -> Envelope {
+    Envelope {
+        format: crypto::OP_FORMAT + 1,
+        ..envelope
     }
 }
 

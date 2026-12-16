@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     Workspace,
-    ops::{Envelope, MAX_STORED_NUMBER, Op},
+    ops::{Envelope, MAX_STORED_NUMBER, Op, SignatureKind},
     private::{
         crypto::{ChannelKey, Granting, commitment, new_channel_key, new_sealing_key_pair, seal_grant},
         ids::{dm_id, private_channel_id},
@@ -258,7 +258,11 @@ async fn a_sealed_payload_copied_into_another_op_opens_nowhere() {
 
     // The admin can't read it, but replays it as their own op.
     carol
-        .receive(Forger::new(&admin).seal(Op::Sealed { payload }))
+        .receive(
+            Forger::new(&admin)
+                .signing_as(SignatureKind::Ed25519)
+                .seal(Op::Sealed { payload }),
+        )
         .unwrap();
     let messages = carol.messages(&channel, None, 50).unwrap();
     assert_eq!(messages.len(), 1);
@@ -751,6 +755,124 @@ async fn two_owner_ops_for_one_position_end_the_same_everywhere() {
         assert_eq!(store.next_position(&channel).unwrap(), 3);
     }
     assert_eq!(members_of(&carol, &channel), members_of(&dave, &channel));
+}
+
+/// Dave, removed from the channel, kept its old key and can forge Ed25519.
+/// He signs owner ops as Bob's device with Ed25519 alone: a rotation to a
+/// key of his, his own re-add, a hand-over to himself, and a new channel in
+/// Bob's name sealed with a key he granted. None carries Bob's hybrid
+/// signature, so none counts or takes a place in the owner log, and Bob's
+/// next owner op still counts.
+#[tokio::test(flavor = "multi_thread")]
+async fn owner_ops_forged_with_ed25519_alone_count_nowhere() {
+    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob
+        .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
+        .unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let old_key = newest_key(&dave, &channel);
+    bob.remove_from_private_channel(&channel, &dave.my_id()).unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let position = carol.state().store.next_position(&channel).unwrap();
+    let generation = carol.state().store.latest_generation(&channel).unwrap();
+    let daves_key = new_channel_key();
+    let invitee = Invitee {
+        member: dave.me(),
+        after_seq: own_last_seq(&dave),
+    };
+    let hand_over = PrivateOp::Owner {
+        position,
+        change: crate::private::ops::OwnerChange::HandOver {
+            to: dave.me(),
+            old_siblings: Vec::new(),
+            new_devices: Vec::new(),
+        },
+    };
+    let new_key = new_channel_key();
+    let new_channel = private_channel_id(&bob.me(), &commitment(&new_key), "bobs-secrets", &[], &[]).unwrap();
+    let new_first = StoredKey {
+        channel: new_channel.clone(),
+        generation: 1,
+        key: new_key,
+    };
+
+    let mut as_bob = Forger::new(&bob).signing_as(SignatureKind::Ed25519);
+    let mut forged = vec![
+        as_bob.seal_private(
+            &old_key,
+            rotation_op(position, generation + 1, commitment(&daves_key)),
+        ),
+        as_bob.seal_private(&old_key, add_op(position, invitee, generation)),
+        as_bob.seal_private(&old_key, hand_over),
+        as_bob.seal_private(
+            &new_first,
+            creation_op("bobs-secrets", commitment(&new_key), &[invitee]),
+        ),
+    ];
+    forged.push(Forger::new(&dave).seal(forged_grant(&dave, &carol, &new_channel, 1, new_key)));
+    for member in [&bob, &carol] {
+        for envelope in &forged {
+            member.receive(envelope.clone()).unwrap();
+        }
+    }
+
+    for member in [&bob, &carol] {
+        let state = member.state();
+        assert_eq!(state.store.latest_generation(&channel).unwrap(), generation);
+        assert_eq!(
+            state.store.next_position(&channel).unwrap(),
+            position,
+            "no place taken"
+        );
+        drop(state);
+        assert_eq!(owner(member, &channel), Some(bob.my_id()));
+        assert!(!members_of(member, &channel).contains(&dave.my_id()));
+        assert!(listed(member, &new_channel).is_none());
+    }
+    bob.add_to_private_channel(&channel, &admin.my_id()).unwrap();
+    sync_all(&[&bob, &carol]).await;
+    assert!(members_of(&carol, &channel).contains(&admin.my_id()));
+    assert_eq!(carol.state().store.next_position(&channel).unwrap(), position + 1);
+}
+
+/// A sealed op's signature must suit the private op inside, both ways: a
+/// message signed hybrid, or a leave signed with Ed25519 alone, counts
+/// for nothing, and its author's later ops still apply.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_private_op_signed_with_the_wrong_kind_counts_for_nothing() {
+    let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
+    let channel = bob
+        .create_private_channel("plans", &[carol.my_id(), dave.my_id()])
+        .unwrap();
+    sync_all(&[&admin, &bob, &carol, &dave]).await;
+    let key = newest_key(&carol, &channel);
+
+    let wrong = [
+        Forger::new(&carol)
+            .signing_as(SignatureKind::Hybrid)
+            .seal_private(
+                &key,
+                PrivateOp::Content(message(&carol, &channel, "signed hybrid")),
+            ),
+        Forger::new(&dave)
+            .signing_as(SignatureKind::Ed25519)
+            .seal_private(&key, PrivateOp::Leave { siblings: Vec::new() }),
+    ];
+    for member in [&bob, &carol, &dave] {
+        for envelope in &wrong {
+            member.receive(envelope.clone()).unwrap();
+        }
+    }
+    carol
+        .send_message(&channel, "signed as it should be", None)
+        .unwrap();
+    sync_all(&[&bob, &carol, &dave]).await;
+
+    assert_eq!(texts(&bob, &channel), ["signed as it should be"]);
+    assert!(
+        members_of(&bob, &channel).contains(&dave.my_id()),
+        "still a member"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

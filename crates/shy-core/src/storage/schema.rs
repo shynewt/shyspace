@@ -203,8 +203,9 @@ CREATE TABLE member_signing_keys (
 CREATE TABLE commits (from_epoch INTEGER PRIMARY KEY, signed BLOB NOT NULL);
 CREATE TABLE ops (
     author BLOB NOT NULL, seq INTEGER NOT NULL, epoch INTEGER NOT NULL,
-    envelope BLOB NOT NULL, pushed INTEGER NOT NULL,
+    envelope BLOB NOT NULL, pushed INTEGER NOT NULL, hybrid_number INTEGER,
     PRIMARY KEY (author, seq));
+CREATE INDEX ops_by_hybrid_number ON ops (author, hybrid_number) WHERE hybrid_number IS NOT NULL;
 CREATE TABLE pending_ops (
     hash BLOB PRIMARY KEY, author BLOB NOT NULL, seq INTEGER NOT NULL, epoch INTEGER NOT NULL,
     envelope BLOB NOT NULL);

@@ -4,7 +4,10 @@
 use super::support::*;
 use crate::{
     Workspace,
-    ops::{Envelope, MAX_ID_CHARS, MAX_MESSAGE_CHARS, MAX_OP_BYTES, MAX_PAGE_UPDATE_BYTES, Op, new_owned_id},
+    ops::{
+        Envelope, MAX_ID_CHARS, MAX_MESSAGE_CHARS, MAX_OP_BYTES, MAX_PAGE_UPDATE_BYTES, Op, SignatureKind,
+        new_owned_id,
+    },
     pages::Edit,
     private::{
         crypto::{CHANNEL_KEY_LEN, Granting, SealedPayload, new_sealing_key_pair, seal_grant},
@@ -63,7 +66,7 @@ async fn an_oversized_op_is_refused_without_keeping_it_and_the_next_one_arrives(
 #[tokio::test(flavor = "multi_thread")]
 async fn an_oversized_private_op_is_refused_before_it_is_opened() {
     let (_root, _bucket, admin, bob) = admin_and_bob().await;
-    let mut forger = Forger::new(&bob);
+    let mut forger = Forger::new(&bob).signing_as(SignatureKind::Ed25519);
     let huge = forger.seal(Op::Sealed {
         payload: SealedPayload {
             hint: [0; 8],

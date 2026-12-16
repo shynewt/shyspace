@@ -314,9 +314,9 @@ async fn junk_then_a_real_op_for_the_same_seq_is_proved_a_fork() {
     let (admin, bob) = (&fork.admin, &fork.bob);
     let (epoch, key) = current_key(bob);
     let seq = fork.for_admin.seq;
-    let junk = postcard::to_stdvec(&(crate::crypto::OP_FORMAT, "not an op")).unwrap();
+    let junk = postcard::to_stdvec("not an op").unwrap();
     admin
-        .receive(crate::crypto::seal_bytes(&bob.inner.identity, &key, epoch, seq, junk).unwrap())
+        .receive(seal_bytes_as(&bob.inner.identity, &key, epoch, seq, junk).unwrap())
         .unwrap();
 
     admin.receive(fork.for_admin.clone()).unwrap();
@@ -332,9 +332,9 @@ async fn large_junk_then_a_real_op_for_the_same_seq_is_proved_a_fork() {
     let (admin, bob) = (&fork.admin, &fork.bob);
     let (epoch, key) = current_key(bob);
     let seq = fork.for_admin.seq;
-    let junk = postcard::to_stdvec(&(crate::crypto::OP_FORMAT, "x".repeat(300 * 1024))).unwrap();
+    let junk = postcard::to_stdvec(&"x".repeat(300 * 1024)).unwrap();
     admin
-        .receive(crate::crypto::seal_bytes(&bob.inner.identity, &key, epoch, seq, junk).unwrap())
+        .receive(seal_bytes_as(&bob.inner.identity, &key, epoch, seq, junk).unwrap())
         .unwrap();
 
     admin.receive(fork.for_admin.clone()).unwrap();

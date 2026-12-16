@@ -9,6 +9,7 @@ use super::forks::SecondLook;
 use crate::{
     crypto::{self, EpochKey, NewerFormat, Unreadable},
     ops::{Envelope, MAX_PAGE_UPDATE_BYTES, MAX_STORED_NUMBER, Op, RuleViolation, VerifiedOp, now_ms},
+    signing::NotPinned,
     storage::{Applied, ApplyContext},
     transport::bucket::parse_segment_name,
     views::Change,
@@ -206,10 +207,11 @@ impl Workspace {
     /// An op for a place in its author's log we haven't filled yet.
     fn receive_new(&self, state: &State, envelope: &Envelope) -> Result<Vec<Change>> {
         let verified = match verify_or_wait(state, envelope) {
-            Err(error) if error.downcast_ref::<Unreadable>().is_some() => {
-                return skip_unreadable(state, envelope);
-            }
-            verified => verified?,
+            Err(error) => match error.downcast_ref::<Unreadable>() {
+                Some(unreadable) => return skip_unreadable(state, envelope, unreadable.hybrid_number),
+                None => return Err(error),
+            },
+            Ok(verified) => verified,
         };
         Ok(match verified {
             Some(verified) if is_ready(state, &verified)? => {
@@ -361,8 +363,8 @@ impl Workspace {
                         }
                     }
                     Ok(_) => {}
-                    Err(error) if error.downcast_ref::<Unreadable>().is_some() => {
-                        skip_unreadable(&state, &envelope)?;
+                    Err(ref error) if let Some(unreadable) = error.downcast_ref::<Unreadable>() => {
+                        skip_unreadable(&state, &envelope, unreadable.hybrid_number)?;
                         state.store.delete_pending(&envelope)?;
                     }
                     Err(error) if error.downcast_ref::<NewerFormat>().is_some() => {
@@ -397,14 +399,14 @@ impl Workspace {
 /// largest op any kind may be (it never applies), so a real op for the same
 /// seq is still proved a fork. Before its turn it isn't kept, and gap repair reads it
 /// again once later ops wait behind it.
-fn skip_unreadable(state: &State, envelope: &Envelope) -> Result<Vec<Change>> {
+fn skip_unreadable(state: &State, envelope: &Envelope, hybrid_number: Option<u64>) -> Result<Vec<Change>> {
     let is_next = envelope.seq == 1 || state.store.is_applied(&envelope.author, envelope.seq - 1)?;
     if is_next {
         warn!("skipping a signed op that no version can read");
         if envelope.ciphertext.len() <= MAX_PAGE_UPDATE_BYTES {
-            state.store.insert_applied(envelope, true)?;
+            state.store.insert_applied(envelope, hybrid_number, true)?;
         } else {
-            state.store.insert_refused(envelope)?;
+            state.store.insert_refused(envelope, hybrid_number)?;
         }
     }
     Ok(Vec::new())
@@ -421,12 +423,18 @@ fn verify_or_wait(state: &State, envelope: &Envelope) -> Result<Option<VerifiedO
     }
 }
 
-/// `Ok(None)` when we lack the epoch key yet.
+/// `Ok(None)` when we lack the epoch key or its author's pin yet. A pin
+/// comes with or before the first epoch key its member had, so this is
+/// rare.
 fn verify(state: &State, envelope: &Envelope) -> Result<Option<VerifiedOp>> {
     match author_epoch_key(state, envelope)? {
         AuthorKey::NotYet => Ok(None),
         AuthorKey::Refused(reason) => bail!(reason),
-        AuthorKey::Ready(key) => Ok(Some(crypto::open(envelope, &key)?)),
+        AuthorKey::Ready(key) => match crypto::open(envelope, &key, state.store.pins()) {
+            Ok(verified) => Ok(Some(verified)),
+            Err(error) if error.downcast_ref::<NotPinned>().is_some() => Ok(None),
+            Err(error) => Err(error),
+        },
     }
 }
 
@@ -481,12 +489,12 @@ fn apply_and_record(
             "skipping an op too large for its kind ({} bytes)",
             envelope.ciphertext.len()
         );
-        state.store.insert_refused(envelope)?;
+        state.store.insert_refused(envelope, verified.hybrid_number)?;
         return Ok(Applied::default());
     }
     let applied = state.store.atomically(|store| {
         let mut applied = store.apply_permitted(verified, context)?;
-        store.insert_applied(envelope, true)?;
+        store.insert_applied(envelope, verified.hybrid_number, true)?;
         if applied.needs_rebuild {
             store.rebuild_views(context)?;
         }
@@ -503,7 +511,9 @@ fn apply_and_record(
         Ok(applied) => Ok(applied),
         Err(error) if error.downcast_ref::<RuleViolation>().is_some() => {
             warn!("skipping an op that breaks a rule: {error:#}");
-            state.store.insert_applied(envelope, true)?;
+            state
+                .store
+                .insert_applied(envelope, verified.hybrid_number, true)?;
             Ok(Applied::default())
         }
         Err(error) => Err(error),
@@ -541,6 +551,7 @@ mod tests {
 
     fn envelope(author: PublicKey, seq: u64) -> Envelope {
         Envelope {
+            format: crypto::OP_FORMAT,
             author,
             seq,
             epoch: 1,

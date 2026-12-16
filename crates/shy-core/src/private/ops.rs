@@ -4,12 +4,13 @@ use iroh::PublicKey;
 use serde::{Deserialize, Serialize};
 
 use super::crypto::{ChannelKey, Commitment};
-use crate::ops::{EntityId, MAX_STORED_NUMBER, Op};
+use crate::ops::{EntityId, MAX_STORED_NUMBER, Op, SignatureKind};
 
 /// Most wraps one grant may carry, so nobody can make every device try
 /// thousands of decryptions. With [`MAX_KEYS_PER_GRANT`], the largest grant
-/// fits in an op even with X-Wing's wraps of about 1.17 KB.
-pub const MAX_WRAPS_PER_GRANT: usize = 200;
+/// fits in an op even with X-Wing's wraps of about 1.17 KB, about 6 KB under
+/// the limit.
+pub const MAX_WRAPS_PER_GRANT: usize = 195;
 /// Most channel keys one grant may carry.
 pub const MAX_KEYS_PER_GRANT: usize = 512;
 /// Most members a private channel starts with.
@@ -263,6 +264,22 @@ impl PrivateOp {
     /// Whether it changes the channel's owner log: a creation or an owner op.
     pub fn is_owner_op(&self) -> bool {
         matches!(self, Self::Create { .. } | Self::Owner { .. })
+    }
+
+    /// The signature the sealed op carrying it must have: content takes the
+    /// kind of the op inside, everything else is hybrid.
+    pub fn signature_kind(&self) -> SignatureKind {
+        match self {
+            // The channel's rules let content delete only its author's own.
+            Self::Content(Op::Delete { .. }) => SignatureKind::Ed25519,
+            // A sealed op is never content; the channel's rules drop it.
+            Self::Content(op) => op.signature_kind().unwrap_or(SignatureKind::Hybrid),
+            Self::Create { .. }
+            | Self::Owner { .. }
+            | Self::OwnerDelete { .. }
+            | Self::Leave { .. }
+            | Self::Joined => SignatureKind::Hybrid,
+        }
     }
 }
 

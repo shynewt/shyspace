@@ -25,6 +25,11 @@ impl Store {
             .transpose()
     }
 
+    /// Looks up pins as checking a hybrid signature needs them.
+    pub fn pins(&self) -> impl Fn(&PublicKey, Scheme) -> Result<Option<[u8; 32]>> + '_ {
+        |member, scheme| self.signing_key_hash(member, scheme)
+    }
+
     /// Fails if `signer`'s Ed25519 key is already pinned to another key in
     /// its scheme.
     pub fn check_signing_key(&self, signer: &SignerId) -> Result<()> {

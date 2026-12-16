@@ -57,6 +57,7 @@ impl TestChannel {
                 author,
                 seq: self.seq,
                 epoch: 1,
+                hybrid_number: None,
                 body: OpBody {
                     lamport: self.seq,
                     timestamp_ms: self.seq as i64,

@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use super::support::*;
 use crate::{
-    crypto,
     ops::{Op, OpBody},
     transport::bucket::{
         BucketConfig, Connector, MAX_ACCESS_KEY_ID_CHARS, MAX_BUCKET_CHARS, MAX_REGION_CHARS,
@@ -56,7 +55,7 @@ async fn only_the_admin_changes_storage_settings() {
         },
     };
     admin
-        .receive(crypto::seal(&bob.inner.identity, &key, epoch, seq, &forged).unwrap())
+        .receive(seal_as(&bob.inner.identity, &key, epoch, seq, &forged).unwrap())
         .unwrap();
     assert_eq!(
         admin.storage_settings().unwrap().access_key_id,
@@ -75,7 +74,7 @@ async fn only_the_admin_changes_storage_settings() {
         },
     };
     admin
-        .receive(crypto::seal(&bob.inner.identity, &key, epoch, seq + 1, &next).unwrap())
+        .receive(seal_as(&bob.inner.identity, &key, epoch, seq + 1, &next).unwrap())
         .unwrap();
     assert!(
         admin

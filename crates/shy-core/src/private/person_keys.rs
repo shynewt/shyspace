@@ -125,6 +125,6 @@ fn person_key_maker(pair: SealingKeyPair, wraps: Vec<SecretsWrap>) -> OpMaker<'s
             public: pair.public,
         };
         store.put_sealing_secret(&kept, SecretKind::Person)?;
-        Ok(Op::PersonKey { public, wraps })
+        Ok(Op::PersonKey { public, wraps }.into())
     })
 }

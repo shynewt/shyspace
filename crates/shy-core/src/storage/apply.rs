@@ -75,6 +75,12 @@ impl Store {
         )? {
             return Err(rule_violation("this author may not make this change"));
         }
+        let required = self.required_signature(&verified.body.op, &verified.author, verified.epoch)?;
+        if required.is_some_and(|kind| kind != verified.signature_kind()) {
+            return Err(rule_violation(
+                "signed with the wrong kind of signature for what it does",
+            ));
+        }
         // Private content only travels sealed, checked by its channel's rules.
         if verified.body.op.named_ids().into_iter().any(is_private_id) {
             return Err(rule_violation("an ordinary op names a private id"));

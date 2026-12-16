@@ -97,6 +97,7 @@ mod tests {
             author,
             seq,
             epoch: 0,
+            hybrid_number: None,
             body: OpBody {
                 lamport,
                 timestamp_ms: 0,

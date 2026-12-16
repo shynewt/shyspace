@@ -19,7 +19,7 @@ use object_store::{
 
 use super::support::*;
 use crate::{
-    Networking, Workspace, crypto,
+    Networking, Workspace,
     ops::{Envelope, Op, OpBody, new_owned_id, now_ms},
     transport::bucket::Bucket,
     views::{AlertSubject, NotifyLevel, PendingAlert, PendingAlerts},
@@ -55,7 +55,7 @@ impl<'a> Backdated<'a> {
                 reply_to: None,
             },
         };
-        let envelope = crypto::seal(&self.author.inner.identity, &key, epoch, self.next_seq, &body).unwrap();
+        let envelope = seal_as(&self.author.inner.identity, &key, epoch, self.next_seq, &body).unwrap();
         self.next_seq += 1;
         envelope
     }

@@ -79,9 +79,11 @@ impl Workspace {
         if stored == *envelope || stored.ciphertext.is_empty() {
             return Ok(SecondLook::Settled(Vec::new()));
         }
+        // The new copy is judged first, so junk fails before the stored op
+        // (as large as an op gets, and signed hybrid maybe) is opened.
         let proof = postcard::to_stdvec(&ForkProof {
-            first: stored,
-            second: envelope.clone(),
+            first: envelope.clone(),
+            second: stored,
         })?;
         match judge(state, &author, seq, &proof)? {
             Verdict::Forked => {
@@ -358,7 +360,7 @@ fn judge(state: &State, author: &PublicKey, seq: u64, proof: &[u8]) -> Result<Ve
         match author_epoch_key(state, version)? {
             AuthorKey::Refused(reason) => return Ok(Verdict::Refused(reason)),
             AuthorKey::NotYet => missing_epoch = Some(version.epoch),
-            AuthorKey::Ready(key) => match crypto::signed_body(version, &key) {
+            AuthorKey::Ready(key) => match crypto::signed_body(version, &key, state.store.pins()) {
                 // The header the author signed holds the epoch, so a
                 // different epoch is a different version too.
                 Ok(body) => signed.push((version.epoch, body)),

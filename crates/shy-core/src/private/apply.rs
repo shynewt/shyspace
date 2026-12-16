@@ -281,6 +281,11 @@ impl Store {
             self.delete_waiting_sealed(&verified.author, verified.seq)?;
             return Ok(Some(Settled::Void));
         }
+        if body.op.signature_kind() != verified.signature_kind() {
+            warn!("skipping a private op signed with the wrong kind of signature for its kind");
+            self.delete_waiting_sealed(&verified.author, verified.seq)?;
+            return Ok(Some(Settled::Void));
+        }
         if !may_settle_now(self.settling.get(), &body.op) {
             return Ok(Some(Settled::Waiting));
         }
@@ -378,6 +383,7 @@ impl Store {
             author: verified.author,
             seq: verified.seq,
             epoch: verified.epoch,
+            hybrid_number: verified.hybrid_number,
             body: OpBody {
                 lamport: verified.body.lamport,
                 timestamp_ms: verified.body.timestamp_ms,

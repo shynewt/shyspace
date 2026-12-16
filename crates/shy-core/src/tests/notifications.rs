@@ -2,7 +2,7 @@
 
 use super::support::*;
 use crate::{
-    crypto, mentions,
+    mentions,
     ops::{Op, OpBody, new_owned_id, now_ms},
     views::{Change, NotifyLevel},
 };
@@ -81,7 +81,7 @@ async fn old_messages_caught_up_later_do_not_alert() {
     };
     let seq = bob.state().store.next_seq(&bob.me()).unwrap();
     admin
-        .receive(crypto::seal(&bob.inner.identity, &key, epoch, seq, &body).unwrap())
+        .receive(seal_as(&bob.inner.identity, &key, epoch, seq, &body).unwrap())
         .unwrap();
 
     assert!(alerted_texts(&mut changes).is_empty());

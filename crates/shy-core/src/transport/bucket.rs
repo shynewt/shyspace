@@ -1181,6 +1181,7 @@ mod tests {
         let bucket = Bucket::without_signing(store);
         let author = iroh::SecretKey::generate().public();
         let envelopes = vec![Envelope {
+            format: crate::crypto::OP_FORMAT,
             author,
             seq: 1,
             epoch: 1,
@@ -1636,6 +1637,7 @@ mod tests {
     fn a_long_run_splits_into_readable_segments_in_order() {
         let author = iroh::SecretKey::generate().public();
         let envelope = |seq| Envelope {
+            format: crate::crypto::OP_FORMAT,
             author,
             seq,
             epoch: 1,

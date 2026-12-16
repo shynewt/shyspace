@@ -247,7 +247,7 @@ impl Workspace {
         let verified = {
             let state = self.state();
             match author_epoch_key(&state, &settings)? {
-                AuthorKey::Ready(key) => crypto::open(&settings, &key)?,
+                AuthorKey::Ready(key) => crypto::open(&settings, &key, state.store.pins())?,
                 AuthorKey::NotYet => bail!("the storage settings are sealed for an epoch we haven't reached"),
                 AuthorKey::Refused(reason) => bail!(reason),
             }
@@ -508,7 +508,8 @@ fn settings_envelope(store: &Store, admin: &PublicKey, lamport: u64) -> Result<O
     let Some(key) = store.epoch_key(envelope.epoch)? else {
         return Ok(None);
     };
-    let verified = crypto::open(&envelope, &key).context("opening our copy of the storage settings")?;
+    let verified =
+        crypto::open(&envelope, &key, store.pins()).context("opening our copy of the storage settings")?;
     let is_those_settings =
         matches!(verified.body.op, Op::StorageSettings { .. }) && verified.body.lamport == lamport;
     Ok(is_those_settings.then_some(envelope))

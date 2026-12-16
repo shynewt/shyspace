@@ -4,8 +4,9 @@
 use super::{forged_ops::claim_op, support::*};
 use crate::{
     Workspace,
+    ops::{Op, SignatureKind},
     private::ops::{DeviceCut, OwnerChange, PrivateOp},
-    storage::Ending,
+    storage::{Ending, WaitingSealed},
     transport::bucket::Bucket,
 };
 
@@ -213,6 +214,46 @@ async fn a_claim_waits_until_the_removed_owner_s_last_ops_arrive() {
     for envelope in last_words {
         dave.receive(envelope).unwrap();
     }
+
+    assert_eq!(owner_seen_by(&dave, &channel), Some(carol.me()));
+}
+
+/// An owner op signed with Ed25519 alone can never take its position, so
+/// while it waits it doesn't hold a claim back. Bob's waits on Dave matched
+/// to the channel but not yet retried, as it does between a key arriving
+/// and the retry that voids it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_owner_op_of_the_wrong_kind_doesnt_hold_a_claim_back() {
+    let (_root, _bucket, [admin, bob, carol, dave], channel) = bobs_channel().await;
+    let key = newest_key(&dave, &channel);
+    let position = next_position(&dave, &channel);
+    let wrong_kind = Forger::new(&bob)
+        .signing_as(SignatureKind::Ed25519)
+        .seal_private(&key, claim_op(position));
+    admin.receive(wrong_kind.clone()).unwrap();
+    admin.remove_member(&bob.my_id()).await.unwrap();
+    sync_all(&[&admin, &dave]).await;
+    {
+        let store = &dave.state().store;
+        store.insert_applied(&wrong_kind, None, true).unwrap();
+        let Op::Sealed { payload } = store.stored_op(&bob.me(), wrong_kind.seq).unwrap().body.op else {
+            panic!("Bob's op is sealed");
+        };
+        store
+            .put_waiting_sealed(&WaitingSealed {
+                author: bob.me(),
+                seq: wrong_kind.seq,
+                hint: payload.hint,
+                channel: Some(channel.clone()),
+            })
+            .unwrap();
+    }
+    let (epoch, epoch_key) = current_key(&admin);
+    let claim = Forger::new(&carol)
+        .in_epoch_with(epoch, epoch_key)
+        .seal_private(&key, claim_op(position));
+
+    dave.receive(claim).unwrap();
 
     assert_eq!(owner_seen_by(&dave, &channel), Some(carol.me()));
 }

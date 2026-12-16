@@ -156,7 +156,8 @@ impl Store {
     }
 
     /// A waiting op of `channel`, opened with its keys, if one of them opens
-    /// it and it's a kind this version knows.
+    /// it, it's a kind this version knows, and it isn't void wherever it's
+    /// judged.
     fn open_waiting(
         &self,
         channel: &str,
@@ -164,7 +165,8 @@ impl Store {
         seq: u64,
         context: ApplyContext<'_>,
     ) -> Result<Option<PrivateBody>> {
-        let Op::Sealed { payload } = self.stored_op(author, seq)?.body.op else {
+        let stored = self.stored_op(author, seq)?;
+        let Op::Sealed { payload } = &stored.body.op else {
             bail!("a waiting sealed op isn't sealed");
         };
         let slot = Slot {
@@ -176,11 +178,12 @@ impl Store {
             if key_hint(key.labeled(), slot)? != payload.hint {
                 continue;
             }
-            if let Ok(plaintext) = open(key.labeled(), slot, &payload) {
-                // One with impossible numbers is void wherever it's judged.
+            if let Ok(plaintext) = open(key.labeled(), slot, payload) {
                 return Ok(postcard::from_bytes::<PrivateBody>(&plaintext)
                     .ok()
-                    .filter(PrivateBody::has_storable_numbers));
+                    .filter(|body| {
+                        body.has_storable_numbers() && body.op.signature_kind() == stored.signature_kind()
+                    }));
             }
         }
         Ok(None)

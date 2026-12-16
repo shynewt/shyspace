@@ -117,6 +117,10 @@ impl SigningKeys {
         })
     }
 
+    pub fn public(&self) -> PublicKey {
+        self.ed25519.public()
+    }
+
     pub fn signer_id(&self) -> SignerId {
         SignerId {
             ed25519: self.ed25519.public(),
@@ -127,6 +131,12 @@ impl SigningKeys {
 
     fn ml_dsa_public(&self) -> &[u8] {
         self.ml_dsa.public_key().as_ref()
+    }
+
+    /// Signs `message` with the Ed25519 key alone, as the ops written many
+    /// times a day are: no proof against someone who can forge Ed25519.
+    pub fn sign_ed25519_alone(&self, message: &[u8]) -> Signature {
+        self.ed25519.sign(message)
     }
 
     /// Signs `message` for `purpose`, the place it is checked.
@@ -301,6 +311,7 @@ pub enum Purpose {
     Commit,
     DeviceAcceptance,
     DeviceVoucher,
+    Op,
     #[cfg(test)]
     Test,
     #[cfg(test)]
@@ -316,6 +327,7 @@ impl Purpose {
             Self::Commit => "shyspace commit signature v1",
             Self::DeviceAcceptance => "shyspace device acceptance signature v1",
             Self::DeviceVoucher => "shyspace device voucher signature v1",
+            Self::Op => "shyspace op signature v1",
             #[cfg(test)]
             Self::Test => "test purpose",
             #[cfg(test)]

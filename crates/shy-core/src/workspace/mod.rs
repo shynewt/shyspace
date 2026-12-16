@@ -28,7 +28,7 @@ mod sections;
 mod sent;
 mod storage;
 
-pub(crate) use actions::{EpochMoved, OpMaker};
+pub(crate) use actions::{EpochMoved, MadeOp, OpMaker};
 pub use device_linking::{CheckAfterRestart, CheckOnNewDevice, DeviceLinking, LinkRefused, ResumedLink};
 pub use enrollment::{DeviceEnrollment, DeviceLink, DeviceRequest};
 pub use files::{FileSource, NewFile};

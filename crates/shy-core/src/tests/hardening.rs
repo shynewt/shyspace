@@ -25,7 +25,7 @@ use crate::{
         commit::{self, FrozenAuthor},
         device::{BoundFreeze, CarriedCertificate, DEVICE_RULES, DeviceCertificate, DeviceRecord},
     },
-    ops::{Envelope, Op, OpBody, now_ms},
+    ops::{Envelope, Op, OpBody, SignatureKind, now_ms},
     signing::{HybridSignature, Purpose, SigningKeys},
     storage::DeviceSource,
     transport::bucket::{Bucket, parse_segment_name, segment_name_for},
@@ -50,7 +50,7 @@ async fn rejects_ops_from_non_members_even_with_the_key() {
     let (epoch, key) = current_key(&admin);
     let outsider = SecretKey::generate();
     let page = admin.pages().unwrap()[0].id.clone();
-    let forged = crypto::seal(&outsider, &key, epoch, 1, &rename(10_000, &page, "pwned")).unwrap();
+    let forged = seal_as(&outsider, &key, epoch, 1, &rename(10_000, &page, "pwned")).unwrap();
     assert!(admin.receive(forged).is_err());
     assert_eq!(admin.pages().unwrap()[0].title, "Getting started");
 }
@@ -61,7 +61,7 @@ async fn rejects_implausible_lamport_jumps() {
     let (epoch, key) = current_key(&bob);
     let page = admin.pages().unwrap()[0].id.clone();
     let seq = bob.state().store.next_seq(&bob.me()).unwrap();
-    let forged = crypto::seal(
+    let forged = seal_as(
         &bob.inner.identity,
         &key,
         epoch,
@@ -86,6 +86,7 @@ async fn junk_in_an_ops_slot_does_not_shadow_the_real_op() {
     let next_seq = bob.state().store.next_seq(&bob.me()).unwrap();
     let (epoch, _) = current_key(&bob);
     let junk = Envelope {
+        format: crate::crypto::OP_FORMAT,
         author: bob.me(),
         seq: next_seq,
         epoch,
@@ -167,7 +168,7 @@ async fn members_cannot_hijack_each_others_messages() {
             reply_to: None,
         },
     };
-    let forged = crypto::seal(&bob.inner.identity, &key, epoch, seq, &body).unwrap();
+    let forged = seal_as(&bob.inner.identity, &key, epoch, seq, &body).unwrap();
     admin.receive(forged).unwrap(); // skipped as unappliable, never applied
     let message = admin
         .messages(&general, None, 50)
@@ -228,7 +229,7 @@ async fn a_backdated_edit_from_before_the_device_was_linked_counts_nowhere() {
         },
     };
     let seq = phone.state().store.next_seq(&phone.me()).unwrap();
-    let backdated = crypto::seal(&phone.inner.identity, &old_key, old_epoch, seq, &body).unwrap();
+    let backdated = seal_as(&phone.inner.identity, &old_key, old_epoch, seq, &body).unwrap();
 
     // Carol hears it before and after she learns of the link; the phone
     // wasn't a member then, so it is refused either way.
@@ -305,6 +306,7 @@ async fn parked_junk_cannot_break_our_own_sequence() {
     let general = channel_id(&bob, "general");
     let (epoch, _) = current_key(&bob);
     let parked = |seq| Envelope {
+        format: crate::crypto::OP_FORMAT,
         author: bob.me(),
         seq,
         epoch: epoch + 1,
@@ -359,6 +361,7 @@ async fn pending_ops_are_capped() {
     let (epoch, _) = current_key(&admin);
     for seq in 0..2_100u64 {
         let junk = Envelope {
+            format: crate::crypto::OP_FORMAT,
             author: bob.me(),
             seq: 1_000_000 + seq,
             epoch: epoch + 1,
@@ -368,6 +371,24 @@ async fn pending_ops_are_capped() {
         admin.receive(junk).unwrap();
     }
     assert_eq!(admin.state().store.pending().unwrap().len(), 2_000);
+    for seq in 0..2_100u64 {
+        let hint = in_a_newer_format(Envelope {
+            format: crate::crypto::OP_FORMAT,
+            author: bob.me(),
+            seq: 2_000_000 + seq,
+            epoch,
+            nonce: [0; 24],
+            ciphertext: vec![],
+        });
+        admin.receive(hint).unwrap();
+    }
+    let pending = admin.state().store.pending().unwrap();
+    assert_eq!(pending.len(), 2_000);
+    assert!(
+        pending
+            .iter()
+            .all(|parked| parked.format > crate::crypto::OP_FORMAT)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -397,7 +418,7 @@ async fn removed_members_cannot_backdate_ops_with_old_keys() {
             reply_to: None,
         },
     };
-    let forged = crypto::seal(&bob.inner.identity, &old_key, old_epoch, next_seq, &body).unwrap();
+    let forged = seal_as(&bob.inner.identity, &old_key, old_epoch, next_seq, &body).unwrap();
     for member in [&admin, &carol, &dave] {
         assert!(member.receive(forged.clone()).is_err());
         let texts: Vec<_> = member
@@ -594,6 +615,204 @@ async fn malformed_sealing_keys_from_others_are_skipped() {
     assert!(texts_in(&admin, &general).contains(&"still heard".to_string()));
 }
 
+/// Someone who can forge Ed25519 signs Bob's next key op with it alone,
+/// announcing a sealing key of their own. A key op needs Bob's hybrid
+/// signature, so it is refused unstored, and Bob's real one still takes
+/// its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_op_signed_with_ed25519_alone_is_refused_and_the_real_one_applies() {
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    let forgers_key = crate::private::crypto::new_sealing_key_pair().unwrap().public;
+    let bobs_key = crate::private::crypto::new_sealing_key_pair().unwrap().public;
+    let stripped = Forger::new(&bob)
+        .signing_as(SignatureKind::Ed25519)
+        .seal(Op::SealingKey { public: forgers_key });
+    let seq = stripped.seq;
+
+    let refused = admin.receive(stripped).unwrap_err();
+
+    assert!(refused.is::<crypto::WrongSignatureKind>(), "{refused:#}");
+    let state = admin.state();
+    assert!(!state.store.is_applied(&bob.me(), seq).unwrap());
+    assert!(
+        state
+            .store
+            .pending()
+            .unwrap()
+            .iter()
+            .all(|parked| parked.author != bob.me())
+    );
+    drop(state);
+    admin
+        .receive(Forger::new(&bob).seal(Op::SealingKey {
+            public: bobs_key.clone(),
+        }))
+        .unwrap();
+    assert_eq!(
+        admin.state().store.sealing_key_of(&bob.me()).unwrap(),
+        Some(bobs_key)
+    );
+}
+
+/// A hybrid op whose author has no pin here yet waits, as one whose epoch
+/// key hasn't come does, and applies once the pin arrives.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hybrid_op_waits_for_its_authors_pin() {
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    let general = channel_id(&admin, "general");
+    let rename = Forger::new(&bob).seal(Op::ChannelRename {
+        id: general.clone(),
+        name: "renamed".into(),
+    });
+    admin.state().store.execute_for_test(&format!(
+        "DELETE FROM member_signing_keys WHERE member = x'{}'",
+        hex::encode(bob.me().as_bytes())
+    ));
+
+    admin.receive(rename).unwrap();
+    assert_eq!(admin.state().store.pending().unwrap().len(), 1, "waits");
+    admin
+        .state()
+        .store
+        .pin_signing_key(&signer_of(&bob.inner.identity))
+        .unwrap();
+    admin.sync().await;
+
+    let name = admin
+        .channels()
+        .unwrap()
+        .into_iter()
+        .find(|listed| listed.id == general)
+        .unwrap()
+        .name;
+    assert_eq!(name, "renamed");
+}
+
+/// Hybrid unless frequent, both ways. Bob signs another message for the
+/// place of his first, hybrid, as if a hybrid op could win a place: it is
+/// refused and the first stays. A delete must suit whose item it removes:
+/// Bob's of his own signed hybrid, or the admin's of Bob's with Ed25519
+/// alone, removes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_kind_must_carry_the_signature_it_needs() {
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    let general = channel_id(&admin, "general");
+    bob.send_message(&general, "the first", None).unwrap();
+    sync_all(&[&admin, &bob]).await;
+    let first = bob.state().store.last_seq(&bob.me()).unwrap();
+    let bobs_message = admin.messages(&general, None, 50).unwrap()[0].id.clone();
+    let mut second = Forger::new(&bob).signing_as(SignatureKind::Hybrid);
+    second.next_seq = first;
+    let second = second.seal(Op::Message {
+        id: crate::ops::new_owned_id(&bob.me()),
+        channel: general.clone(),
+        text: "the second".into(),
+        reply_to: None,
+    });
+
+    assert!(admin.receive(second).is_err());
+    assert!(!admin.state().store.is_forked(&bob.me(), first).unwrap());
+    let deletes = [
+        Forger::new(&bob)
+            .signing_as(SignatureKind::Hybrid)
+            .seal(Op::Delete {
+                id: bobs_message.clone(),
+            }),
+        Forger::new(&admin)
+            .signing_as(SignatureKind::Ed25519)
+            .seal(Op::Delete { id: bobs_message }),
+    ];
+    for member in [&admin, &bob] {
+        for delete in &deletes {
+            member.receive(delete.clone()).unwrap();
+        }
+    }
+    for member in [&admin, &bob] {
+        assert_eq!(texts_in(member, &general), ["the first"]);
+    }
+}
+
+/// A removed member's hybrid ops keep verifying under the pin every member
+/// holds, so a newcomer reading their log counts their grant; a copy
+/// signed with another ML-DSA key, or with Ed25519 alone, proves nothing
+/// against it, as a fork or otherwise.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_members_hybrid_op_verifies_for_a_newcomer_and_a_forged_one_does_not() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    bob.create_private_channel("plans", &[admin.my_id()]).unwrap();
+    sync_all(&[&admin, &bob]).await;
+    let last_seq = bob.state().store.last_seq(&bob.me()).unwrap();
+    let grant_seq = (1..=last_seq)
+        .find(|seq| {
+            let op = bob.state().store.stored_op(&bob.me(), *seq).unwrap();
+            matches!(op.body.op, Op::KeyGrant { .. })
+        })
+        .unwrap();
+    admin.remove_member(&bob.my_id()).await.unwrap();
+    let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+    sync_all(&[&admin, &carol]).await;
+
+    let read = carol.state().store.stored_op(&bob.me(), grant_seq).unwrap();
+    assert!(read.hybrid_number.is_some());
+    carol.state().store.rebuild_views(carol.apply_context()).unwrap();
+    assert!(carol.state().store.stored_op(&bob.me(), grant_seq).is_ok());
+
+    let real = carol
+        .state()
+        .store
+        .envelopes_between(&bob.me(), grant_seq, grant_seq)
+        .unwrap()
+        .remove(0);
+    let epoch_key = carol.state().store.epoch_key(real.epoch).unwrap().unwrap();
+    let body = OpBody {
+        lamport: read.body.lamport + 1,
+        ..read.body
+    };
+    let forged = SigningKeys::forged(&bob.inner.identity, &SecretKey::generate());
+    for (keys, hybrid_number) in [(&forged, Some(1)), (&forged, None)] {
+        let copy = crypto::seal(keys, &epoch_key, real.epoch, grant_seq, hybrid_number, &body).unwrap();
+        assert!(carol.receive(copy).is_err());
+    }
+    assert!(!carol.state().store.is_forked(&bob.me(), grant_seq).unwrap());
+}
+
+/// A version that couldn't judge an op's kind (one added later) kept it in
+/// the log; once a newer version rebuilds, it may turn out signed wrong for
+/// its kind. It counts for nothing, and the rebuild finishes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stored_op_signed_wrong_for_its_kind_counts_for_nothing_on_rebuild() {
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    let general = channel_id(&admin, "general");
+    let mut forger = Forger::new(&bob).signing_as(SignatureKind::Ed25519);
+    let rename = forger.seal(Op::ChannelRename {
+        id: general.clone(),
+        name: "renamed".into(),
+    });
+    admin.state().store.insert_applied(&rename, None, true).unwrap();
+
+    admin.state().store.rebuild_views(admin.apply_context()).unwrap();
+
+    let name = |member: &Workspace| {
+        member
+            .channels()
+            .unwrap()
+            .into_iter()
+            .find(|listed| listed.id == general)
+            .unwrap()
+            .name
+    };
+    assert_eq!(name(&admin), "general");
+    admin
+        .receive(forger.seal(Op::Message {
+            id: crate::ops::new_owned_id(&bob.me()),
+            channel: general.clone(),
+            text: "after it".into(),
+            reply_to: None,
+        }))
+        .unwrap();
+    assert!(texts_in(&admin, &general).contains(&"after it".to_string()));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn ordinary_ops_cannot_reach_private_ids() {
     use crate::private::ids::{new_private_message_id, private_channel_id};
@@ -730,7 +949,7 @@ async fn gaps_in_a_log_cannot_be_filled_after_removal() {
         },
     };
     // Before removal, Bob publishes far ahead, leaving a gap to fill later.
-    let far_ahead = crypto::seal(
+    let far_ahead = seal_as(
         &bob.inner.identity,
         &key,
         epoch,
@@ -741,7 +960,7 @@ async fn gaps_in_a_log_cannot_be_filled_after_removal() {
     admin.receive(far_ahead).unwrap();
 
     admin.remove_member(&bob.my_id()).await.unwrap();
-    let in_gap = crypto::seal(
+    let in_gap = seal_as(
         &bob.inner.identity,
         &key,
         epoch,
@@ -787,8 +1006,8 @@ async fn an_op_that_cannot_apply_does_not_block_later_ones() {
     };
     let claims_admins_id = message(crate::ops::new_owned_id(&admin.me()), "bad");
     let good = message(crate::ops::new_owned_id(&bob.me()), "good after bad");
-    let bad = crypto::seal(&bob.inner.identity, &key, epoch, seq, &claims_admins_id).unwrap();
-    let next = crypto::seal(&bob.inner.identity, &key, epoch, seq + 1, &good).unwrap();
+    let bad = seal_as(&bob.inner.identity, &key, epoch, seq, &claims_admins_id).unwrap();
+    let next = seal_as(&bob.inner.identity, &key, epoch, seq + 1, &good).unwrap();
 
     admin.receive(next).unwrap();
     admin.receive(bad).unwrap();
@@ -811,8 +1030,6 @@ async fn forged_edits_and_deletes_of_someone_elses_content_are_skipped() {
     let page = admin.create_page("Plans", None).unwrap();
     sync_all(&[&admin, &bob]).await;
 
-    let (epoch, key) = current_key(&bob);
-    let first_seq = bob.state().store.next_seq(&bob.me()).unwrap();
     let forgeries = [
         Op::MessageEdit {
             id: message.clone(),
@@ -822,16 +1039,9 @@ async fn forged_edits_and_deletes_of_someone_elses_content_are_skipped() {
         Op::Delete { id: general.clone() },
         Op::Delete { id: page.clone() },
     ];
-    for (offset, op) in forgeries.into_iter().enumerate() {
-        let body = OpBody {
-            lamport: 9_000 + offset as u64,
-            timestamp_ms: 0,
-            op,
-        };
-        let seq = first_seq + offset as u64;
-        admin
-            .receive(crypto::seal(&bob.inner.identity, &key, epoch, seq, &body).unwrap())
-            .unwrap();
+    let mut forger = Forger::new(&bob);
+    for op in forgeries {
+        admin.receive(forger.seal(op)).unwrap();
     }
     admin.sync().await;
 
@@ -917,7 +1127,7 @@ async fn channel_names_from_others_must_be_plain_and_short() {
         };
         let seq = first_seq + offset as u64;
         admin
-            .receive(crypto::seal(&bob.inner.identity, &key, epoch, seq, &body).unwrap())
+            .receive(seal_as(&bob.inner.identity, &key, epoch, seq, &body).unwrap())
             .unwrap();
     }
 
@@ -947,9 +1157,10 @@ async fn ops_from_a_newer_version_wait_instead_of_being_dropped() {
     let general = channel_id(&admin, "general");
     let (epoch, key) = current_key(&bob);
     let seq = bob.state().store.next_seq(&bob.me()).unwrap();
-    // An op body in a format this version doesn't know.
-    let unknown_format = postcard::to_stdvec(&(crypto::OP_FORMAT + 1, "a new kind of change")).unwrap();
-    let from_the_future = crypto::seal_bytes(&bob.inner.identity, &key, epoch, seq, unknown_format).unwrap();
+    // An op in a format this version doesn't know.
+    let change = postcard::to_stdvec("a new kind of change").unwrap();
+    let from_the_future =
+        in_a_newer_format(seal_bytes_as(&bob.inner.identity, &key, epoch, seq, change).unwrap());
     let next = OpBody {
         lamport: 9_001,
         timestamp_ms: 0,
@@ -960,7 +1171,7 @@ async fn ops_from_a_newer_version_wait_instead_of_being_dropped() {
             reply_to: None,
         },
     };
-    let next = crypto::seal(&bob.inner.identity, &key, epoch, seq + 1, &next).unwrap();
+    let next = seal_as(&bob.inner.identity, &key, epoch, seq + 1, &next).unwrap();
 
     admin.receive(from_the_future).unwrap();
     admin.receive(next).unwrap();
@@ -992,7 +1203,7 @@ async fn signed_junk_in_our_format_is_skipped_not_announced() {
     let general = channel_id(&admin, "general");
     let (epoch, key) = current_key(&bob);
     let next = bob.state().store.next_seq(&bob.me()).unwrap();
-    let junk = postcard::to_stdvec(&(crypto::OP_FORMAT, "not an op")).unwrap();
+    let junk = postcard::to_stdvec("not an op").unwrap();
     let after = OpBody {
         lamport: 9_001,
         timestamp_ms: 0,
@@ -1005,10 +1216,10 @@ async fn signed_junk_in_our_format_is_skipped_not_announced() {
     };
 
     admin
-        .receive(crypto::seal_bytes(&bob.inner.identity, &key, epoch, next, junk).unwrap())
+        .receive(seal_bytes_as(&bob.inner.identity, &key, epoch, next, junk).unwrap())
         .unwrap();
     admin
-        .receive(crypto::seal(&bob.inner.identity, &key, epoch, next + 1, &after).unwrap())
+        .receive(seal_as(&bob.inner.identity, &key, epoch, next + 1, &after).unwrap())
         .unwrap();
     admin.sync().await;
 
@@ -1028,9 +1239,11 @@ async fn an_unreadable_op_far_ahead_raises_no_update_alarm() {
     let (_root, _bucket, admin, bob) = admin_and_bob().await;
     let (epoch, key) = current_key(&bob);
     let far_ahead = bob.state().store.next_seq(&bob.me()).unwrap() + 500;
-    let junk = postcard::to_stdvec(&(crypto::OP_FORMAT + 1, "a new kind of change")).unwrap();
+    let change = postcard::to_stdvec("a new kind of change").unwrap();
     admin
-        .receive(crypto::seal_bytes(&bob.inner.identity, &key, epoch, far_ahead, junk).unwrap())
+        .receive(in_a_newer_format(
+            seal_bytes_as(&bob.inner.identity, &key, epoch, far_ahead, change).unwrap(),
+        ))
         .unwrap();
     admin.sync().await;
 
@@ -1038,6 +1251,48 @@ async fn an_unreadable_op_far_ahead_raises_no_update_alarm() {
     assert!(!status.needs_update);
     assert!(status.needs_update_from.is_empty());
     assert_eq!(status.error, None, "sync still reports success");
+}
+
+/// Anyone holding the bucket's keys can put a newer format in front of
+/// junk, and nothing in it can be checked. It is only a hint: it may ask
+/// for an update, but never takes Bob's place in his log or counts toward
+/// a fork, and his real op still applies there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fake_op_in_a_newer_format_never_takes_a_place_or_makes_a_fork() {
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    let general = channel_id(&admin, "general");
+    let mut forger = Forger::new(&bob);
+    let real = forger.seal(Op::Message {
+        id: crate::ops::new_owned_id(&bob.me()),
+        channel: general.clone(),
+        text: "the real one".into(),
+        reply_to: None,
+    });
+    let fake = in_a_newer_format(Envelope {
+        ciphertext: b"anything at all".to_vec(),
+        ..real.clone()
+    });
+
+    admin.receive(fake.clone()).unwrap();
+    admin.sync().await;
+    assert_eq!(admin.status().needs_update_from, [bob.my_id()], "a hint");
+    admin.receive(real.clone()).unwrap();
+    admin.sync().await;
+    assert!(admin.receive(fake).is_err(), "arriving again");
+    admin.sync().await;
+
+    assert!(texts_in(&admin, &general).contains(&"the real one".to_string()));
+    assert!(!admin.state().store.is_forked(&bob.me(), real.seq).unwrap());
+    assert!(!admin.status().needs_update, "the hint went with its place");
+    admin
+        .receive(forger.seal(Op::Message {
+            id: crate::ops::new_owned_id(&bob.me()),
+            channel: general.clone(),
+            text: "after".into(),
+            reply_to: None,
+        }))
+        .unwrap();
+    assert!(texts_in(&admin, &general).contains(&"after".to_string()));
 }
 
 /// Anyone with the bucket keys can put objects among someone's segments: junk
@@ -1095,6 +1350,7 @@ async fn forged_segment_headers_cannot_move_where_reading_resumes() {
             true => (next_seq + 100, epoch + 1),
         };
         let forged = vec![Envelope {
+            format: crate::crypto::OP_FORMAT,
             author: bob.me(),
             seq,
             epoch,
@@ -1472,7 +1728,7 @@ async fn channels_created_with_names_that_break_the_rule_are_skipped() {
         };
         let seq = first_seq + offset as u64;
         admin
-            .receive(crypto::seal(&bob.inner.identity, &key, epoch, seq, &body).unwrap())
+            .receive(seal_as(&bob.inner.identity, &key, epoch, seq, &body).unwrap())
             .unwrap();
     }
 
@@ -1527,7 +1783,7 @@ async fn statuses_from_others_are_bounded() {
         },
     };
     admin
-        .receive(crypto::seal(&bob.inner.identity, &key, epoch, seq, &body).unwrap())
+        .receive(seal_as(&bob.inner.identity, &key, epoch, seq, &body).unwrap())
         .unwrap();
     assert!(
         admin
@@ -1614,7 +1870,7 @@ async fn statuses_cannot_hide_or_reorder_text() {
         },
     };
     admin
-        .receive(crypto::seal(&bob.inner.identity, &key, epoch, seq, &body).unwrap())
+        .receive(seal_as(&bob.inner.identity, &key, epoch, seq, &body).unwrap())
         .unwrap();
     let status = admin
         .members()
@@ -2381,9 +2637,11 @@ async fn the_update_notice_clears_once_its_source_is_removed() {
     let (_root, _bucket, admin, bob) = admin_and_bob().await;
     let (epoch, key) = current_key(&bob);
     let next = bob.state().store.next_seq(&bob.me()).unwrap();
-    let newer = postcard::to_stdvec(&(crypto::OP_FORMAT + 1, "a new kind of change")).unwrap();
+    let change = postcard::to_stdvec("a new kind of change").unwrap();
     admin
-        .receive(crypto::seal_bytes(&bob.inner.identity, &key, epoch, next, newer).unwrap())
+        .receive(in_a_newer_format(
+            seal_bytes_as(&bob.inner.identity, &key, epoch, next, change).unwrap(),
+        ))
         .unwrap();
     admin.sync().await;
     assert_eq!(admin.status().needs_update_from, [bob.my_id()]);
@@ -2554,7 +2812,7 @@ async fn extreme_times_from_others_cause_no_overflow() {
         },
     };
     admin
-        .receive(crypto::seal(&bob.inner.identity, &key, epoch, seq, &from_the_start_of_time).unwrap())
+        .receive(seal_as(&bob.inner.identity, &key, epoch, seq, &from_the_start_of_time).unwrap())
         .unwrap();
     assert!(texts_in(&admin, &general).contains(&"very old news".to_string()));
 }
@@ -2651,7 +2909,7 @@ async fn claimed_times_cant_date_a_message_ahead_or_reorder_lists() {
             timestamp_ms,
             op,
         };
-        let envelope = crypto::seal(&bob.inner.identity, &key, epoch, seq, &body).unwrap();
+        let envelope = seal_as(&bob.inner.identity, &key, epoch, seq, &body).unwrap();
         seq += 1;
         envelope
     };
@@ -2869,7 +3127,7 @@ async fn members_cannot_write_under_another_editors_client_id() {
 
     // A rebuild judges them the same way, even kept whole in the log.
     for envelope in [&with_her_nonce, &with_his_nonce] {
-        admin.state().store.insert_applied(envelope, true).unwrap();
+        admin.state().store.insert_applied(envelope, None, true).unwrap();
     }
     admin.state().store.rebuild_views(admin.apply_context()).unwrap();
     assert_eq!(admin.page_text(&page).unwrap(), text);
@@ -3921,15 +4179,15 @@ async fn junk_kept_waiting_or_without_a_clock_is_skipped_too() {
             },
         };
         let junk = match is_kept_waiting {
-            true => crypto::seal_bytes(
+            true => seal_bytes_as(
                 &bob.inner.identity,
                 &key,
                 epoch,
                 next,
-                postcard::to_stdvec(&(crypto::OP_FORMAT, "not an op")).unwrap(),
+                postcard::to_stdvec("not an op").unwrap(),
             )
             .unwrap(),
-            false => crypto::seal(&bob.inner.identity, &key, epoch, next, &without_a_clock).unwrap(),
+            false => seal_as(&bob.inner.identity, &key, epoch, next, &without_a_clock).unwrap(),
         };
         let after = OpBody {
             lamport: 9_001,
@@ -3947,7 +4205,7 @@ async fn junk_kept_waiting_or_without_a_clock_is_skipped_too() {
             admin.receive(junk).unwrap();
         }
         admin
-            .receive(crypto::seal(&bob.inner.identity, &key, epoch, next + 1, &after).unwrap())
+            .receive(seal_as(&bob.inner.identity, &key, epoch, next + 1, &after).unwrap())
             .unwrap();
         admin.sync().await;
         admin.sync().await;
@@ -4091,6 +4349,7 @@ async fn a_forged_parked_op_doesnt_make_gap_repair_fetch_junk_again() {
     let epoch = admin.state().mls.epoch().unwrap();
     admin
         .receive(Envelope {
+            format: crate::crypto::OP_FORMAT,
             author: bob.me(),
             seq: held + 500,
             epoch: epoch + 1,
@@ -5176,7 +5435,11 @@ async fn a_look_kept_as_unreadable_applies_after_updating() {
         .clone();
     // What v0.1.0 does with an op it can't read: kept, never applied; and
     // the view rules it recorded.
-    bob.state().store.insert_applied(&look, true).unwrap();
+    let look_number = admin.state().store.next_hybrid_number(&admin.me()).unwrap() - 1;
+    bob.state()
+        .store
+        .insert_applied(&look, Some(look_number), true)
+        .unwrap();
     bob.state().store.set_meta(VIEW_RULES_META, &[1]).unwrap();
     assert_eq!(
         bob.workspace_look().unwrap(),
@@ -6763,7 +7026,7 @@ async fn a_message_never_shows_under_another_persons_id_without_a_counted_record
             reply_to: None,
         },
     };
-    let from_phone = crypto::seal(&phone, &key, epoch, 1, &body).unwrap();
+    let from_phone = seal_as(&phone, &key, epoch, 1, &body).unwrap();
     let unread_in_general = |member: &Workspace| {
         member
             .channels()
@@ -8946,6 +9209,67 @@ async fn the_admin_keeps_its_saved_commit_in_its_next_slot() {
     assert_eq!(epoch_of(&bob), from_epoch + 1);
 }
 
+/// Junk copies of an op this device already applied fail on their own: the
+/// stored op, a large hybrid one maybe, is never opened for them.
+#[tokio::test(flavor = "multi_thread")]
+async fn junk_copies_of_an_applied_op_never_open_the_stored_one() {
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    let general = channel_id(&admin, "general");
+    let rename = Forger::new(&bob).seal(Op::ChannelRename {
+        id: general,
+        name: "renamed".into(),
+    });
+    admin.receive(rename.clone()).unwrap();
+    let opened_before = crypto::OPENED.with(std::cell::Cell::get);
+
+    let copies: u8 = 3;
+    for byte in 0..copies {
+        let junk = Envelope {
+            ciphertext: vec![byte; rename.ciphertext.len()],
+            ..rename.clone()
+        };
+        assert!(admin.receive(junk).is_err());
+    }
+
+    let opened = crypto::OPENED.with(std::cell::Cell::get) - opened_before;
+    assert_eq!(opened, usize::from(copies), "only the copies");
+}
+
+/// Anyone who can write the bucket can put an envelope in the admin's log
+/// whose clear header claims a newer format, with nothing behind it. Past
+/// the admin's next change it proves nothing, so a restore goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newer_format_claim_far_ahead_in_the_admins_log_doesnt_stop_a_restore() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let kit = admin.recovery_kit().await.unwrap();
+    let general = channel_id(&admin, "general");
+    sync_all(&[&admin, &bob]).await;
+    let mut forger = Forger::new(&admin);
+    forger.next_seq += 5;
+    let real = forger.seal(Op::Message {
+        id: crate::ops::new_owned_id(&admin.me()),
+        channel: general,
+        text: "never sent".into(),
+        reply_to: None,
+    });
+    let planted = in_a_newer_format(Envelope {
+        ciphertext: b"anything at all".to_vec(),
+        ..real
+    });
+    bucket.put_segment(&[planted]).await.unwrap();
+    drop(admin);
+
+    let restored = Workspace::restore_with(
+        &data_dir(&root.path().join("ada-restored")),
+        &kit,
+        connector(&bucket),
+        Networking::Offline,
+    )
+    .await;
+
+    assert!(restored.is_ok(), "{:#}", restored.err().unwrap());
+}
+
 /// The admin's lost device may have run a newer version and committed in
 /// its format. This version can't tell that from a fake, and restoring past
 /// it would commit into a slot members already followed (and clear it), so
@@ -9673,7 +9997,7 @@ async fn a_removed_device_added_again_stays_frozen() {
             reply_to: None,
         },
     };
-    let _ = carol.receive(crypto::seal(&phone_key, &key, epoch, frozen_at + 1, &body).unwrap());
+    let _ = carol.receive(seal_as(&phone_key, &key, epoch, frozen_at + 1, &body).unwrap());
     assert!(!shows(&carol, &general, "back again"));
 }
 
@@ -10166,7 +10490,7 @@ async fn a_backdated_edit_through_a_padded_history_is_judged_as_of_its_epoch() {
         },
     };
 
-    let _ = dave.receive(crypto::seal(&phone.inner.identity, &old_key, before_link, seq, &body).unwrap());
+    let _ = dave.receive(seal_as(&phone.inner.identity, &old_key, before_link, seq, &body).unwrap());
 
     let shown = dave
         .messages(&general, None, 50)

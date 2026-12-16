@@ -494,7 +494,9 @@ impl Workspace {
 
     /// One of our own changes that came back but waits, unapplied: a write
     /// now would take the place of it or of the one it waits for. Only one we
-    /// signed counts, so nobody can plant one to hold us up.
+    /// signed counts, so nobody can plant one to hold us up, except one in a
+    /// newer format right after what applied, which can't be checked:
+    /// writing past a real one would fork our own log.
     fn parked_own_change(&self) -> Result<Option<WaitingOwnChange>> {
         let me = self.me();
         let state = self.state();
@@ -506,12 +508,17 @@ impl Workspace {
             let Some(key) = state.store.epoch_key(envelope.epoch)? else {
                 continue;
             };
-            if crypto::signed_body(&envelope, &key).is_ok() {
-                return Ok(Some(WaitingOwnChange {
-                    seq: envelope.seq,
-                    applied_through,
-                }));
-            }
+            let is_next = envelope.seq == applied_through + 1;
+            let is_unverified = match crypto::signed_body(&envelope, &key, state.store.pins()) {
+                Ok(_) => false,
+                Err(error) if is_next && error.downcast_ref::<crypto::NewerFormat>().is_some() => true,
+                Err(_) => continue,
+            };
+            return Ok(Some(WaitingOwnChange {
+                seq: envelope.seq,
+                applied_through,
+                is_unverified,
+            }));
         }
         Ok(None)
     }
@@ -542,6 +549,8 @@ impl Workspace {
 struct WaitingOwnChange {
     seq: u64,
     applied_through: u64,
+    /// In a newer format, so its signature couldn't be checked.
+    is_unverified: bool,
 }
 
 impl WaitingOwnChange {
@@ -549,11 +558,14 @@ impl WaitingOwnChange {
     /// on, it waits for one the bucket no longer has.
     fn reason(&self) -> String {
         let next = self.applied_through + 1;
-        match self.seq == next {
-            true => format!(
+        match (self.seq == next, self.is_unverified) {
+            (true, false) => format!(
                 "this device's change {next} came back from the bucket, but this version can't apply it yet; update shyspace"
             ),
-            false => format!(
+            (true, true) => format!(
+                "this device's change {next} came back from the bucket from a newer version of shyspace; update shyspace (if it is up to date, someone may have planted it)"
+            ),
+            (false, _) => format!(
                 "this device's change {next} is missing from the bucket, so the ones after it can't apply; the admin's log must be complete before writing again"
             ),
         }

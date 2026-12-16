@@ -337,8 +337,8 @@ impl Workspace {
             return Ok(false);
         };
         match (
-            crypto::signed_body(stored, &stored_key),
-            crypto::signed_body(theirs, &their_key),
+            crypto::signed_body(stored, &stored_key, state.store.pins()),
+            crypto::signed_body(theirs, &their_key, state.store.pins()),
         ) {
             (Ok(ours), Ok(their)) => Ok(ours == their),
             _ => Ok(false),

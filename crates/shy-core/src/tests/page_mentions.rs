@@ -3,7 +3,6 @@
 
 use super::support::*;
 use crate::{
-    crypto,
     links::app_link,
     ops::{OpBody, now_ms},
     pages::Edit,
@@ -57,7 +56,7 @@ fn edit_written_at(bob: &Workspace, page: &str, text: &str, timestamp_ms: i64) -
         timestamp_ms,
         op: page_update(bob, page, state.as_deref(), Edit::Append(text)),
     };
-    crypto::seal(&bob.inner.identity, &key, epoch, seq, &body).unwrap()
+    seal_as(&bob.inner.identity, &key, epoch, seq, &body).unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]

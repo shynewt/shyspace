@@ -542,6 +542,74 @@ async fn a_restored_admin_gets_their_sidebar_sections_with_their_channels() {
     assert_eq!(daily.channels, [general]);
 }
 
+/// A restored device numbers its next hybrid op after the last one its lost
+/// device wrote, read back from the bucket, so it never repeats one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_admin_numbers_its_hybrid_ops_after_the_lost_devices() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let kit = admin.recovery_kit().await.unwrap();
+    let general = channel_id(&admin, "general");
+    admin.rename_channel(&general, "first").unwrap();
+    admin.rename_channel(&general, "second").unwrap();
+    sync_all(&[&admin, &bob]).await;
+    let last_number = |member: &Workspace| {
+        let store = &member.state().store;
+        let seq = store.last_seq(&member.me()).unwrap();
+        store.stored_op(&member.me(), seq).unwrap().hybrid_number.unwrap()
+    };
+    let lost_devices_last = last_number(&admin);
+    drop(admin);
+
+    let new_device = data_dir(&root.path().join("ada-new-laptop"));
+    let restored = Workspace::restore_with(&new_device, &kit, connector(&bucket), Networking::Offline)
+        .await
+        .unwrap();
+    restored.rename_channel(&general, "third").unwrap();
+
+    assert_eq!(last_number(&restored), lost_devices_last + 1);
+}
+
+/// The lost device ran a newer version and wrote a hybrid op of a kind this
+/// one can't read. Its number still counts, so the restored device never
+/// repeats it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_admin_numbers_its_hybrid_ops_after_one_it_cant_read() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let kit = admin.recovery_kit().await.unwrap();
+    let general = channel_id(&admin, "general");
+    let (epoch, key) = current_key(&admin);
+    let seq = admin.state().store.next_seq(&admin.me()).unwrap();
+    let number = admin.state().store.next_hybrid_number(&admin.me()).unwrap() + 5;
+    let later_kind = postcard::to_stdvec("a kind of op a newer version added").unwrap();
+    let unreadable = crate::crypto::seal_bytes(
+        &admin.inner.signing_keys,
+        &key,
+        epoch,
+        seq,
+        Some(number),
+        later_kind,
+    )
+    .unwrap();
+    admin
+        .state()
+        .store
+        .insert_applied(&unreadable, Some(number), false)
+        .unwrap();
+    sync_all(&[&admin, &bob]).await;
+    drop(admin);
+
+    let new_device = data_dir(&root.path().join("ada-new-laptop"));
+    let restored = Workspace::restore_with(&new_device, &kit, connector(&bucket), Networking::Offline)
+        .await
+        .unwrap();
+    restored.rename_channel(&general, "renamed").unwrap();
+
+    let state = restored.state();
+    let renamed = state.store.last_seq(&restored.me()).unwrap();
+    let stored = state.store.stored_op(&restored.me(), renamed).unwrap();
+    assert_eq!(stored.hybrid_number, Some(number + 1));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restore_waits_for_an_own_change_it_cant_apply_yet() {
     let (root, bucket, admin, bob) = admin_and_bob().await;
@@ -549,9 +617,13 @@ async fn a_restore_waits_for_an_own_change_it_cant_apply_yet() {
     // The lost device ran a newer version: its last change is in a newer format.
     let (epoch, key) = current_key(&admin);
     let seq = admin.state().store.next_seq(&admin.me()).unwrap();
-    let newer = postcard::to_stdvec(&(crate::crypto::OP_FORMAT + 1, "a new kind of change")).unwrap();
-    let envelope = crate::crypto::seal_bytes(&admin.inner.identity, &key, epoch, seq, newer).unwrap();
-    admin.state().store.insert_applied(&envelope, false).unwrap();
+    let change = postcard::to_stdvec("a new kind of change").unwrap();
+    let envelope = in_a_newer_format(seal_bytes_as(&admin.inner.identity, &key, epoch, seq, change).unwrap());
+    admin
+        .state()
+        .store
+        .insert_applied(&envelope, None, false)
+        .unwrap();
     admin.sync().await;
     bob.sync().await;
     let admin_id = admin.me();
@@ -564,6 +636,7 @@ async fn a_restore_waits_for_an_own_change_it_cant_apply_yet() {
         refused.err().expect("the restore can't continue the log yet")
     );
     assert!(error.contains("update"), "{error}");
+    assert!(error.contains("may have planted it"), "{error}");
     assert!(!new_device.path.exists());
     assert!(!has_fork(&[&bob], &admin_id));
 }

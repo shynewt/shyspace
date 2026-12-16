@@ -52,6 +52,20 @@ impl Store {
         Ok(lamport <= self.lamport()?.saturating_add(MAX_CLOCK_JUMP))
     }
 
+    /// The number `author`'s next hybrid op takes: one past the highest in
+    /// their log. Our own log is read back first after a restore, so ours
+    /// never repeats.
+    pub fn next_hybrid_number(&self, author: &PublicKey) -> Result<u64> {
+        let last: Option<u64> = self.db.query_row(
+            "SELECT MAX(hybrid_number) FROM ops WHERE author = ? AND hybrid_number IS NOT NULL",
+            [author.as_bytes()],
+            |row| row.get(0),
+        )?;
+        last.unwrap_or(0)
+            .checked_add(1)
+            .context("this device has used up its hybrid numbers")
+    }
+
     /// The highest sequence number we have applied from `author`, or 0.
     pub fn last_seq(&self, author: &PublicKey) -> Result<u64> {
         let last: Option<u64> = self.db.query_row(
@@ -100,9 +114,14 @@ impl Store {
         let key = self
             .epoch_key(envelope.epoch)?
             .with_context(|| format!("no key for epoch {} of a stored op", envelope.epoch))?;
-        match crypto::open(&envelope, &key) {
+        match crypto::open(&envelope, &key, self.pins()) {
             Ok(verified) => Ok(Some(verified)),
-            Err(error) if error.downcast_ref::<crypto::Unreadable>().is_some() => Ok(None),
+            Err(error)
+                if error.downcast_ref::<crypto::Unreadable>().is_some()
+                    || error.downcast_ref::<crypto::WrongSignatureKind>().is_some() =>
+            {
+                Ok(None)
+            }
             Err(error) => Err(error.context("opening a stored op")),
         }
     }
@@ -110,28 +129,33 @@ impl Store {
     /// Records an op refused for its size as handled, keeping only its
     /// header. Sealing always adds an authentication tag, so empty content
     /// can only mean this.
-    pub fn insert_refused(&self, envelope: &Envelope) -> Result<()> {
+    pub fn insert_refused(&self, envelope: &Envelope, hybrid_number: Option<u64>) -> Result<()> {
         let header_only = Envelope {
-            author: envelope.author,
-            seq: envelope.seq,
-            epoch: envelope.epoch,
-            nonce: envelope.nonce,
             ciphertext: Vec::new(),
+            ..envelope.clone()
         };
-        self.insert_applied(&header_only, true)
+        self.insert_applied(&header_only, hybrid_number, true)
     }
 
-    /// Records an applied envelope and clears its parked copy. Other parked
+    /// Records an applied envelope, with its number among its author's
+    /// hybrid ops if it has one, and clears its parked copy. Other parked
     /// versions of it stay until retrying them checks them for a fork.
-    pub fn insert_applied(&self, envelope: &Envelope, is_pushed: bool) -> Result<()> {
+    pub fn insert_applied(
+        &self,
+        envelope: &Envelope,
+        hybrid_number: Option<u64>,
+        is_pushed: bool,
+    ) -> Result<()> {
         self.db.execute(
-            "INSERT OR IGNORE INTO ops (author, seq, epoch, envelope, pushed) VALUES (?, ?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO ops (author, seq, epoch, envelope, pushed, hybrid_number)
+             VALUES (?, ?, ?, ?, ?, ?)",
             params![
                 envelope.author.as_bytes(),
                 envelope.seq,
                 envelope.epoch,
                 postcard::to_stdvec(envelope)?,
-                is_pushed
+                is_pushed,
+                hybrid_number
             ],
         )?;
         self.delete_pending(envelope)

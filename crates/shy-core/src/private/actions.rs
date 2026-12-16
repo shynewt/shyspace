@@ -20,7 +20,7 @@ use crate::{
     ops::{EntityId, Op, normalize_channel_name},
     storage::{Ending, Store, StoredKey},
     views::{Management, member_id, parse_member_id},
-    workspace::{EpochMoved, OpMaker, READING_ONLY, Workspace},
+    workspace::{EpochMoved, MadeOp, OpMaker, READING_ONLY, Workspace},
 };
 
 impl Workspace {
@@ -667,6 +667,7 @@ impl Workspace {
         let workspace_id = self.inner.config.workspace_id.clone();
         let me = self.me();
         Box::new(move |_, seq| {
+            let sealed_kind = op.signature_kind();
             let body = PrivateBody {
                 channel: key.channel.clone(),
                 generation: key.generation,
@@ -678,7 +679,10 @@ impl Workspace {
                 seq,
             };
             let payload = seal(key.labeled(), slot, &postcard::to_stdvec(&body)?)?;
-            Ok(Op::Sealed { payload })
+            Ok(MadeOp {
+                op: Op::Sealed { payload },
+                sealed_kind: Some(sealed_kind),
+            })
         })
     }
 
@@ -746,7 +750,7 @@ impl Workspace {
                 for public in &noted {
                     store.record_rekeyed_for(&channel, public)?;
                 }
-                Ok(Op::KeyGrant { grant })
+                Ok(Op::KeyGrant { grant }.into())
             }));
         }
         Ok(makers)

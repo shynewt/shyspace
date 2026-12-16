@@ -267,6 +267,49 @@ impl Op {
             | Op::PersonKey { .. } => Vec::new(),
         }
     }
+
+    /// The signature an op of this kind must carry: Ed25519 alone for the
+    /// kinds written many times a day, hybrid for the rest. `None` for a
+    /// sealed op and a delete, judged when they apply: by the private op
+    /// inside, and by whose item goes.
+    pub fn signature_kind(&self) -> Option<SignatureKind> {
+        match self {
+            Op::Message { .. }
+            | Op::MessageEdit { .. }
+            | Op::Reaction { .. }
+            | Op::File { .. }
+            | Op::FileRename { .. }
+            | Op::DocUpdate { .. }
+            | Op::PageCreate { .. }
+            | Op::PageRename { .. }
+            | Op::Status { .. } => Some(SignatureKind::Ed25519),
+            Op::Profile { .. }
+            | Op::ProfileDetails { .. }
+            | Op::ProfilePicture { .. }
+            | Op::ChannelCreate { .. }
+            | Op::ChannelRename { .. }
+            | Op::StorageSettings { .. }
+            | Op::WorkspaceIcon { .. }
+            | Op::WorkspaceLook { .. }
+            | Op::SealingKey { .. }
+            | Op::DeviceKey { .. }
+            | Op::PersonKey { .. }
+            | Op::PersonSecrets { .. }
+            | Op::KeyGrant { .. }
+            | Op::DeviceChange { .. } => Some(SignatureKind::Hybrid),
+            Op::Sealed { .. } | Op::Delete { .. } => None,
+        }
+    }
+}
+
+/// How an op is signed. Ops that hand over keys, change devices, run a
+/// private channel or rename anyone or anything are hybrid, so forging
+/// Ed25519 alone can't make one. The kinds written many times a day stay
+/// Ed25519 alone: forging one only puts words in someone's mouth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignatureKind {
+    Ed25519,
+    Hybrid,
 }
 
 /// What the author signs and the epoch key encrypts.
@@ -281,6 +324,10 @@ pub struct OpBody {
 /// is readable without the workspace keys.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Envelope {
+    /// [`crate::crypto::OP_FORMAT`] when sealed. Every later format keeps
+    /// these clear fields as they are, so any version can read who wrote
+    /// it and that it is newer.
+    pub format: u32,
     pub author: PublicKey,
     pub seq: u64,
     pub epoch: u64,
@@ -291,7 +338,7 @@ pub struct Envelope {
 /// The most a sealed page update may take: room for a very large paste.
 pub const MAX_PAGE_UPDATE_BYTES: usize = 4 * 1024 * 1024;
 /// The most any other sealed op may take. The longest message fits with
-/// room to spare, and a key grant to the most people takes about 250 KB.
+/// room to spare, and a key grant to the most people takes about 255 KB.
 pub const MAX_OP_BYTES: usize = 256 * 1024;
 
 impl Envelope {
@@ -312,7 +359,19 @@ pub struct VerifiedOp {
     pub seq: u64,
     /// The membership epoch it was sealed in.
     pub epoch: u64,
+    /// Its number among its author's hybrid ops; `None` when it is signed
+    /// with Ed25519 alone.
+    pub hybrid_number: Option<u64>,
     pub body: OpBody,
+}
+
+impl VerifiedOp {
+    pub fn signature_kind(&self) -> SignatureKind {
+        match self.hybrid_number {
+            Some(_) => SignatureKind::Hybrid,
+            None => SignatureKind::Ed25519,
+        }
+    }
 }
 
 const MAX_CHANNEL_NAME_CHARS: usize = 80;

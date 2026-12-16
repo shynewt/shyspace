@@ -128,7 +128,7 @@ impl Workspace {
                 rotation.old_key = OldKeyState::NotChecked;
                 save(store, &rotation, &next.access_key_id)?;
             }
-            Ok(Op::StorageSettings { bucket: next })
+            Ok(Op::StorageSettings { bucket: next }.into())
         })?;
         self.emit(Change::KeyRotation);
         Ok(())

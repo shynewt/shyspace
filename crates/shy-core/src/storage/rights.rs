@@ -9,7 +9,7 @@ use iroh::PublicKey;
 use rusqlite::{OptionalExtension, params};
 
 use super::Store;
-use crate::ops::{OWNER_PREFIX_BYTES, Op, owner_prefix_of};
+use crate::ops::{OWNER_PREFIX_BYTES, Op, SignatureKind, owner_prefix_of};
 
 impl Store {
     /// Whether `author` may make `op`, sealed in `epoch`, in a workspace
@@ -22,6 +22,25 @@ impl Store {
             Op::MessageEdit { id, .. } | Op::FileRename { id, .. } => self.is_owner(id, author, epoch)?,
             Op::Delete { id } => author == admin || self.is_owner(id, author, epoch)?,
             _ => true,
+        })
+    }
+
+    /// The signature `op` by `author`, sealed in `epoch`, must carry, when
+    /// its kind or target says: a delete of the author's person's own item
+    /// takes Ed25519 alone, the admin's delete of anyone else's is hybrid.
+    /// `None` for a sealed op, judged by the private op inside.
+    pub(crate) fn required_signature(
+        &self,
+        op: &Op,
+        author: &PublicKey,
+        epoch: u64,
+    ) -> Result<Option<SignatureKind>> {
+        Ok(match op {
+            Op::Delete { id } => Some(match self.is_owner(id, author, epoch)? {
+                true => SignatureKind::Ed25519,
+                false => SignatureKind::Hybrid,
+            }),
+            _ => op.signature_kind(),
         })
     }
 
