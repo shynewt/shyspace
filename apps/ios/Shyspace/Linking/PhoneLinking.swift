@@ -3,9 +3,9 @@ import ShyCore
 /// Linking this iPhone to a person's account, as the core offers it: one link at a time, one
 /// call per step. Each call fails with the core's own words for the person.
 protocol PhoneLinking {
-    /// The name of the workspace a whole link code that hasn't run out links into. Reads nothing
-    /// but the text, so it's fine on every keystroke.
-    func readLinkCode(_ text: String) throws -> String
+    /// Fails unless `text` is a whole link code that hasn't run out. Reads nothing but the text,
+    /// so it's fine on every keystroke.
+    func readLinkCode(_ text: String) throws
 
     /// Starts linking with the code the person's other device shows, and waits until that
     /// device opens the request.
@@ -58,8 +58,8 @@ enum PickedUpLink: Equatable {
 struct CoreLinking: PhoneLinking {
     let app: ShyApp
 
-    func readLinkCode(_ text: String) throws -> String {
-        try app.readLinkCode(text: text).workspaceName
+    func readLinkCode(_ text: String) throws {
+        try app.readLinkCode(text: text)
     }
 
     func beginLink(code: String) async throws -> LinkCheck {

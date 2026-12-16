@@ -11,7 +11,7 @@
 use serde::Serialize;
 use shy_core::{
     membership::link::Platform,
-    views::{DeviceInfo, DeviceNotice, LinkCodeSummary},
+    views::{DeviceInfo, DeviceNotice},
     workspace::{
         CheckAfterRestart, CheckOnNewDevice, LinkCheckShown, LinkCodeRanOut, LinkKeptUnfinished,
         NewDeviceRefused, Workspace,
@@ -186,7 +186,7 @@ pub(crate) async fn mark_device_notices_seen(state: State<'_, AppState>) -> Comm
 }
 
 #[tauri::command]
-pub(crate) fn read_link_code(code: String) -> CommandResult<LinkCodeSummary> {
+pub(crate) fn read_link_code(code: String) -> CommandResult<()> {
     Workspaces::read_link_code(&code).map_err(failed)
 }
 

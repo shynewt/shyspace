@@ -1,22 +1,26 @@
 //! What the voucher hands a new device once the person has confirmed the
-//! check code: the content of a newcomer's grant and nothing more, so the
-//! device can read at once. It is sealed to the one-time key the confirmed
-//! device signed for this code and signed by the voucher, and travels in
-//! the code's answer slot after the check.
+//! check code: the workspace's name and the content of a newcomer's grant,
+//! and nothing more, so the device can read at once. It is sealed to the
+//! one-time key the confirmed device signed for this code and signed by the
+//! voucher, and travels in the code's answer slot after the check.
 
 use anyhow::{Context, Result, anyhow, ensure};
-use iroh::{PublicKey, SecretKey};
+use iroh::PublicKey;
 use openmls_rust_crypto::RustCrypto;
 use openmls_traits::{crypto::OpenMlsCrypto, types::HpkeCiphertext};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::{
-    device::{BoundFreeze, DeviceRecord, verify_signature},
+    device::{BoundFreeze, DeviceRecord},
     keyring::KeyHistory,
     link::{BoundCode, LinkCode, LinkRequest, SignedCheck, Token},
 };
-use crate::{private::crypto::HPKE, signing::SignerId, transport::bucket::BucketConfig};
+use crate::{
+    private::crypto::HPKE,
+    signing::{HybridSignature, Purpose, SignerId, SigningKeys},
+    transport::bucket::BucketConfig,
+};
 
 const HANDOVER_INFO_DOMAIN: &str = "shyspace link handover v1";
 const HANDOVER_SIGNATURE_LABEL: &str = "shyspace link handover signature v1";
@@ -26,6 +30,9 @@ pub(crate) struct Handover {
     pub voucher: PublicKey,
     pub device: PublicKey,
     pub token: Token,
+    /// Only here, sealed and signed: nothing signs the code, and the bucket
+    /// can read the check.
+    pub workspace_name: String,
     /// The voucher's epoch when it sealed, which is its certificate's: no
     /// newer keys are handed over.
     pub epoch: u64,
@@ -81,22 +88,30 @@ fn stop_bytes(code: &LinkCode, device: &PublicKey) -> Result<Vec<u8>> {
 }
 
 impl SignedStop {
-    pub(crate) fn sign(voucher: &SecretKey, code: &LinkCode, device: &PublicKey) -> Result<Self> {
+    pub(crate) fn sign(voucher: &SigningKeys, code: &LinkCode, device: &PublicKey) -> Result<Self> {
         ensure!(
-            voucher.public() == code.voucher,
+            voucher.signer_id() == code.voucher_signer(),
             "only the code's own device can stop it"
         );
         Ok(Self {
-            signature: voucher.sign(&stop_bytes(code, device)?).to_bytes().to_vec(),
+            signature: voucher
+                .sign(Purpose::LinkStopped, &stop_bytes(code, device)?)?
+                .to_bytes()?,
         })
     }
 
-    /// Whether the code's voucher stopped the link with `device`.
+    /// Whether the code's voucher stopped the link with `device`, with the
+    /// key the code pins.
     pub(crate) fn is_for(&self, code: &LinkCode, device: &PublicKey) -> bool {
         stop_bytes(code, device)
-            .and_then(|bytes| verify_signature(&code.voucher, &bytes, &self.signature))
+            .and_then(|bytes| verify_by_voucher(code, Purpose::LinkStopped, &bytes, &self.signature))
             .is_ok()
     }
+}
+
+fn verify_by_voucher(code: &LinkCode, purpose: Purpose, bytes: &[u8], signature: &[u8]) -> Result<()> {
+    let signature = HybridSignature::from_bytes(signature)?;
+    code.voucher_signer().verify(purpose, bytes, &signature)
 }
 
 impl Answer {
@@ -131,13 +146,13 @@ fn signed_bytes(info: &[u8], kem_output: &[u8], ciphertext: &[u8]) -> Result<Vec
 /// Seals `handover` for the device that made `request`, which the person
 /// confirmed. Refuses one that names another voucher, device or code.
 pub(crate) fn seal_handover(
-    voucher: &SecretKey,
+    voucher: &SigningKeys,
     code: &LinkCode,
     request: &LinkRequest,
     handover: &Handover,
 ) -> Result<SealedHandover> {
     ensure!(
-        voucher.public() == code.voucher && handover.voucher == code.voucher,
+        voucher.signer_id() == code.voucher_signer() && handover.voucher == code.voucher,
         "only the code's own device can hand over"
     );
     ensure!(
@@ -152,9 +167,11 @@ pub(crate) fn seal_handover(
     let kem_output = sealed.kem_output.as_slice().to_vec();
     let ciphertext = sealed.ciphertext.as_slice().to_vec();
     let signature = voucher
-        .sign(&signed_bytes(&info, &kem_output, &ciphertext)?)
-        .to_bytes()
-        .to_vec();
+        .sign(
+            Purpose::LinkHandover,
+            &signed_bytes(&info, &kem_output, &ciphertext)?,
+        )?
+        .to_bytes()?;
     Ok(SealedHandover {
         device: request.device,
         kem_output,
@@ -163,28 +180,50 @@ pub(crate) fn seal_handover(
     })
 }
 
+/// Fails unless the code's voucher signed `sealed` for the device it names,
+/// with the key the code pins.
+fn verify_sealed(code: &LinkCode, info: &[u8], sealed: &SealedHandover) -> Result<()> {
+    verify_by_voucher(
+        code,
+        Purpose::LinkHandover,
+        &signed_bytes(info, &sealed.kem_output, &sealed.ciphertext)?,
+        &sealed.signature,
+    )
+    .context("a hand-over not signed by the device that made the code")
+}
+
 /// The device a hand-over is for, if the code's voucher signed it for that
 /// device; an error for one it didn't sign (junk, to be ignored).
 pub(crate) fn handover_target(code: &LinkCode, sealed: &SealedHandover) -> Result<PublicKey> {
-    let info = handover_info(code, &sealed.device)?;
-    verify_signature(
-        &code.voucher,
-        &signed_bytes(&info, &sealed.kem_output, &sealed.ciphertext)?,
-        &sealed.signature,
-    )
-    .context("a hand-over not signed by the device that made the code")?;
+    verify_sealed(code, &handover_info(code, &sealed.device)?, sealed)?;
     Ok(sealed.device)
 }
 
-/// A hand-over for `device` signed by a key that isn't the voucher's.
+/// A stop for `device` signed by `keys`, which aren't the voucher's.
 #[cfg(test)]
-pub(crate) fn forged_handover_for_test(code: &LinkCode, device: &PublicKey) -> SealedHandover {
+pub(crate) fn forged_stop_for_test(keys: &SigningKeys, code: &LinkCode, device: &PublicKey) -> SignedStop {
+    let signed = stop_bytes(code, device).expect("stop bytes always encode");
+    let signature = keys
+        .sign(Purpose::LinkStopped, &signed)
+        .and_then(|signature| signature.to_bytes())
+        .expect("signing always works");
+    SignedStop { signature }
+}
+
+/// A hand-over for `device` signed by `keys`, which aren't the voucher's.
+#[cfg(test)]
+pub(crate) fn forged_handover_for_test(
+    keys: &SigningKeys,
+    code: &LinkCode,
+    device: &PublicKey,
+) -> SealedHandover {
     let (kem_output, ciphertext) = (vec![1; 32], vec![2; 64]);
     let info = handover_info(code, device).expect("hand-over info always encodes");
-    let signature = SecretKey::generate()
-        .sign(&signed_bytes(&info, &kem_output, &ciphertext).expect("signed bytes always encode"))
-        .to_bytes()
-        .to_vec();
+    let signed = signed_bytes(&info, &kem_output, &ciphertext).expect("signed bytes always encode");
+    let signature = keys
+        .sign(Purpose::LinkHandover, &signed)
+        .and_then(|signature| signature.to_bytes())
+        .expect("signing always works");
     SealedHandover {
         device: *device,
         kem_output,
@@ -202,12 +241,7 @@ pub(crate) fn open_handover(
     sealed: &SealedHandover,
 ) -> Result<Handover> {
     let info = handover_info(code, own_device)?;
-    verify_signature(
-        &code.voucher,
-        &signed_bytes(&info, &sealed.kem_output, &sealed.ciphertext)?,
-        &sealed.signature,
-    )
-    .context("a hand-over not signed by the device that made the code")?;
+    verify_sealed(code, &info, sealed)?;
     let ciphertext = HpkeCiphertext {
         kem_output: sealed.kem_output.clone().into(),
         ciphertext: sealed.ciphertext.clone().into(),
@@ -226,17 +260,30 @@ pub(crate) fn open_handover(
 
 #[cfg(test)]
 mod tests {
+    use iroh::SecretKey;
+
     use super::*;
     use crate::membership::link::{
         make_check,
         tests::{new_device, voucher},
     };
 
+    /// Someone else, someone who can forge the voucher's Ed25519 signatures
+    /// beside an ML-DSA key of their own, and the voucher itself.
+    fn signers(voucher: &SecretKey) -> (SigningKeys, SigningKeys, SigningKeys) {
+        (
+            SigningKeys::derive(&SecretKey::generate()).unwrap(),
+            SigningKeys::forged(voucher, &SecretKey::generate()),
+            SigningKeys::derive(voucher).unwrap(),
+        )
+    }
+
     fn handover_for(code: &LinkCode, device: &PublicKey) -> Handover {
         Handover {
             voucher: code.voucher,
             device: *device,
             token: code.token,
+            workspace_name: "Acme".into(),
             epoch: 3,
             history: KeyHistory { epochs: Vec::new() },
             devices: Vec::new(),
@@ -258,7 +305,7 @@ mod tests {
         let voucher = voucher();
         let device = new_device(&voucher.code);
         let handover = handover_for(&voucher.code, &device.request.device);
-        let sealed = seal_handover(&voucher.identity, &voucher.code, &device.request, &handover).unwrap();
+        let sealed = seal_handover(&voucher.keys, &voucher.code, &device.request, &handover).unwrap();
         let slot = Answer::Handover(sealed).encode().unwrap();
 
         let Answer::Handover(read) = Answer::decode(&slot).unwrap() else {
@@ -274,14 +321,14 @@ mod tests {
 
         assert_eq!((opened.epoch, opened.bucket_lamport), (3, 7));
         assert_eq!(opened.bucket, handover.bucket);
+        assert_eq!(opened.workspace_name, "Acme");
     }
 
     #[test]
     fn the_answer_slot_carries_the_check_first_and_junk_is_no_answer() {
         let voucher = voucher();
         let device = new_device(&voucher.code);
-        let (check, _) =
-            make_check(&voucher.identity, &voucher.code, voucher.secrets, &device.request).unwrap();
+        let (check, _) = make_check(&voucher.keys, &voucher.code, voucher.secrets, &device.request).unwrap();
 
         let slot = Answer::Check(check).encode().unwrap();
 
@@ -294,7 +341,7 @@ mod tests {
         let voucher = voucher();
         let device = new_device(&voucher.code);
         let handover = handover_for(&voucher.code, &device.request.device);
-        let sealed = seal_handover(&voucher.identity, &voucher.code, &device.request, &handover).unwrap();
+        let sealed = seal_handover(&voucher.keys, &voucher.code, &device.request, &handover).unwrap();
         let open = |code: &LinkCode, own: &PublicKey, secret: &[u8], sealed: &SealedHandover| {
             open_handover(code, own, secret, sealed)
         };
@@ -317,32 +364,70 @@ mod tests {
         );
         assert!(open(&voucher.code, &own, &intruder.handover.secret, &sealed).is_err());
 
-        let mut resigned_by_another =
-            seal_handover(&voucher.identity, &voucher.code, &device.request, &handover).unwrap();
         let info = handover_info(&voucher.code, &own).unwrap();
-        resigned_by_another.signature = SecretKey::generate()
-            .sign(
-                &signed_bytes(
-                    &info,
-                    &resigned_by_another.kem_output,
-                    &resigned_by_another.ciphertext,
-                )
-                .unwrap(),
-            )
-            .to_bytes()
-            .to_vec();
-        assert!(open(&voucher.code, &own, &device.handover.secret, &resigned_by_another).is_err());
+        let signed = signed_bytes(&info, &sealed.kem_output, &sealed.ciphertext).unwrap();
+        let resigned = |signature: Vec<u8>| SealedHandover {
+            device: own,
+            kem_output: sealed.kem_output.clone(),
+            ciphertext: sealed.ciphertext.clone(),
+            signature,
+        };
+        let hybrid = |keys: &SigningKeys, purpose| keys.sign(purpose, &signed).unwrap().to_bytes().unwrap();
+        let (someone_else, forger, voucher_keys) = signers(&voucher.identity);
+        for forged in [
+            resigned(hybrid(&someone_else, Purpose::LinkHandover)),
+            resigned(hybrid(&forger, Purpose::LinkHandover)),
+            resigned(hybrid(&voucher_keys, Purpose::LinkStopped)),
+            resigned(voucher.identity.sign(&signed).to_bytes().to_vec()),
+        ] {
+            assert!(open(&voucher.code, &own, &device.handover.secret, &forged).is_err());
+            assert!(handover_target(&voucher.code, &forged).is_err());
+        }
         assert!(open(&voucher.code, &own, &device.handover.secret, &sealed).is_ok());
+        assert_eq!(handover_target(&voucher.code, &sealed).unwrap(), own);
+    }
+
+    #[test]
+    fn a_stop_counts_only_signed_by_the_codes_voucher_for_its_device() {
+        let voucher = voucher();
+        let device = new_device(&voucher.code).request.device;
+        let stop = SignedStop::sign(&voucher.keys, &voucher.code, &device).unwrap();
+        let signed = stop_bytes(&voucher.code, &device).unwrap();
+        let hybrid = |keys: &SigningKeys, purpose| SignedStop {
+            signature: keys.sign(purpose, &signed).unwrap().to_bytes().unwrap(),
+        };
+        let (someone_else, forger, voucher_keys) = signers(&voucher.identity);
+
+        for forged in [
+            hybrid(&someone_else, Purpose::LinkStopped),
+            hybrid(&forger, Purpose::LinkStopped),
+            hybrid(&voucher_keys, Purpose::LinkHandover),
+            SignedStop {
+                signature: voucher.identity.sign(&signed).to_bytes().to_vec(),
+            },
+        ] {
+            assert!(!forged.is_for(&voucher.code, &device));
+        }
+        assert!(!stop.is_for(&voucher.code, &SecretKey::generate().public()));
+        let other_pin = LinkCode {
+            voucher_key_hash: [9; 32],
+            ..voucher.code.clone()
+        };
+        assert!(!stop.is_for(&other_pin, &device));
+        assert!(stop.is_for(&voucher.code, &device));
+        for keys in [someone_else, forger] {
+            assert!(SignedStop::sign(&keys, &voucher.code, &device).is_err());
+        }
     }
 
     /// A copy of the code with any field the voucher set changed (the
-    /// admin's keys, the person, the name) opens nothing.
+    /// admin's keys and pin, the person, the voucher's pin) opens nothing.
     #[test]
     fn a_handover_opens_only_under_the_code_it_was_sealed_for() {
         let voucher = voucher();
         let device = new_device(&voucher.code);
         let handover = handover_for(&voucher.code, &device.request.device);
-        let sealed = seal_handover(&voucher.identity, &voucher.code, &device.request, &handover).unwrap();
+        let sealed = seal_handover(&voucher.keys, &voucher.code, &device.request, &handover).unwrap();
         let own = device.identity.public();
         let fake_admin = SecretKey::generate().public();
         let swapped = [
@@ -359,7 +444,11 @@ mod tests {
                 ..voucher.code.clone()
             },
             LinkCode {
-                workspace_name: "Not Acme".into(),
+                admin_key_hash: [9; 32],
+                ..voucher.code.clone()
+            },
+            LinkCode {
+                voucher_key_hash: [9; 32],
                 ..voucher.code.clone()
             },
         ];
@@ -382,17 +471,19 @@ mod tests {
                 ..handover_for(&voucher.code, &device.request.device)
             },
         ] {
-            assert!(seal_handover(&voucher.identity, &voucher.code, &device.request, &handover).is_err());
+            assert!(seal_handover(&voucher.keys, &voucher.code, &device.request, &handover).is_err());
         }
-        let impostor = SecretKey::generate();
+        let (someone_else, forger, _) = signers(&voucher.identity);
         let handover = handover_for(&voucher.code, &device.request.device);
-        assert!(seal_handover(&impostor, &voucher.code, &device.request, &handover).is_err());
+        for impostor in [someone_else, forger] {
+            assert!(seal_handover(&impostor, &voucher.code, &device.request, &handover).is_err());
+        }
     }
 
     /// What a changed voucher app could seal, skipping `seal_handover`'s
     /// checks.
     fn seal_unchecked(
-        voucher: &SecretKey,
+        voucher: &SigningKeys,
         code: &LinkCode,
         request: &LinkRequest,
         handover: &Handover,
@@ -410,9 +501,13 @@ mod tests {
         let kem_output = sealed.kem_output.as_slice().to_vec();
         let ciphertext = sealed.ciphertext.as_slice().to_vec();
         let signature = voucher
-            .sign(&signed_bytes(&info, &kem_output, &ciphertext).unwrap())
+            .sign(
+                Purpose::LinkHandover,
+                &signed_bytes(&info, &kem_output, &ciphertext).unwrap(),
+            )
+            .unwrap()
             .to_bytes()
-            .to_vec();
+            .unwrap();
         SealedHandover {
             device: request.device,
             kem_output,
@@ -437,7 +532,7 @@ mod tests {
                 ..handover_for(&voucher.code, &own)
             },
         ] {
-            let sealed = seal_unchecked(&voucher.identity, &voucher.code, &device.request, &handover);
+            let sealed = seal_unchecked(&voucher.keys, &voucher.code, &device.request, &handover);
             assert!(open_handover(&voucher.code, &own, &device.handover.secret, &sealed).is_err());
         }
     }
@@ -445,12 +540,13 @@ mod tests {
     /// Adding a field to the hand-over hands over more: this test must
     /// change with it, so the change is seen.
     #[test]
-    fn the_handover_holds_exactly_a_newcomers_grant() {
+    fn the_handover_holds_exactly_the_name_and_a_newcomers_grant() {
         let voucher = voucher();
         let Handover {
             voucher: _,
             device: _,
             token: _,
+            workspace_name: _,
             epoch: _,
             history: KeyHistory { epochs: _ },
             devices: _,

@@ -210,7 +210,7 @@ def start_link(environment: dict, voucher_name: str = "admin",
     voucher = subprocess.Popen([SHY, *member_args(voucher_name), "link"], env=environment, stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     code = voucher.stdout.readline().strip()
-    check(code.startswith("shyl2_") and "shysecret123" not in code,
+    check(code.startswith("shyl3_") and "shysecret123" not in code,
           f"{voucher_name}'s device shows a link code that carries no bucket credentials")
     laptop = subprocess.Popen([SHY, *member_args(new_name), "link-join"], env=environment,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)

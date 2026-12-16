@@ -588,14 +588,6 @@ pub struct PagePresence {
     pub cursors: Vec<PageCursor>,
 }
 
-/// A link code pasted on a new device, read without contacting anything.
-#[derive(Debug, Clone, Serialize, PartialEq)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-pub struct LinkCodeSummary {
-    /// The workspace the code links this device into.
-    pub workspace_name: String,
-}
-
 /// One of your own devices, for Settings › Devices.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]

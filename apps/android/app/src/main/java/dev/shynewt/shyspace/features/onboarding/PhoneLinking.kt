@@ -6,10 +6,10 @@ package dev.shynewt.shyspace.features.onboarding
  */
 interface PhoneLinking {
     /**
-     * Whether [text] is a whole link code that hasn't run out, returning the name of the workspace
-     * it links into. Reads nothing but the text, so it's fine on every keystroke.
+     * Fails unless [text] is a whole link code that hasn't run out. Reads nothing but the text, so
+     * it's fine on every keystroke.
      */
-    fun readLinkCode(text: String): String
+    fun readLinkCode(text: String)
 
     /** Starts linking with the code the person's other device shows, and waits until that device opens the request. */
     suspend fun beginLink(code: String): LinkCheck

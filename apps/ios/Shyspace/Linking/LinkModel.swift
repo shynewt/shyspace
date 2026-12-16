@@ -44,7 +44,7 @@ final class LinkModel {
     func codeSubmitted(_ text: String) async {
         guard case .enterCode = step else { return }
         do {
-            _ = try linking.readLinkCode(text)
+            try linking.readLinkCode(text)
         } catch {
             step = .enterCode(problem: reason(of: error))
             return

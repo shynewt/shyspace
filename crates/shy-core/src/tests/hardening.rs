@@ -8607,7 +8607,12 @@ async fn a_welcome_from_anyone_but_the_links_admin_is_refused() {
             .unwrap();
 
         let error = enrollment
-            .finish_with(welcome, connector(&bucket), Networking::Offline)
+            .finish_with(
+                welcome,
+                TEST_WORKSPACE_NAME.into(),
+                connector(&bucket),
+                Networking::Offline,
+            )
             .await
             .err()
             .unwrap()
@@ -8642,7 +8647,12 @@ async fn a_device_waits_for_its_join_commit_and_gives_up_only_after_a_while() {
         }
 
         let finished = enrollment
-            .finish_with(welcome, connector(&bucket), Networking::Offline)
+            .finish_with(
+                welcome,
+                TEST_WORKSPACE_NAME.into(),
+                connector(&bucket),
+                Networking::Offline,
+            )
             .await;
 
         match gives_up {
@@ -8673,8 +8683,12 @@ async fn a_device_added_while_the_bucket_is_down_still_gets_its_welcome() {
     let unpublished = error.downcast::<crate::UnpublishedDevice>().unwrap();
     // The device starts at once and waits, well past its tries for a slot
     // that holds something else, until a pass publishes the commit.
-    let finishing =
-        tokio::spawn(enrollment.finish_with(unpublished.welcome, connector(&bucket), Networking::Offline));
+    let finishing = tokio::spawn(enrollment.finish_with(
+        unpublished.welcome,
+        TEST_WORKSPACE_NAME.into(),
+        connector(&bucket),
+        Networking::Offline,
+    ));
     tokio::time::sleep(Duration::from_millis(2_500)).await;
     assert!(!finishing.is_finished());
     admin.sync().await;
@@ -8695,7 +8709,12 @@ async fn a_link_started_again_after_an_abandoned_one_makes_a_new_key() {
         .unwrap();
     // Its commit slot is empty, so the device waits, and the app quits.
     bucket.delete_commit(from_epoch).await.unwrap();
-    let waiting = tokio::spawn(enrollment.finish_with(welcome, connector(&bucket), Networking::Offline));
+    let waiting = tokio::spawn(enrollment.finish_with(
+        welcome,
+        TEST_WORKSPACE_NAME.into(),
+        connector(&bucket),
+        Networking::Offline,
+    ));
     tokio::time::sleep(Duration::from_millis(300)).await;
     waiting.abort();
     assert!(waiting.await.err().is_some_and(|error| error.is_cancelled()));
@@ -8707,7 +8726,12 @@ async fn a_link_started_again_after_an_abandoned_one_makes_a_new_key() {
         .await
         .unwrap();
     let phone = enrollment
-        .finish_with(welcome, connector(&bucket), Networking::Offline)
+        .finish_with(
+            welcome,
+            TEST_WORKSPACE_NAME.into(),
+            connector(&bucket),
+            Networking::Offline,
+        )
         .await
         .unwrap();
 
@@ -8738,7 +8762,12 @@ async fn a_clearing_stopped_partway_is_finished_by_the_next_link() {
         .await
         .unwrap();
     let phone = enrollment
-        .finish_with(welcome, connector(&bucket), Networking::Offline)
+        .finish_with(
+            welcome,
+            TEST_WORKSPACE_NAME.into(),
+            connector(&bucket),
+            Networking::Offline,
+        )
         .await
         .unwrap();
 
@@ -8812,7 +8841,12 @@ async fn a_device_whose_join_commit_is_from_a_newer_version_is_told_to_update() 
             .unwrap();
 
         let error = enrollment
-            .finish_with(welcome, connector(&bucket), Networking::Offline)
+            .finish_with(
+                welcome,
+                TEST_WORKSPACE_NAME.into(),
+                connector(&bucket),
+                Networking::Offline,
+            )
             .await
             .err()
             .unwrap()
@@ -8838,7 +8872,12 @@ async fn a_grant_whose_members_differ_from_the_welcomes_group_is_refused() {
         .unwrap();
 
     let error = enrollment
-        .finish_with(welcome, connector(&bucket), Networking::Offline)
+        .finish_with(
+            welcome,
+            TEST_WORKSPACE_NAME.into(),
+            connector(&bucket),
+            Networking::Offline,
+        )
         .await
         .err()
         .unwrap()
@@ -8865,7 +8904,12 @@ async fn a_device_that_finds_itself_a_stranger_fails_to_join_and_clears_its_fold
         .unwrap();
 
     let error = enrollment
-        .finish_with(welcome, connector(&bucket), Networking::Offline)
+        .finish_with(
+            welcome,
+            TEST_WORKSPACE_NAME.into(),
+            connector(&bucket),
+            Networking::Offline,
+        )
         .await
         .err()
         .unwrap()
@@ -10340,7 +10384,12 @@ async fn a_linked_device_refuses_a_grant_whose_earlier_epochs_differ() {
         .unwrap();
 
     let error = enrollment
-        .finish_with(welcome, connector(&bucket), Networking::Offline)
+        .finish_with(
+            welcome,
+            TEST_WORKSPACE_NAME.into(),
+            connector(&bucket),
+            Networking::Offline,
+        )
         .await
         .err()
         .unwrap()
@@ -10979,6 +11028,190 @@ async fn a_request_from_someone_who_read_the_posted_key_but_lacks_the_code_is_ig
         bob.pending_link().await.unwrap().is_none(),
         "the voucher showed a check for a request sent without the code"
     );
+}
+
+/// Someone who changes a link code on its way gives the new device another
+/// pin for the voucher, or makes themselves the admin. The voucher signed
+/// its check and hand-over under the real code, so the new device shows no
+/// number and, even after a tap without looking, opens no hand-over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_code_with_another_voucher_pin_or_admin_shows_no_number_and_opens_nothing() {
+    use crate::membership::{
+        handover::Answer,
+        link::{CheckReading, LinkCode, read_check},
+    };
+    let (root, bucket, _admin, bob) = admin_and_bob().await;
+    let mallory = SecretKey::generate();
+    let changes: [fn(LinkCode, &SecretKey) -> LinkCode; 2] = [
+        |code, mallory| LinkCode {
+            voucher_key_hash: signer_of(mallory).key_hash,
+            ..code
+        },
+        |code, mallory| LinkCode {
+            admin: mallory.public(),
+            admin_key_hash: signer_of(mallory).key_hash,
+            ..code
+        },
+    ];
+    for (index, change) in changes.into_iter().enumerate() {
+        let code = bob.create_test_link_code().await.unwrap();
+        let mailbox = BucketLinkMailbox {
+            bucket: bucket.clone(),
+            token: code.token,
+        };
+        let linking = crate::workspace::DeviceLinking::begin_with(
+            data_dir(&root.path().join(format!("phone-{index}"))),
+            change(code.clone(), &mallory),
+            crate::membership::link::Platform::Linux,
+            mailbox,
+        )
+        .await
+        .unwrap();
+        bob.pending_link().await.unwrap().unwrap();
+
+        assert_eq!(linking.check_now().await.unwrap(), None, "no number to show");
+        let slot = bucket.link_slot(&code.token, "answer").await.unwrap().unwrap();
+        let Answer::Check(check) = Answer::decode(&slot).unwrap() else {
+            panic!("the voucher's check is up");
+        };
+        let Ok(CheckReading::Code(real)) = read_check(&code, linking.request(), &check) else {
+            panic!("the check answers this device's request under the real code");
+        };
+        bob.confirm_link(&real).await.unwrap();
+
+        let refused = format!("{:#}", linking.handover_now().await.err().expect("refused"));
+        assert!(
+            refused.contains("not signed by the device that made the code"),
+            "{refused}"
+        );
+    }
+}
+
+/// Someone who could read a new device's request puts up a copy with their
+/// own key package, or with an acceptance made with their own ML-DSA key.
+/// The voucher drops both as junk before showing a number: the first as
+/// its binding no longer verifies, the second as its acceptance names
+/// another ML-DSA key than its credential pins. The code stays open, and
+/// the real request still opens.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_whose_linked_parts_or_key_changed_on_the_way_shows_no_number() {
+    use crate::membership::{
+        handover::Answer,
+        link::{LinkedDevice, seal_link_request},
+    };
+    let (root, bucket, _admin, bob) = admin_and_bob().await;
+    let mallorys_acceptance = SigningKeys::derive(&SecretKey::generate())
+        .unwrap()
+        .sign(Purpose::DeviceAcceptance, b"belongs to the person")
+        .unwrap()
+        .to_bytes()
+        .unwrap();
+    type Change = Box<dyn Fn(&mut LinkedDevice)>;
+    let changes: [Change; 2] = [
+        Box::new(|linked| linked.key_package[0] ^= 1),
+        Box::new(move |linked| linked.acceptance = mallorys_acceptance.clone()),
+    ];
+    for (index, change) in changes.into_iter().enumerate() {
+        let code = bob.create_test_link_code().await.unwrap();
+        let slot = bucket.link_slot(&code.token, "answer").await.unwrap().unwrap();
+        let Answer::RequestKey(posted_key) = Answer::decode(&slot).unwrap() else {
+            panic!("the code's key is up");
+        };
+        let mailbox = BucketLinkMailbox {
+            bucket: bucket.clone(),
+            token: code.token,
+        };
+        let linking = crate::workspace::DeviceLinking::begin_with(
+            data_dir(&root.path().join(format!("phone-{index}"))),
+            code.clone(),
+            crate::membership::link::Platform::Linux,
+            mailbox,
+        )
+        .await
+        .unwrap();
+        let mut copy = linking.request().clone();
+        change(&mut copy.linked);
+        let put_request = |request| {
+            let sealed = seal_link_request(&code, &posted_key, request).unwrap();
+            bucket.put_link_slot(&code.token, "request", sealed)
+        };
+        put_request(&copy).await.unwrap();
+
+        assert!(bob.pending_link().await.unwrap().is_none(), "case {index}");
+        assert_eq!(linking.check_now().await.unwrap(), None, "case {index}");
+
+        put_request(linking.request()).await.unwrap();
+        assert!(bob.pending_link().await.unwrap().is_some(), "case {index}");
+    }
+}
+
+/// Someone with the bucket keys who can forge Bob's Ed25519 signatures, but
+/// not his ML-DSA ones, swaps answers of their own into the slot of a link
+/// Bob confirmed: a stop for the new device, then a hand-over for another
+/// device. Either, signed by Bob, would end the link and wipe the new
+/// device. It passes over both, Bob's device puts its hand-over back, and
+/// the link ends as it should.
+#[tokio::test(flavor = "multi_thread")]
+async fn answers_forged_with_the_vouchers_ed25519_key_alone_dont_end_a_link() {
+    use crate::{
+        membership::{
+            handover::{Answer, forged_handover_for_test, forged_stop_for_test},
+            link::Platform,
+        },
+        transport::bucket::read_only::ReadingConnector,
+        workspace::{CheckOnNewDevice, DeviceLinking, JoinCancel, device_linking::is_an_ending},
+    };
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let code = bob.create_test_link_code().await.unwrap();
+    let mailbox = BucketLinkMailbox {
+        bucket: bucket.clone(),
+        token: code.token,
+    };
+    let mut linking = DeviceLinking::begin_with(
+        data_dir(&root.path().join("phone")),
+        code.clone(),
+        Platform::Linux,
+        mailbox,
+    )
+    .await
+    .unwrap();
+    let cancel = JoinCancel::new();
+    bob.pending_link().await.unwrap().unwrap();
+    let CheckOnNewDevice::Code(shown) = linking.wait_for_check(&cancel).await.unwrap() else {
+        panic!("the check answers this device");
+    };
+    bob.confirm_link(&shown).await.unwrap();
+    let forger = SigningKeys::forged(&bob.inner.identity, &SecretKey::generate());
+    let someone_else = SecretKey::generate().public();
+    let forged = [
+        Answer::Stopped(forged_stop_for_test(&forger, &code, &linking.request_device())),
+        Answer::Handover(forged_handover_for_test(&forger, &code, &someone_else)),
+    ];
+    for (index, answer) in forged.into_iter().enumerate() {
+        bucket
+            .put_link_slot(&code.token, "answer", answer.encode().unwrap())
+            .await
+            .unwrap();
+
+        let read = linking.handover_now().await;
+
+        assert!(
+            !matches!(&read, Err(error) if is_an_ending(error)),
+            "case {index}"
+        );
+    }
+
+    bob.sync().await;
+    let reading = linking
+        .wait_for_handover_with(&cancel, ReadingConnector::over(connector(&bucket)))
+        .await
+        .unwrap();
+    admin.sync().await;
+    let phone = linking
+        .wait_until_added_with(reading, &cancel, connector(&bucket), Networking::Offline)
+        .await
+        .unwrap();
+    assert_eq!(phone.state().store.person_of(&phone.me()).unwrap(), bob.me());
 }
 
 /// A device clears only the slots of codes it made itself. Another

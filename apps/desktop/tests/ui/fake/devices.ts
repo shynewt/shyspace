@@ -6,7 +6,6 @@ import type {
   DeviceInfo,
   DeviceNotice,
   LinkCheck,
-  LinkCodeSummary,
   PendingLink,
   Session,
 } from "../../../src/lib/api";
@@ -189,7 +188,8 @@ export class FakeDevices {
         this.context.onChange();
         return null;
       case "read_link_code":
-        return this.readLinkCode(requireString(args, "code"));
+        this.readLinkCode(requireString(args, "code"));
+        return null;
       case "begin_device_link":
         return this.begin(requireString(args, "code"));
       case "wait_for_device_link_handover":
@@ -222,7 +222,7 @@ export class FakeDevices {
   private createCode(): string {
     if (this.devices.length >= MAX_DEVICES) throw TOO_MANY;
     if (this.hasReachedDailyLimit) throw DAILY_LIMIT;
-    const prefix = "shyl2_";
+    const prefix = "shyl3_";
     this.openCode = { code: `${prefix}${randomCodeText(this.codeCharacters - prefix.length)}`, hasAsked: false };
     return this.openCode.code;
   }
@@ -310,13 +310,12 @@ export class FakeDevices {
     return null;
   }
 
-  private readLinkCode(code: string): LinkCodeSummary {
+  private readLinkCode(code: string): void {
     const compact = code.replace(/\s+/g, "");
-    if (!compact.startsWith("shyl2_") || compact.length < 20) {
+    if (!compact.startsWith("shyl3_") || compact.length < 20) {
       throw "This isn't a link code. Copy it again from your other device.";
     }
     if (compact.includes("expired")) throw "This code has run out. Show a new one on your other device.";
-    return { workspace_name: "Acme" };
   }
 
   private thisDevice(): StoredDevice {

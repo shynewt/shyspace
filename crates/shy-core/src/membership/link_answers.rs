@@ -1,14 +1,16 @@
 //! What the admin's app writes back about a link: the welcome for a device
-//! it added, or why it didn't add one. Both are signed by the admin and
-//! bound to the code's token and the device, so someone with the bucket
-//! keys can neither forge a refusal, which makes the new device wipe what
-//! it was handed, nor move a welcome to another link.
+//! it added, or why it didn't add one. Both are signed by the admin, hybrid
+//! under the key the link code pins, and bound to the code's token and the
+//! device, so someone with the bucket keys can neither forge a refusal,
+//! which makes the new device wipe what it was handed, nor move a welcome to
+//! another link.
 
 use anyhow::{Context, Result, ensure};
-use iroh::{PublicKey, SecretKey};
+use iroh::PublicKey;
 use serde::{Deserialize, Serialize};
 
-use super::{admin::DeviceWelcome, device::verify_signature, link::Token};
+use super::{admin::DeviceWelcome, link::Token};
+use crate::signing::{HybridSignature, Purpose, SignerId, SigningKeys};
 
 const WELCOME_LABEL: &str = "shyspace link welcome v1";
 const OUTCOME_LABEL: &str = "shyspace link outcome v1";
@@ -63,11 +65,10 @@ fn outcome_bytes(workspace_id: &str, outcome: &Outcome) -> Result<Vec<u8>> {
 }
 
 impl SignedOutcome {
-    pub fn sign(admin: &SecretKey, workspace_id: &str, outcome: Outcome) -> Result<Self> {
+    pub fn sign(admin: &SigningKeys, workspace_id: &str, outcome: Outcome) -> Result<Self> {
         let signature = admin
-            .sign(&outcome_bytes(workspace_id, &outcome)?)
-            .to_bytes()
-            .to_vec();
+            .sign(Purpose::LinkOutcome, &outcome_bytes(workspace_id, &outcome)?)?
+            .to_bytes()?;
         Ok(Self { outcome, signature })
     }
 
@@ -82,13 +83,14 @@ impl SignedOutcome {
     /// The outcome, if the admin signed it for this code and this device.
     pub fn read(
         &self,
-        admin: &PublicKey,
+        admin: &SignerId,
         workspace_id: &str,
         token: &Token,
         device: &PublicKey,
     ) -> Result<&Outcome> {
-        verify_signature(
+        verify_by(
             admin,
+            Purpose::LinkOutcome,
             &outcome_bytes(workspace_id, &self.outcome)?,
             &self.signature,
         )
@@ -128,16 +130,18 @@ fn welcome_bytes(
 
 impl SignedWelcome {
     pub fn sign(
-        admin: &SecretKey,
+        admin: &SigningKeys,
         workspace_id: &str,
         token: &Token,
         device: &PublicKey,
         welcome: &DeviceWelcome,
     ) -> Result<Self> {
         let signature = admin
-            .sign(&welcome_bytes(workspace_id, token, device, welcome)?)
-            .to_bytes()
-            .to_vec();
+            .sign(
+                Purpose::LinkWelcome,
+                &welcome_bytes(workspace_id, token, device, welcome)?,
+            )?
+            .to_bytes()?;
         Ok(Self {
             welcome: welcome.welcome.clone(),
             sealed_grant: welcome.sealed_grant.clone(),
@@ -157,7 +161,7 @@ impl SignedWelcome {
     /// The welcome, if the admin signed it for this code and this device.
     pub fn read(
         &self,
-        admin: &PublicKey,
+        admin: &SignerId,
         workspace_id: &str,
         token: &Token,
         device: &PublicKey,
@@ -167,8 +171,9 @@ impl SignedWelcome {
             sealed_grant: self.sealed_grant.clone(),
             map_digest: self.map_digest,
         };
-        verify_signature(
+        verify_by(
             admin,
+            Purpose::LinkWelcome,
             &welcome_bytes(workspace_id, token, device, &welcome)?,
             &self.signature,
         )
@@ -177,11 +182,49 @@ impl SignedWelcome {
     }
 }
 
+fn verify_by(signer: &SignerId, purpose: Purpose, bytes: &[u8], signature: &[u8]) -> Result<()> {
+    signer.verify(purpose, bytes, &HybridSignature::from_bytes(signature)?)
+}
+
 #[cfg(test)]
 mod tests {
+    use iroh::SecretKey;
+
     use super::*;
 
     const WORKSPACE: &str = "acme";
+
+    struct Admin {
+        identity: SecretKey,
+        keys: SigningKeys,
+        pin: SignerId,
+    }
+
+    fn admin() -> Admin {
+        let identity = SecretKey::generate();
+        let keys = SigningKeys::derive(&identity).unwrap();
+        Admin {
+            pin: keys.signer_id(),
+            identity,
+            keys,
+        }
+    }
+
+    /// Someone else, and someone who can forge the admin's Ed25519
+    /// signatures beside an ML-DSA key of their own.
+    fn forgers(admin: &Admin) -> [SigningKeys; 2] {
+        [
+            SigningKeys::derive(&SecretKey::generate()).unwrap(),
+            SigningKeys::forged(&admin.identity, &SecretKey::generate()),
+        ]
+    }
+
+    fn other_pin(admin: &Admin) -> SignerId {
+        SignerId {
+            key_hash: [9; 32],
+            ..admin.pin
+        }
+    }
 
     fn outcome(device: PublicKey) -> Outcome {
         Outcome {
@@ -202,68 +245,96 @@ mod tests {
 
     #[test]
     fn an_outcome_counts_only_signed_by_the_admin_for_its_code_and_device() {
-        let admin = SecretKey::generate();
+        let admin = admin();
         let device = SecretKey::generate().public();
-        let signed = SignedOutcome::sign(&admin, WORKSPACE, outcome(device)).unwrap();
+        let signed = SignedOutcome::sign(&admin.keys, WORKSPACE, outcome(device)).unwrap();
         let read = SignedOutcome::decode(&signed.encode().unwrap()).unwrap();
 
         assert_eq!(
-            read.read(&admin.public(), WORKSPACE, &[1; 16], &device).unwrap(),
+            read.read(&admin.pin, WORKSPACE, &[1; 16], &device).unwrap(),
             &outcome(device)
         );
         assert!(
-            read.read(&SecretKey::generate().public(), WORKSPACE, &[1; 16], &device)
+            read.read(&other_pin(&admin), WORKSPACE, &[1; 16], &device)
                 .is_err()
         );
-        assert!(read.read(&admin.public(), "other", &[1; 16], &device).is_err());
-        assert!(read.read(&admin.public(), WORKSPACE, &[9; 16], &device).is_err());
+        assert!(read.read(&admin.pin, "other", &[1; 16], &device).is_err());
+        assert!(read.read(&admin.pin, WORKSPACE, &[9; 16], &device).is_err());
         assert!(
-            read.read(
-                &admin.public(),
-                WORKSPACE,
-                &[1; 16],
-                &SecretKey::generate().public()
-            )
-            .is_err()
-        );
-        let forged = SignedOutcome::sign(&SecretKey::generate(), WORKSPACE, outcome(device)).unwrap();
-        assert!(
-            forged
-                .read(&admin.public(), WORKSPACE, &[1; 16], &device)
+            read.read(&admin.pin, WORKSPACE, &[1; 16], &SecretKey::generate().public())
                 .is_err()
         );
+        for forger in forgers(&admin) {
+            let forged = SignedOutcome::sign(&forger, WORKSPACE, outcome(device)).unwrap();
+            assert!(forged.read(&admin.pin, WORKSPACE, &[1; 16], &device).is_err());
+        }
+        let bytes = outcome_bytes(WORKSPACE, &outcome(device)).unwrap();
+        for signature in [
+            admin.identity.sign(&bytes).to_bytes().to_vec(),
+            admin
+                .keys
+                .sign(Purpose::LinkWelcome, &bytes)
+                .unwrap()
+                .to_bytes()
+                .unwrap(),
+        ] {
+            let forged = SignedOutcome {
+                outcome: outcome(device),
+                signature,
+            };
+            assert!(forged.read(&admin.pin, WORKSPACE, &[1; 16], &device).is_err());
+        }
         assert!(SignedOutcome::decode(b"junk").is_err());
     }
 
     #[test]
     fn a_welcome_opens_only_signed_by_the_admin_for_its_code_and_device() {
-        let admin = SecretKey::generate();
+        let admin = admin();
         let device = SecretKey::generate().public();
-        let signed = SignedWelcome::sign(&admin, WORKSPACE, &[1; 16], &device, &welcome()).unwrap();
+        let signed = SignedWelcome::sign(&admin.keys, WORKSPACE, &[1; 16], &device, &welcome()).unwrap();
         let read = SignedWelcome::decode(&signed.encode().unwrap()).unwrap();
 
-        let opened = read.read(&admin.public(), WORKSPACE, &[1; 16], &device).unwrap();
+        let opened = read.read(&admin.pin, WORKSPACE, &[1; 16], &device).unwrap();
         assert_eq!(
             (opened.welcome, opened.sealed_grant, opened.map_digest),
             (vec![3; 50], vec![4; 80], [5; 32])
         );
-        assert!(read.read(&admin.public(), WORKSPACE, &[9; 16], &device).is_err());
         assert!(
-            read.read(
-                &admin.public(),
-                WORKSPACE,
-                &[1; 16],
-                &SecretKey::generate().public()
-            )
-            .is_err()
+            read.read(&other_pin(&admin), WORKSPACE, &[1; 16], &device)
+                .is_err()
+        );
+        assert!(read.read(&admin.pin, WORKSPACE, &[9; 16], &device).is_err());
+        assert!(
+            read.read(&admin.pin, WORKSPACE, &[1; 16], &SecretKey::generate().public())
+                .is_err()
         );
         let mut swapped_grant = signed.clone();
         swapped_grant.sealed_grant = vec![6; 80];
         assert!(
             swapped_grant
-                .read(&admin.public(), WORKSPACE, &[1; 16], &device)
+                .read(&admin.pin, WORKSPACE, &[1; 16], &device)
                 .is_err()
         );
+        for forger in forgers(&admin) {
+            let forged = SignedWelcome::sign(&forger, WORKSPACE, &[1; 16], &device, &welcome()).unwrap();
+            assert!(forged.read(&admin.pin, WORKSPACE, &[1; 16], &device).is_err());
+        }
+        let bytes = welcome_bytes(WORKSPACE, &[1; 16], &device, &welcome()).unwrap();
+        for signature in [
+            admin.identity.sign(&bytes).to_bytes().to_vec(),
+            admin
+                .keys
+                .sign(Purpose::LinkOutcome, &bytes)
+                .unwrap()
+                .to_bytes()
+                .unwrap(),
+        ] {
+            let forged = SignedWelcome {
+                signature,
+                ..signed.clone()
+            };
+            assert!(forged.read(&admin.pin, WORKSPACE, &[1; 16], &device).is_err());
+        }
         assert!(SignedWelcome::decode(b"junk").is_err());
     }
 

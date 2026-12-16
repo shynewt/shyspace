@@ -37,7 +37,7 @@ class InterruptedLinkTest {
             return PickedUpLink.Waiting
         }
 
-        override fun readLinkCode(text: String): String = error("not part of resuming")
+        override fun readLinkCode(text: String): Unit = error("not part of resuming")
 
         override suspend fun beginLink(code: String): LinkCheck = error("not part of resuming")
 

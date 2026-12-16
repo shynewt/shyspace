@@ -29,8 +29,6 @@ export type PendingLink =
   | { kind: "ran_out" };
 /** On the new device: the number to tap on the other device, or null if the person was quicker. */
 export type LinkCheck = { code: string | null };
-/** A pasted link code, read without contacting anything; the name is the code's own claim. */
-export type LinkCodeSummary = { workspace_name: string };
 /** Where a link picked up after a restart stands before its hand-over (Rust `CheckAfterRestart`). */
 export type CheckAfterRestart =
   | { kind: "code"; code: string }
@@ -613,7 +611,7 @@ export const api = {
   workspaceDeviceNotices: (workspaceId: string) => invoke<DeviceNotice[]>("workspace_device_notices", { workspaceId }),
   markDeviceNoticesSeen: () => invoke<void>("mark_device_notices_seen"),
   /** Whether pasted text is a usable link code, or why not, without contacting anything. */
-  readLinkCode: (code: string) => invoke<LinkCodeSummary>("read_link_code", { code }),
+  readLinkCode: (code: string) => invoke<void>("read_link_code", { code }),
   /** On the new device: starts linking, and waits for the number to show. */
   beginDeviceLink: (code: string) => invoke<LinkCheck>("begin_device_link", { code }),
   /** On the new device: waits for what the other device hands over, then shows the workspace for reading. */

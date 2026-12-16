@@ -131,10 +131,11 @@ impl Workspace {
             !Self::exists(&data.path),
             "this device already opened a hand-over"
         );
+        config::check_workspace_name(&handover.workspace_name)?;
         let local = data.open_local().await?;
         let config = WorkspaceConfig {
             workspace_id: code.workspace_id.clone(),
-            name: code.workspace_name.clone(),
+            name: handover.workspace_name.clone(),
             admin: code.admin,
             bucket: handover.bucket.clone(),
         };

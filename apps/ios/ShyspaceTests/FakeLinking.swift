@@ -5,9 +5,8 @@ import ShyCore
 /// The core's link calls as each test sets them. A step that should wait does so until the test
 /// lets it go through its gate.
 final class FakeLinking: PhoneLinking {
-    var onReadLinkCode: (String) throws -> String = { text in
+    var onReadLinkCode: (String) throws -> Void = { text in
         guard text == FakeLinking.wholeCode else { throw ShyError.Failed(reason: "That isn't a whole link code.") }
-        return "Acme"
     }
     var onBeginLink: (String) async throws -> LinkCheck = { _ in .showNumber("123456") }
     var onHandover: () async throws -> String = { "acme-id" }
@@ -19,7 +18,7 @@ final class FakeLinking: PhoneLinking {
 
     static let wholeCode = "shy-link-whole-code"
 
-    func readLinkCode(_ text: String) throws -> String { try onReadLinkCode(text) }
+    func readLinkCode(_ text: String) throws { try onReadLinkCode(text) }
     func beginLink(code: String) async throws -> LinkCheck { try await onBeginLink(code) }
     func waitForLinkHandover() async throws -> String { try await onHandover() }
     func waitUntilLinked() async throws { try await onWaitUntilLinked() }

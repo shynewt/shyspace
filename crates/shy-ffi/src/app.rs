@@ -5,7 +5,7 @@ use std::sync::Arc;
 use shy_core::{
     BucketConfig, Networking, Profile,
     membership::link::Platform,
-    views::{LinkCodeSummary, WorkspaceItem},
+    views::WorkspaceItem,
     workspace::{CheckAfterRestart, CheckOnNewDevice},
     workspaces::{DeviceKeys, LinkStop, ResumedLinkStep, Workspaces},
 };
@@ -115,7 +115,7 @@ impl ShyApp {
 
     /// Whether `text` is a whole link code that hasn't run out, so a screen
     /// can take it at once; the core's words for the person if not.
-    pub fn read_link_code(&self, text: String) -> Result<LinkCodeSummary, ShyError> {
+    pub fn read_link_code(&self, text: String) -> Result<(), ShyError> {
         Ok(Workspaces::read_link_code(&text)?)
     }
 

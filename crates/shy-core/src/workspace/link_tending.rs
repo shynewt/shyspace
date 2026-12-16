@@ -138,12 +138,9 @@ impl Workspace {
         let Some(bytes) = self.bucket().link_reply(token, device, "outcome").await? else {
             return Ok(None);
         };
-        let config = &self.inner.config;
-        let outcome = SignedOutcome::decode(&bytes).and_then(|signed| {
-            Ok(signed
-                .read(&config.admin, &config.workspace_id, token, device)?
-                .clone())
-        });
+        let (admin, workspace_id) = (link.code.admin_signer(), &link.code.workspace_id);
+        let outcome = SignedOutcome::decode(&bytes)
+            .and_then(|signed| Ok(signed.read(&admin, workspace_id, token, device)?.clone()));
         match outcome {
             Ok(outcome) if outcome.certificate_hash == link.certificate.certificate.hash()? => {
                 Ok(Some(outcome.reason))

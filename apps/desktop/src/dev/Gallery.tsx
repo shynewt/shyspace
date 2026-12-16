@@ -329,7 +329,7 @@ export default function Gallery() {
 }
 
 /** As long as a real link code, so the QR code shows at its real size. */
-const EXAMPLE_LINK_CODE = `shyl2_${"Zm9vYmFy".repeat(177)}`;
+const EXAMPLE_LINK_CODE = `shyl3_${"Zm9vYmFy".repeat(177)}`;
 
 function Example({ title, children }: { title: string; children: ReactNode }) {
   return (

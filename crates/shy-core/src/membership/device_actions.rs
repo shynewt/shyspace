@@ -294,8 +294,8 @@ impl Workspace {
             certificate_hash: certificate.hash()?,
             reason,
         };
-        let signed =
-            SignedOutcome::sign(&self.inner.identity, &self.inner.config.workspace_id, outcome)?.encode()?;
+        let signed = SignedOutcome::sign(&self.inner.signing_keys, &self.inner.config.workspace_id, outcome)?
+            .encode()?;
         let now = now_ms()?;
         let owes_key_only_commit =
             reason.needs_key_only_commit() && !self.is_past_daily_limit(&certificate.person)?;
@@ -351,7 +351,7 @@ impl Workspace {
                 map_digest: welcome.map_digest,
             };
             let signed = SignedWelcome::sign(
-                &self.inner.identity,
+                &self.inner.signing_keys,
                 &self.inner.config.workspace_id,
                 &welcome.token,
                 &welcome.device,

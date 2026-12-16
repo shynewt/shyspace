@@ -312,6 +312,11 @@ pub enum Purpose {
     DeviceAcceptance,
     DeviceVoucher,
     Op,
+    LinkCheck,
+    LinkHandover,
+    LinkStopped,
+    LinkOutcome,
+    LinkWelcome,
     #[cfg(test)]
     Test,
     #[cfg(test)]
@@ -328,6 +333,11 @@ impl Purpose {
             Self::DeviceAcceptance => "shyspace device acceptance signature v1",
             Self::DeviceVoucher => "shyspace device voucher signature v1",
             Self::Op => "shyspace op signature v1",
+            Self::LinkCheck => "shyspace link check signature v1",
+            Self::LinkHandover => "shyspace sealed link handover v1",
+            Self::LinkStopped => "shyspace link stopped signature v1",
+            Self::LinkOutcome => "shyspace link outcome signature v1",
+            Self::LinkWelcome => "shyspace link welcome signature v1",
             #[cfg(test)]
             Self::Test => "test purpose",
             #[cfg(test)]

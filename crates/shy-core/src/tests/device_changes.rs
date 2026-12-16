@@ -295,7 +295,7 @@ fn outcome_in(
     let signed = crate::membership::link_answers::SignedOutcome::decode(bytes).unwrap();
     signed
         .read(
-            &admin.me(),
+            &admin.inner.signing_keys.signer_id(),
             &admin.inner.config.workspace_id,
             &asked.token,
             &asked.device,
@@ -317,7 +317,7 @@ async fn a_link_the_person_asked_for_is_added_once_and_its_welcome_put_up() {
     )
     .unwrap()
     .read(
-        &admin.me(),
+        &admin.inner.signing_keys.signer_id(),
         &admin.inner.config.workspace_id,
         &asked.token,
         &asked.device,
@@ -325,7 +325,12 @@ async fn a_link_the_person_asked_for_is_added_once_and_its_welcome_put_up() {
     .unwrap();
     let phone = asked
         .enrollment
-        .finish_with(welcome, connector(&bucket), crate::Networking::Offline)
+        .finish_with(
+            welcome,
+            TEST_WORKSPACE_NAME.into(),
+            connector(&bucket),
+            crate::Networking::Offline,
+        )
         .await
         .unwrap();
     sync_all(&[&admin, &bob, &phone]).await;
@@ -368,7 +373,7 @@ async fn a_half_settled_link_gets_its_welcome_once_the_admin_settles() {
     )
     .unwrap()
     .read(
-        &admin.me(),
+        &admin.inner.signing_keys.signer_id(),
         &admin.inner.config.workspace_id,
         &asked.token,
         &asked.device,
@@ -376,7 +381,12 @@ async fn a_half_settled_link_gets_its_welcome_once_the_admin_settles() {
     .unwrap();
     let phone = asked
         .enrollment
-        .finish_with(welcome, connector(&bucket), crate::Networking::Offline)
+        .finish_with(
+            welcome,
+            TEST_WORKSPACE_NAME.into(),
+            connector(&bucket),
+            crate::Networking::Offline,
+        )
         .await
         .unwrap();
     sync_all(&[&admin, &bob, &phone]).await;
@@ -414,7 +424,7 @@ async fn a_half_settled_link_keeps_its_welcome_through_the_admins_next_change() 
     )
     .unwrap()
     .read(
-        &admin.me(),
+        &admin.inner.signing_keys.signer_id(),
         &admin.inner.config.workspace_id,
         &asked.token,
         &asked.device,
@@ -422,7 +432,12 @@ async fn a_half_settled_link_keeps_its_welcome_through_the_admins_next_change() 
     .unwrap();
     let phone = asked
         .enrollment
-        .finish_with(welcome, connector(&bucket), crate::Networking::Offline)
+        .finish_with(
+            welcome,
+            TEST_WORKSPACE_NAME.into(),
+            connector(&bucket),
+            crate::Networking::Offline,
+        )
         .await
         .unwrap();
     sync_all(&[&admin, &bob, &phone]).await;
@@ -569,7 +584,7 @@ async fn owed_work_left_by_a_crash_after_the_acted_mark_is_finished_on_the_next_
     // and the outcome's upload.
     let refused = ask_to_link(&bob, &mut bobs, &root.path().join("tablet"), &admin).await;
     let outcome = crate::membership::link_answers::SignedOutcome::sign(
-        &admin.inner.identity,
+        &admin.inner.signing_keys,
         &admin.inner.config.workspace_id,
         crate::membership::link_answers::Outcome {
             token: refused.token,

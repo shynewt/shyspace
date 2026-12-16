@@ -36,7 +36,7 @@ test("the link code shows on one line, whole and selectable, named and out of th
   const line = dialog.getByRole("textbox", { name: "The link code" });
 
   const code = await line.inputValue();
-  expect(code).toMatch(/^shyl2_/);
+  expect(code).toMatch(/^shyl3_/);
   expect(code.length).toBeGreaterThan(1000);
   await expect(line).toHaveAttribute("readonly");
   await expect(line).toHaveAttribute("tabindex", "-1");

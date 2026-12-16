@@ -9,7 +9,9 @@ import uniffi.shy_ffi.ShyApp
 
 /** [PhoneLinking] through the core's link calls. */
 class CorePhoneLinking(private val app: ShyApp) : PhoneLinking {
-    override fun readLinkCode(text: String): String = app.readLinkCode(text).workspaceName
+    override fun readLinkCode(text: String) {
+        app.readLinkCode(text)
+    }
 
     override suspend fun beginLink(code: String): LinkCheck = when (val check = app.beginLink(code, Platform.ANDROID)) {
         is CheckOnNewDevice.Code -> LinkCheck.ShowNumber(check.v1)

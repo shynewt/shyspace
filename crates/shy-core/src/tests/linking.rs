@@ -49,7 +49,6 @@ async fn posted_key(bucket: &Bucket, code: &LinkCode) -> Vec<u8> {
 async fn ask_with(code: &LinkCode, posted_key: &[u8], dir: &std::path::Path, bucket: &Bucket) -> NewDevice {
     let link = DeviceLink {
         workspace_id: code.workspace_id.clone(),
-        workspace_name: code.workspace_name.clone(),
         admin: code.admin,
         admin_key_hash: code.admin_key_hash,
         admin_mls_key: code.admin_mls_key.clone(),
@@ -83,7 +82,7 @@ async fn code_on(new: &NewDevice, bucket: &Bucket, code: &LinkCode) -> String {
     let Answer::Check(check) = answer(bucket, code).await else {
         panic!("the check comes first");
     };
-    match read_check(code, &new.request.device, &new.handover.public, &check).unwrap() {
+    match read_check(code, &new.request, &check).unwrap() {
         CheckReading::Code(shown) => shown,
         CheckReading::SomeoneElse => panic!("the check answers this device"),
     }
@@ -122,11 +121,21 @@ async fn a_device_linked_with_a_code_reads_at_once_and_is_added_by_the_admins_ap
         .unwrap();
     let welcome = SignedWelcome::decode(&welcome_bytes)
         .unwrap()
-        .read(&admin.me(), &code.workspace_id, &code.token, &new.request.device)
+        .read(
+            &code.admin_signer(),
+            &code.workspace_id,
+            &code.token,
+            &new.request.device,
+        )
         .unwrap();
     let phone = new
         .enrollment
-        .finish_with(welcome, connector(&bucket), Networking::Offline)
+        .finish_with(
+            welcome,
+            TEST_WORKSPACE_NAME.into(),
+            connector(&bucket),
+            Networking::Offline,
+        )
         .await
         .unwrap();
     sync_all(&[&admin, &bob, &phone]).await;
@@ -137,11 +146,11 @@ async fn a_device_linked_with_a_code_reads_at_once_and_is_added_by_the_admins_ap
 
 /// The desktop app draws a link code with lean-qr's defaults: error
 /// correction L, up to version 40, which holds 2,953 characters in the byte
-/// mode a code's alphabet needs.
+/// mode a code's alphabet needs. The longest code has the length
+/// `docs/security.md` gives.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_longest_link_code_the_settings_allow_fits_a_qr_code() {
     use crate::{
-        config::MAX_WORKSPACE_NAME_CHARS,
         membership::link::{ANSWER_LIFETIME_MS, LINK_CODE_LIFETIME_MS},
         transport::bucket::{
             BucketConfig, MAX_ACCESS_KEY_ID_CHARS, MAX_BUCKET_CHARS, MAX_ENDPOINT_CHARS, MAX_REGION_CHARS,
@@ -176,8 +185,6 @@ async fn the_longest_link_code_the_settings_allow_fits_a_qr_code() {
         .unwrap();
     code.request_url = links.request_url;
     code.answer_url = links.answer_url;
-    code.workspace_name = "\u{1d11e}".repeat(MAX_WORKSPACE_NAME_CHARS);
-    assert_eq!(code.workspace_name.len(), 4 * MAX_WORKSPACE_NAME_CHARS);
 
     let encoded = code.encode().unwrap();
     assert!(
@@ -185,6 +192,7 @@ async fn the_longest_link_code_the_settings_allow_fits_a_qr_code() {
         "{} characters",
         encoded.len()
     );
+    assert_eq!(encoded.len(), 2505);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -469,6 +477,27 @@ async fn a_hand_over_missing_an_epoch_opens_nothing() {
     assert!(error.contains("one entry per epoch"), "{error}");
 }
 
+/// The workspace's name comes with the hand-over, held to the limit a new
+/// workspace's is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hand_over_with_a_name_past_the_limit_opens_nothing() {
+    let (root, bucket, _admin, bob) = admin_and_bob().await;
+    let (_code, mut linking) = handed_over(&bob, &root.path().join("phone"), &bucket).await;
+    let mut handover = linking.handover_now().await.unwrap().unwrap();
+    assert_eq!(handover.workspace_name, TEST_WORKSPACE_NAME);
+    handover.workspace_name = "w".repeat(crate::config::MAX_WORKSPACE_NAME_CHARS + 1);
+
+    let opened = linking
+        .open_reading_from(handover, ReadingConnector::over(connector(&bucket)))
+        .await;
+
+    let Err(error) = opened else {
+        panic!("a hand-over with a name past the limit opened");
+    };
+    let error = format!("{error:#}");
+    assert!(error.contains("name is too long"), "{error}");
+}
+
 /// What is written after the epoch handed over waits, unread and without an
 /// error, until the device is added.
 #[tokio::test(flavor = "multi_thread")]
@@ -631,10 +660,11 @@ async fn a_signed_refusal_wipes_both_stores_on_the_new_device() {
     assert_enrollment_gone(&dir);
 }
 
-/// Someone with the bucket keys can't make the new device give up.
+/// Someone with the bucket keys, even one who can forge the admin's Ed25519
+/// signatures, can't make the new device give up, nor hand MLS a welcome.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_outcome_the_admin_did_not_sign_wipes_nothing() {
-    let (root, bucket, _admin, bob) = admin_and_bob().await;
+async fn an_outcome_or_welcome_the_admin_did_not_sign_is_ignored() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
     let dir = root.path().join("phone");
     let code = bob.create_test_link_code().await.unwrap();
     let mut linking = begin_linking(&code, &dir, &bucket).await;
@@ -648,30 +678,87 @@ async fn an_outcome_the_admin_did_not_sign_wipes_nothing() {
         .wait_for_handover_with(&cancel, ReadingConnector::over(connector(&bucket)))
         .await
         .unwrap();
-    let forged = SignedOutcome::sign(
-        &bob.inner.identity,
-        &code.workspace_id,
-        Outcome {
+    let forgers = [
+        crate::signing::SigningKeys::derive(&bob.inner.identity).unwrap(),
+        crate::signing::SigningKeys::forged(&admin.inner.identity, &iroh::SecretKey::generate()),
+    ];
+    for forger in &forgers {
+        let welcome = crate::membership::admin::DeviceWelcome {
+            welcome: vec![1; 64],
+            sealed_grant: vec![2; 64],
+            map_digest: [3; 32],
+        };
+        let forged = SignedWelcome::sign(forger, &code.workspace_id, &code.token, &reading.me(), &welcome)
+            .unwrap()
+            .encode()
+            .unwrap();
+        bucket
+            .put_link_reply(&code.token, &reading.me(), "welcome", forged)
+            .await
+            .unwrap();
+        let outcome = Outcome {
             token: code.token,
             device: reading.me(),
             certificate_hash: [0; 32],
             reason: Reason::Cancelled,
-        },
-    )
-    .unwrap()
-    .encode()
-    .unwrap();
-    bucket
-        .put_link_reply(&code.token, &reading.me(), "outcome", forged)
-        .await
-        .unwrap();
-    bucket
-        .put_link_reply(&code.token, &reading.me(), "welcome", b"junk".to_vec())
-        .await
-        .unwrap();
+        };
+        let forged = SignedOutcome::sign(forger, &code.workspace_id, outcome)
+            .unwrap()
+            .encode()
+            .unwrap();
+        bucket
+            .put_link_reply(&code.token, &reading.me(), "outcome", forged)
+            .await
+            .unwrap();
 
-    assert!(linking.added_now(&reading).await.unwrap().is_none());
-    assert!(linking_store_of(&dir).exists());
+        assert!(linking.added_now(&reading).await.unwrap().is_none());
+        assert!(linking_store_of(&dir).exists());
+    }
+}
+
+/// Nor can they make the voucher end the link and write a removal for the
+/// device: the admin's app still adds it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_voucher_ignores_an_outcome_the_admin_did_not_sign() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let code = bob.create_test_link_code().await.unwrap();
+    let mut linking = begin_linking(&code, &root.path().join("phone"), &bucket).await;
+    let cancel = JoinCancel::new();
+    bob.pending_link().await.unwrap().unwrap();
+    let CheckOnNewDevice::Code(shown) = linking.wait_for_check(&cancel).await.unwrap() else {
+        panic!("the check answers this device");
+    };
+    bob.confirm_link(&shown).await.unwrap();
+    let device = linking.request_device();
+    let link = bob.state().store.pending_links().unwrap().remove(0);
+    let certificate_hash = link.certificate.certificate.hash().unwrap();
+    let forgers = [
+        crate::signing::SigningKeys::derive(&bob.inner.identity).unwrap(),
+        crate::signing::SigningKeys::forged(&admin.inner.identity, &iroh::SecretKey::generate()),
+    ];
+    for forger in &forgers {
+        let outcome = Outcome {
+            token: code.token,
+            device,
+            certificate_hash,
+            reason: Reason::Cancelled,
+        };
+        let forged = SignedOutcome::sign(forger, &code.workspace_id, outcome)
+            .unwrap()
+            .encode()
+            .unwrap();
+        bucket
+            .put_link_reply(&code.token, &device, "outcome", forged)
+            .await
+            .unwrap();
+
+        bob.sync().await;
+
+        assert!(!bob.has_asked_to_remove(&device).unwrap());
+        assert!(!bob.state().store.pending_links().unwrap()[0].is_refused);
+    }
+    admin.sync().await;
+    assert!(admin.state().store.was_ever_member(&device).unwrap());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1095,7 +1182,7 @@ async fn a_link_whose_hand_over_never_went_up_in_time_is_cancelled() {
         .unwrap();
     let signed = SignedOutcome::decode(&outcome).unwrap();
     let read = signed
-        .read(&admin.me(), &code.workspace_id, &code.token, &device)
+        .read(&code.admin_signer(), &code.workspace_id, &code.token, &device)
         .unwrap();
     assert_eq!(read.reason, Reason::Cancelled);
 }
@@ -1481,7 +1568,7 @@ async fn a_device_still_linking_can_be_removed_from_another_of_your_devices() {
         .unwrap();
     let signed = SignedOutcome::decode(&outcome).unwrap();
     let read = signed
-        .read(&admin.me(), &code.workspace_id, &code.token, &tablet)
+        .read(&code.admin_signer(), &code.workspace_id, &code.token, &tablet)
         .unwrap();
     assert_eq!(read.reason, Reason::Cancelled);
 }
@@ -1520,7 +1607,8 @@ async fn a_stop_for_another_device_is_ignored() {
     let code = bob.create_test_link_code().await.unwrap();
     let linking = begin_linking(&code, &root.path().join("phone"), &bucket).await;
     let stranger = iroh::SecretKey::generate().public();
-    let stop = crate::membership::handover::SignedStop::sign(&bob.inner.identity, &code, &stranger).unwrap();
+    let stop =
+        crate::membership::handover::SignedStop::sign(&bob.inner.signing_keys, &code, &stranger).unwrap();
     bucket
         .put_link_slot(&code.token, "answer", Answer::Stopped(stop).encode().unwrap())
         .await
@@ -1677,7 +1765,7 @@ async fn a_stale_outcome_wipes_nothing_on_the_new_device() {
     let dir = root.path().join("phone");
     let (code, linking, reading) = reading_device(&bob, &dir, &bucket).await;
     let stale = SignedOutcome::sign(
-        &admin.inner.identity,
+        &admin.inner.signing_keys,
         &code.workspace_id,
         Outcome {
             token: code.token,
@@ -1706,7 +1794,7 @@ async fn an_outcome_for_an_earlier_certificate_is_passed_over() {
     let (code, _linking) = handed_over(&bob, &root.path().join("phone"), &bucket).await;
     let device = bob.state().store.pending_links().unwrap()[0].request.device;
     let earlier = SignedOutcome::sign(
-        &admin.inner.identity,
+        &admin.inner.signing_keys,
         &code.workspace_id,
         Outcome {
             token: code.token,
@@ -2444,12 +2532,14 @@ async fn the_app_shows_the_reading_workspace_then_the_real_one_in_its_place() {
         let reading = device.wait_for_link_handover().await.unwrap();
         assert!(reading.is_reading_only());
         assert!(device.selected().unwrap().is_reading_only(), "shown at once");
+        assert_eq!(reading.name(), bob.name(), "the name came with the hand-over");
         bob.sync().await;
         admin.sync().await;
 
         let joined = device.wait_until_linked(Networking::Offline).await.unwrap();
 
         assert!(!joined.is_reading_only());
+        assert_eq!(joined.name(), bob.name());
         let shown = device.open_workspaces();
         assert_eq!(shown.len(), 1, "the real workspace took the reading one's place");
         assert!(!shown[0].is_reading_only());
@@ -2582,7 +2672,7 @@ async fn the_apps_link_steps_refuse_clearly_out_of_turn() {
         assert!(format!("{nothing:#}").contains("no link to stop"), "{nothing:#}");
 
         let code = bob.create_test_link_code().await.unwrap();
-        let CheckOnNewDevice::Code(_) = begin_in_app(&device, &bob, &code).await else {
+        let CheckOnNewDevice::Code(shown) = begin_in_app(&device, &bob, &code).await else {
             panic!("the number to show");
         };
         let not_yet = device.wait_until_linked(Networking::Offline).await.err().unwrap();
@@ -2590,11 +2680,24 @@ async fn the_apps_link_steps_refuse_clearly_out_of_turn() {
             format!("{not_yet:#}").contains("isn't reading yet"),
             "{not_yet:#}"
         );
-        let second = bob.create_test_link_code().await.unwrap().encode().unwrap();
+        let second = LinkCode {
+            token: [9; 16],
+            ..code.clone()
+        }
+        .encode()
+        .unwrap();
         let busy = device.begin_link(&second, Platform::Linux).await.err().unwrap();
-        assert!(format!("{busy:#}").contains("already linking"), "{busy:#}");
         assert!(
-            format!("{busy:#}").contains(&code.workspace_name),
+            format!("{busy:#}").contains("already linking to a workspace"),
+            "the name comes with the hand-over: {busy:#}"
+        );
+        bob.confirm_link(&shown).await.unwrap();
+        drop(device.wait_for_link_handover().await.unwrap());
+        let busy = device.begin_link(&second, Platform::Linux).await.err().unwrap();
+        assert!(
+            format!("{busy:#}").contains(&format!(
+                "already linking to \u{201c}{TEST_WORKSPACE_NAME}\u{201d}"
+            )),
             "names the workspace: {busy:#}"
         );
         assert!(
@@ -2644,7 +2747,7 @@ async fn early_waits_called_again_after_the_hand_over_touch_nothing() {
 }
 
 /// A pasted code is read by the core alone, so every app takes it the same
-/// way: the workspace's name, or why it can't be used.
+/// way: usable, or why not.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pasted_link_code_is_read_without_contacting_anything() {
     let (_root, _bucket, _admin, bob) = admin_and_bob().await;
@@ -2652,9 +2755,8 @@ async fn a_pasted_link_code_is_read_without_contacting_anything() {
     let encoded = code.encode().unwrap();
     let wrapped = wrap_as_pasted(&encoded);
 
-    let summary = crate::workspaces::Workspaces::read_link_code(&wrapped).unwrap();
+    crate::workspaces::Workspaces::read_link_code(&wrapped).unwrap();
 
-    assert_eq!(summary.workspace_name, code.workspace_name);
     for junk in ["", "hello", &encoded[..encoded.len() / 2], "shy3_abc"] {
         let refused = crate::workspaces::Workspaces::read_link_code(junk).unwrap_err();
         assert!(
@@ -3631,7 +3733,8 @@ async fn waiting_for_a_hand_over_that_went_to_someone_else_wipes_and_says_so() {
 }
 
 /// A hand-over the voucher didn't sign is junk from someone with the bucket
-/// keys: it ends nothing.
+/// keys, even if they can forge the voucher's Ed25519 signatures: it ends
+/// nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hand_over_the_voucher_did_not_sign_is_ignored() {
     within(async {
@@ -3640,14 +3743,21 @@ async fn a_hand_over_the_voucher_did_not_sign_is_ignored() {
         let code = bob.create_test_link_code().await.unwrap();
         let linking = begin_linking(&code, &dir, &bucket).await;
         bob.pending_link().await.unwrap().unwrap();
-        let forged = crate::membership::handover::forged_handover_for_test(&code, &linking.request_device());
-        bucket
-            .put_link_slot(&code.token, "answer", Answer::Handover(forged).encode().unwrap())
-            .await
-            .unwrap();
+        let forgers = [
+            crate::signing::SigningKeys::derive(&iroh::SecretKey::generate()).unwrap(),
+            crate::signing::SigningKeys::forged(&bob.inner.identity, &iroh::SecretKey::generate()),
+        ];
+        for keys in &forgers {
+            let forged =
+                crate::membership::handover::forged_handover_for_test(keys, &code, &linking.request_device());
+            bucket
+                .put_link_slot(&code.token, "answer", Answer::Handover(forged).encode().unwrap())
+                .await
+                .unwrap();
 
-        assert_eq!(linking.check_now().await.unwrap(), None);
-        assert!(linking_store_of(&dir).exists());
+            assert_eq!(linking.check_now().await.unwrap(), None);
+            assert!(linking_store_of(&dir).exists());
+        }
     })
     .await;
 }
@@ -3766,7 +3876,7 @@ async fn a_link_whose_voucher_is_removed_in_the_same_pass_is_refused() {
         let config = &admin.inner.config;
         let signed = crate::membership::link_answers::SignedOutcome::decode(&bytes).unwrap();
         let outcome = signed
-            .read(&config.admin, &config.workspace_id, &code.token, &phone)
+            .read(&code.admin_signer(), &config.workspace_id, &code.token, &phone)
             .unwrap();
         assert_eq!(outcome.reason, crate::membership::link_answers::Reason::Cancelled);
         bob.sync().await;
@@ -3967,7 +4077,12 @@ async fn an_overwritten_hand_over_is_put_back() {
         let (root, bucket, _admin, bob) = admin_and_bob().await;
         let (code, linking) = handed_over(&bob, &root.path().join("phone"), &bucket).await;
         let first = bucket.link_slot(&code.token, "answer").await.unwrap().unwrap();
-        let forged = crate::membership::handover::forged_handover_for_test(&code, &linking.request_device());
+        let someone_else = crate::signing::SigningKeys::derive(&iroh::SecretKey::generate()).unwrap();
+        let forged = crate::membership::handover::forged_handover_for_test(
+            &someone_else,
+            &code,
+            &linking.request_device(),
+        );
         bucket
             .put_link_slot(&code.token, "answer", Answer::Handover(forged).encode().unwrap())
             .await

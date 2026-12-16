@@ -28,7 +28,7 @@ class LinkKeeperTest {
         val added = CompletableDeferred<Unit>()
         @Volatile var waits = 0
 
-        override fun readLinkCode(text: String): String = error("not part of waiting")
+        override fun readLinkCode(text: String): Unit = error("not part of waiting")
 
         override suspend fun beginLink(code: String): LinkCheck = error("not part of waiting")
 

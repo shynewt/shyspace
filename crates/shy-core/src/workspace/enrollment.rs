@@ -42,7 +42,6 @@ const JOIN_COMMIT_RETRY: Duration = Duration::from_millis(50);
 #[derive(Debug, Clone)]
 pub struct DeviceLink {
     pub workspace_id: String,
-    pub workspace_name: String,
     pub admin: PublicKey,
     /// The hash of the admin's ML-DSA key, which the Welcome's admin must pin.
     pub admin_key_hash: [u8; 32],
@@ -173,17 +172,21 @@ impl DeviceEnrollment {
     /// Joins with the admin's welcome. Fails, and clears the folder so the
     /// next try makes a new key, if the device map doesn't match or the
     /// commit that added this device doesn't make it the person's.
+    /// `workspace_name` is the one the person's device handed over.
     pub async fn finish(
         self,
         welcome: DeviceWelcome,
+        workspace_name: String,
         options: impl Into<WorkspaceOptions>,
     ) -> Result<Workspace> {
-        self.finish_with(welcome, s3_connector(), options).await
+        self.finish_with(welcome, workspace_name, s3_connector(), options)
+            .await
     }
 
     pub(crate) async fn finish_with(
         self,
         welcome: DeviceWelcome,
+        workspace_name: String,
         connect: Connector,
         options: impl Into<WorkspaceOptions>,
     ) -> Result<Workspace> {
@@ -230,7 +233,7 @@ impl DeviceEnrollment {
         let admitted = Admitted {
             config: WorkspaceConfig {
                 workspace_id: link.workspace_id,
-                name: link.workspace_name,
+                name: workspace_name,
                 admin: link.admin,
                 bucket: granted.bucket,
             },

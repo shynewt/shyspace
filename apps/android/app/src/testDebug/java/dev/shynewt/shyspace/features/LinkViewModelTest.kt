@@ -28,9 +28,8 @@ class LinkViewModelTest {
         val check = CompletableDeferred<LinkCheck>()
         val handover = CompletableDeferred<String>()
 
-        override fun readLinkCode(text: String): String {
+        override fun readLinkCode(text: String) {
             if (text !in wholeCodes) throw ShyException.Failed("This isn't a link code. Copy it again from your other device.")
-            return "Acme"
         }
 
         override suspend fun beginLink(code: String): LinkCheck {

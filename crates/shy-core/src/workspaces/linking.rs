@@ -27,7 +27,6 @@ use crate::{
     },
     ops::now_ms,
     transport::{bucket::read_only::ReadingConnector, presigned::PresignedMailbox},
-    views::LinkCodeSummary,
     workspace::{
         CheckAfterRestart, CheckOnNewDevice, DeviceLinking, JoinCancel, ResumedLink, Workspace,
         WorkspaceOptions, linking_store::LINKING_SUFFIX,
@@ -222,13 +221,9 @@ struct StartedStep {
 impl Workspaces {
     /// Whether `text` is a whole, well-formed code that hasn't run out, so a
     /// screen can take a pasted code at once; a plain reason if not. Reads
-    /// nothing but the text. The workspace's name is the code's own claim,
-    /// unchecked until the person's device answers.
-    pub fn read_link_code(text: &str) -> Result<LinkCodeSummary> {
-        let code = read_code(text)?;
-        Ok(LinkCodeSummary {
-            workspace_name: code.workspace_name,
-        })
+    /// nothing but the text.
+    pub fn read_link_code(text: &str) -> Result<()> {
+        read_code(text).map(drop)
     }
 
     /// Starts linking this device with the code the person's other device
@@ -531,14 +526,17 @@ impl Workspaces {
     }
 
     /// Refuses a new link beside one kept on disk, naming its workspace if
-    /// this set holds it.
+    /// this set holds it and it was handed over.
     fn refuse_begin_beside_kept_link(&self) -> Result<()> {
         let slot = self.link_lock();
         let name = match &*slot {
             LinkSlot::Running(RunningStep {
                 step: Step::Begin(_), ..
             }) => return Ok(()),
-            LinkSlot::Held(held_link) => format!("\u{201c}{}\u{201d}", held_link.linking.workspace_name()),
+            LinkSlot::Held(held_link) => match &held_link.reading {
+                Some(reading) => format!("\u{201c}{}\u{201d}", reading.name()),
+                None => "a workspace".to_owned(),
+            },
             LinkSlot::Running(_) | LinkSlot::Idle => "a workspace".to_owned(),
         };
         bail!("This device is already linking to {name}. Pick that link up, or stop it, first.")

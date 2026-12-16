@@ -114,7 +114,7 @@ impl std::error::Error for CodeUsedByAnother {}
 
 /// Whether `error` ends the link, signed by the person's device: a stop or
 /// refusal, or a hand-over to someone else.
-fn is_an_ending(error: &anyhow::Error) -> bool {
+pub(crate) fn is_an_ending(error: &anyhow::Error) -> bool {
     error.downcast_ref::<LinkRefused>().is_some() || error.downcast_ref::<CodeUsedByAnother>().is_some()
 }
 
@@ -282,6 +282,12 @@ impl<M: JoinMailbox> DeviceLinking<M> {
         self.request.device
     }
 
+    /// The request this device sent.
+    #[cfg(test)]
+    pub(crate) fn request(&self) -> &LinkRequest {
+        &self.request
+    }
+
     /// Makes this link's code look `age_ms` older.
     #[cfg(test)]
     pub(crate) fn age_code(&mut self, age_ms: i64) {
@@ -347,11 +353,6 @@ impl<M: JoinMailbox> DeviceLinking<M> {
         }
     }
 
-    /// The workspace's name as the code claims it.
-    pub(crate) fn workspace_name(&self) -> &str {
-        &self.code.workspace_name
-    }
-
     /// The check, if the person's device has answered; a [`LinkRefused`]
     /// error if it stopped the link. Junk in the answer slot, from someone
     /// with the bucket keys, is ignored.
@@ -363,16 +364,14 @@ impl<M: JoinMailbox> DeviceLinking<M> {
     fn read_answer(&self, answer: Option<Answer>) -> Result<Option<CheckOnNewDevice>> {
         let device = &self.request.device;
         match answer {
-            Some(Answer::Check(check)) => {
-                match read_check(&self.code, device, &self.request.handover_key, &check) {
-                    Ok(CheckReading::Code(code)) => Ok(Some(CheckOnNewDevice::Code(code))),
-                    Ok(CheckReading::SomeoneElse) => Ok(Some(CheckOnNewDevice::SomeoneElse)),
-                    Err(error) => {
-                        warn!("ignoring a check the person's device didn't make: {error:#}");
-                        Ok(None)
-                    }
+            Some(Answer::Check(check)) => match read_check(&self.code, &self.request, &check) {
+                Ok(CheckReading::Code(code)) => Ok(Some(CheckOnNewDevice::Code(code))),
+                Ok(CheckReading::SomeoneElse) => Ok(Some(CheckOnNewDevice::SomeoneElse)),
+                Err(error) => {
+                    warn!("ignoring a check the person's device didn't make: {error:#}");
+                    Ok(None)
                 }
-            }
+            },
             Some(Answer::Handover(sealed)) => match handover_target(&self.code, &sealed) {
                 Ok(target) if target == *device => Ok(Some(CheckOnNewDevice::Confirmed)),
                 Ok(_) => Ok(Some(CheckOnNewDevice::SomeoneElse)),
@@ -532,7 +531,7 @@ impl<M: JoinMailbox> DeviceLinking<M> {
     /// a [`LinkRefused`] error; anything not signed by the admin for this
     /// code and device is ignored.
     pub(crate) async fn added_now(&self, reading: &Workspace) -> Result<Option<DeviceWelcome>> {
-        let (token, device, admin) = (&self.code.token, &self.request.device, &self.code.admin);
+        let (token, device, admin) = (&self.code.token, &self.request.device, &self.code.admin_signer());
         let workspace_id = &self.code.workspace_id;
         let bucket = reading.bucket();
         if let Some(bytes) = bucket.link_reply(token, device, "welcome").await? {
@@ -572,7 +571,6 @@ async fn is_cancelled_while_waiting(
 fn link_of(code: &LinkCode) -> DeviceLink {
     DeviceLink {
         workspace_id: code.workspace_id.clone(),
-        workspace_name: code.workspace_name.clone(),
         admin: code.admin,
         admin_key_hash: code.admin_key_hash,
         admin_mls_key: code.admin_mls_key.clone(),

@@ -49,7 +49,10 @@ impl<M: JoinMailbox> DeviceLinking<M> {
         if is_stopped_for_test(&STOPS_BEFORE_JOINING, &self.linking) {
             bail!("a simulated stop before joining");
         }
-        let joined = enrollment.finish_with(welcome, connect, options).await;
+        let workspace_name = reading.name().to_owned();
+        let joined = enrollment
+            .finish_with(welcome, workspace_name, connect, options)
+            .await;
         #[cfg(test)]
         if is_stopped_for_test(&STOPS_BEFORE_FORGETTING_READING, &self.linking) {
             return joined;

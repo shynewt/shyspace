@@ -278,12 +278,12 @@ impl Workspace {
         let admin_key_hash = self.state().store.credential_signer(&config.admin)?.key_hash;
         Ok(LinkCode {
             workspace_id: config.workspace_id.clone(),
-            workspace_name: config.name.clone(),
             admin: config.admin,
             admin_key_hash,
             admin_mls_key,
             person: self.my_person(),
             voucher: self.me(),
+            voucher_key_hash: self.inner.signing_keys.signer_id().key_hash,
             token: secrets.token(),
             expires_ms: now_ms()? + LINK_CODE_LIFETIME_MS,
             request_url,
@@ -405,8 +405,15 @@ impl Workspace {
             .mls
             .verify_key_package(&request.linked.key_package, &request.linked.binding)
         {
-            Ok((signer, _)) if signer.ed25519 == request.device => signer,
-            // Not the device's own key package: junk, and the code stays open.
+            Ok((signer, _))
+                if signer.ed25519 == request.device
+                    && request.acceptance_key_hash() == Some(signer.key_hash) =>
+            {
+                signer
+            }
+            // Not the device's own key package, or an acceptance by another
+            // ML-DSA key than its credential pins: junk, and the code stays
+            // open.
             _ => {
                 open.secrets = Some(secrets);
                 return Ok(None);
@@ -432,7 +439,7 @@ impl Workspace {
             open.refused_device = Some(request.device);
             return Ok(Some(OpenedRequest::Refused(open.code.clone(), request.device)));
         }
-        let (check, check_code) = make_check(&self.inner.identity, &open.code, secrets, &request)?;
+        let (check, check_code) = make_check(&self.inner.signing_keys, &open.code, secrets, &request)?;
         let choices = check_choices(&check_code);
         let shown = LinkCheckShown {
             choices: choices.clone(),
@@ -557,7 +564,7 @@ impl Workspace {
     }
 
     async fn put_stop(&self, code: &LinkCode, device: &iroh::PublicKey) -> Result<()> {
-        let stop = SignedStop::sign(&self.inner.identity, code, device)?;
+        let stop = SignedStop::sign(&self.inner.signing_keys, code, device)?;
         self.put_answer(code, Answer::Stopped(stop).encode()?)
             .await
             .context("telling the new device the link stopped")
@@ -688,7 +695,12 @@ impl Workspace {
             Some(answer) => answer.clone(),
             None => {
                 let handover = self.handover_for(&pending)?;
-                let sealed = seal_handover(&self.inner.identity, &pending.code, &pending.request, &handover)?;
+                let sealed = seal_handover(
+                    &self.inner.signing_keys,
+                    &pending.code,
+                    &pending.request,
+                    &handover,
+                )?;
                 let answer = Answer::Handover(sealed).encode()?;
                 pending.handover = Some(answer.clone());
                 self.state().store.put_pending_link(&pending)?;
@@ -722,6 +734,7 @@ impl Workspace {
             voucher: self.me(),
             device: pending.request.device,
             token: pending.code.token,
+            workspace_name: self.inner.config.name.clone(),
             epoch,
             history,
             devices: state.store.device_records()?,

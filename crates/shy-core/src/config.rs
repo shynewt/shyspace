@@ -17,8 +17,8 @@ const IDENTITY_META: &str = "workspace_identity";
 const BUCKET_LAMPORT_META: &str = "bucket_config_lamport";
 pub(crate) const SETTINGS_OP_META: &str = "bucket_config_op_seq";
 
-/// Every link code carries the workspace's name, and with this the longest
-/// code still fits a QR code.
+/// Invite codes and link hand-overs carry the workspace's name; this
+/// bounds both.
 pub const MAX_WORKSPACE_NAME_CHARS: usize = 80;
 
 pub(crate) fn check_workspace_name(name: &str) -> Result<()> {

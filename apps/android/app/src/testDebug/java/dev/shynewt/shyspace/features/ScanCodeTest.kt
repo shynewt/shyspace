@@ -229,10 +229,10 @@ class ScanCodeTest {
     @Test
     fun aCodeThatWontDoIsHandedInWithoutAVibrationSoTheCoreCanSayWhy() {
         grantCamera()
-        show(PermissionAnswer(isGranted = true)) { _, onCode, _, _ -> LaunchedEffect(Unit) { onCode("shyl2_ran-out") } }
+        show(PermissionAnswer(isGranted = true)) { _, onCode, _, _ -> LaunchedEffect(Unit) { onCode("shyl3_ran-out") } }
         compose.waitForIdle()
 
-        assertEquals(listOf("shyl2_ran-out"), found)
+        assertEquals(listOf("shyl3_ran-out"), found)
         assertEquals(emptyList<HapticFeedbackType>(), vibrations.performed)
     }
 
@@ -272,7 +272,7 @@ class ScanCodeTest {
         val isLinkCode = { text: String -> text.startsWith("shy-link") }
 
         // A code that has run out isn't a whole link code, so the core's reason must reach the screen.
-        assertEquals("shyl2_ran-out", codeToHandOn(listOf(null, " ", "shyl2_ran-out"), isLinkCode))
+        assertEquals("shyl3_ran-out", codeToHandOn(listOf(null, " ", "shyl3_ran-out"), isLinkCode))
         assertEquals(null, codeToHandOn(listOf(null, "", " "), isLinkCode))
     }
 

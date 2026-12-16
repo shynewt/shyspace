@@ -31,6 +31,7 @@ use crate::{
 
 /// The id tests' workspaces get, shaped like a real one (see `links`).
 pub const TEST_WORKSPACE_ID: &str = "0123456789abcdef";
+pub const TEST_WORKSPACE_NAME: &str = "Acme";
 
 pub fn test_bucket_config() -> BucketConfig {
     BucketConfig {
@@ -64,7 +65,7 @@ async fn create_admin_using(dir: &Path, connect: Connector, options: WorkspaceOp
     Workspace::create_with(
         &data_dir(dir),
         TEST_WORKSPACE_ID.into(),
-        "Acme",
+        TEST_WORKSPACE_NAME,
         Profile {
             name: "Ada",
             is_bot: false,
@@ -913,7 +914,7 @@ async fn finish_link_with(
         .await
         .unwrap();
     enrollment
-        .finish_with(welcome, connector(bucket), options)
+        .finish_with(welcome, voucher.name().to_owned(), connector(bucket), options)
         .await
         .unwrap()
 }
@@ -989,7 +990,6 @@ pub fn device_link(voucher: &Workspace) -> DeviceLink {
         .key_hash;
     DeviceLink {
         workspace_id: config.workspace_id.clone(),
-        workspace_name: config.name.clone(),
         admin: config.admin,
         admin_key_hash,
         admin_mls_key,
