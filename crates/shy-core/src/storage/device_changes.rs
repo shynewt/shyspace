@@ -11,6 +11,7 @@ use super::{Applied, ApplyContext, DeviceNoticeKind, Store, apply::shown_time, t
 use crate::{
     membership::device_change::DeviceChange,
     ops::{VerifiedOp, rule_violation},
+    signing::Scheme,
     views::Change,
 };
 
@@ -37,13 +38,22 @@ impl Store {
             .map_err(|error| rule_violation(format!("{error:#}")))?;
         let person = self.person_at(&verified.author, verified.epoch)?;
         match change {
-            DeviceChange::Link { certificate, .. } => {
+            DeviceChange::Link {
+                certificate: carried, ..
+            } => {
+                let certificate = &carried.certificate;
                 if certificate.person != person || certificate.voucher != verified.author {
                     return Err(rule_violation(
                         "a link vouched for by someone other than the person's device",
                     ));
                 }
-                certificate
+                let voucher_pin = self.signing_key_hash(&verified.author, Scheme::Ed25519MlDsa65)?;
+                if voucher_pin != Some(certificate.voucher_key_hash) {
+                    return Err(rule_violation(
+                        "a link vouched for with a key that isn't the voucher's",
+                    ));
+                }
+                carried
                     .verify(context.workspace_id)
                     .map_err(|error| rule_violation(format!("a link with a bad certificate: {error:#}")))?;
             }
@@ -72,7 +82,7 @@ impl Store {
             && person == self.person_at(&context.me, verified.epoch)?
         {
             self.note_device(
-                &certificate.device,
+                &certificate.certificate.device,
                 DeviceNoticeKind::Linked,
                 shown_time(verified)?,
             )?;

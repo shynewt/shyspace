@@ -661,6 +661,7 @@ impl Workspace {
                 data: data.clone(),
                 _data_lock: lock,
                 device_key,
+                signing_keys: SigningKeys::derive(&identity)?,
                 identity,
                 person,
                 mode,
@@ -958,7 +959,7 @@ fn check_map_digest(
     let is_signed = granted
         .devices
         .iter()
-        .all(|record| record.certificate.verify(workspace_id).is_ok());
+        .all(|record| record.certificate.verify_ed25519_halves(workspace_id).is_ok());
     let history_fold = granted.grant.history.fold_before_last()?;
     let digest = map_digest(
         workspace_id,

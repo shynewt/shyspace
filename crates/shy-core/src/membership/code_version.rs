@@ -1,5 +1,5 @@
 //! The version in an invite, link code or recovery kit's prefix (`shy5_`,
-//! `shyl2_`, `shyrec2_`). Every device in a workspace runs the same version,
+//! `shyl2_`, `shyrec3_`). Every device in a workspace runs the same version,
 //! so a code from any other is refused before it is read, saying which way
 //! the other version lies.
 
@@ -133,7 +133,7 @@ mod tests {
             "shy_abc",
             "shy4abc",
             "shyl2_abc",
-            "shyrec2_abc",
+            "shyrec3_abc",
             " shy4_abc",
             "shy-4_abc",
         ] {

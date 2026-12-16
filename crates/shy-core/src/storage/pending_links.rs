@@ -9,7 +9,7 @@ use rusqlite::{OptionalExtension, params};
 
 use super::Store;
 use crate::membership::{
-    device::DeviceCertificate,
+    device::CarriedCertificate,
     link::{LinkCode, LinkRequest, Platform, Token},
 };
 
@@ -18,7 +18,7 @@ use crate::membership::{
 pub struct PendingLink {
     pub code: LinkCode,
     pub request: LinkRequest,
-    pub certificate: DeviceCertificate,
+    pub certificate: CarriedCertificate,
     /// When the new device's link to read the answer slot stops working.
     pub answer_until_ms: i64,
     pub is_handed_over: bool,
@@ -45,7 +45,7 @@ impl Store {
                 link.code.token.as_slice(),
                 postcard::to_stdvec(&link.code)?,
                 postcard::to_stdvec(&link.request)?,
-                link.certificate.to_bytes()?,
+                postcard::to_stdvec(&link.certificate)?,
                 link.answer_until_ms,
                 link.is_handed_over,
                 link.is_refused,
@@ -91,7 +91,8 @@ impl Store {
             Ok(PendingLink {
                 code: postcard::from_bytes(&code).context("reading a pending link's code")?,
                 request: postcard::from_bytes(&request).context("reading a pending link's request")?,
-                certificate: DeviceCertificate::from_bytes(&certificate)?,
+                certificate: postcard::from_bytes(&certificate)
+                    .context("reading a pending link's certificate")?,
                 answer_until_ms,
                 is_handed_over,
                 is_refused,

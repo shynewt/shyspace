@@ -279,7 +279,7 @@ impl Workspace {
             let DeviceChange::Link { certificate, .. } = &change.change else {
                 continue;
             };
-            let device = certificate.device;
+            let device = certificate.certificate.device;
             let is_new = !linking.iter().any(|(listed, _)| *listed == device);
             // A link whose author was removed or frozen is refused when acted on.
             let is_author_current = state.mls.is_member(&change.author)?
@@ -308,7 +308,7 @@ impl Workspace {
             let DeviceChange::Link { certificate, .. } = &change.change else {
                 continue;
             };
-            let device = certificate.device;
+            let device = certificate.certificate.device;
             if change.person == person
                 && change.shown_ms >= since_ms
                 && !not_added.contains(&device)

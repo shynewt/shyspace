@@ -35,7 +35,7 @@ pub(crate) use pacing::has_slept;
 use pacing::{Pacing, SHORT_WAIT};
 
 use crate::{
-    membership::commit::NewerCommit,
+    membership::commit::{NewerCommit, NewerFormatHint},
     ops::now_ms,
     transport::{
         direct::DirectMessage,
@@ -527,7 +527,8 @@ impl Workspace {
         let mut has_caught_up = false;
         let mut is_admin_newer = false;
         if let Err(error) = self.follow_admin_commits().await {
-            is_admin_newer = error.downcast_ref::<NewerCommit>().is_some();
+            is_admin_newer = error.downcast_ref::<NewerCommit>().is_some()
+                || error.downcast_ref::<NewerFormatHint>().is_some();
             errors.push(error);
         }
         if let Err(error) = self.finish_view_work() {

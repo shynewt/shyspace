@@ -15,6 +15,7 @@ use object_store::{
 use super::support::*;
 use crate::{
     Networking, Workspace,
+    signing::SigningKeys,
     transport::bucket::Bucket,
     views::member_id,
     workspace::{FileSource, NewFile},
@@ -686,16 +687,47 @@ async fn a_restored_admin_still_knows_whose_devices_are_whose_and_a_newcomer_lea
     sync_all(&[&restored, &bob, &phone, &carol]).await;
 }
 
+/// Newer rules under a signature that doesn't check out are junk: they
+/// don't stop a restore, and the restored admin's app clears them from the
+/// slot it commits into next.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_with_a_forged_signature_does_not_stop_a_restore() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let kit = admin.recovery_kit().await.unwrap();
+    let epoch = admin.state().mls.epoch().unwrap();
+    let forged = crate::membership::commit::sign_in_format(
+        &SigningKeys::forged(&admin.inner.identity, &bob.inner.identity),
+        epoch,
+        crate::membership::commit::COMMIT_FORMAT,
+        crate::membership::device::DEVICE_RULES + 1,
+    )
+    .unwrap();
+    bucket.put_commit(epoch, forged).await.unwrap();
+    drop(admin);
+
+    let restored = Workspace::restore_with(
+        &data_dir(&root.path().join("ada-new-laptop")),
+        &kit,
+        connector(&bucket),
+        Networking::Offline,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(restored.state().mls.epoch().unwrap(), epoch);
+    assert!(bucket.commit(epoch).await.unwrap().is_none());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_snapshot_followed_by_a_commit_this_version_cant_read_is_refused_with_a_request_to_update() {
     let (root, bucket, admin, _bob) = admin_and_bob().await;
     let kit = admin.recovery_kit().await.unwrap();
     let epoch = admin.state().mls.epoch().unwrap();
     let newer = crate::membership::commit::sign_in_format(
-        &admin.inner.identity,
+        &SigningKeys::derive(&admin.inner.identity).unwrap(),
         epoch,
-        crate::membership::commit::COMMIT_FORMAT + 1,
-        crate::membership::device::DEVICE_RULES,
+        crate::membership::commit::COMMIT_FORMAT,
+        crate::membership::device::DEVICE_RULES + 1,
     )
     .unwrap();
     bucket.put_commit(epoch, newer).await.unwrap();

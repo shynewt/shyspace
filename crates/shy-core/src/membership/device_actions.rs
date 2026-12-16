@@ -14,7 +14,7 @@ use super::{
         ANSWER_REFRESH, AddedDevice, DeviceWelcome, LINK_WINDOW_MS, LinkBreaksARule, MAX_LINKS_PER_DAY,
         UnpublishedDevice,
     },
-    device::DeviceCertificate,
+    device::{CarriedCertificate, DeviceCertificate},
     device_change::DeviceChange,
     link::{LinkedDevice, Token},
     link_answers::{Outcome, Reason, SignedOutcome, SignedWelcome},
@@ -154,11 +154,12 @@ impl Workspace {
             let DeviceChange::Link {
                 token,
                 linked,
-                certificate,
+                certificate: carried,
             } = &change.change
             else {
                 continue;
             };
+            let certificate = &carried.certificate;
             if self.state().store.was_ever_member(&certificate.device)? {
                 self.state()
                     .store
@@ -175,7 +176,7 @@ impl Workspace {
             };
             match reason {
                 Some(reason) => self.refuse_link(change, token, certificate, reason)?,
-                None => self.add_linked_device(change, token, linked, certificate).await?,
+                None => self.add_linked_device(change, token, linked, carried).await?,
             }
         }
         Ok(())
@@ -230,10 +231,10 @@ impl Workspace {
         change: &RecordedChange,
         token: &Token,
         linked: &LinkedDevice,
-        certificate: &DeviceCertificate,
+        carried: &CarriedCertificate,
     ) -> Result<()> {
         let now = now_ms()?;
-        let device = certificate.device;
+        let device = carried.certificate.device;
         let owe_welcome = |store: &Store, added: &AddedDevice| -> Result<()> {
             store.mark_acted(change, Acted::Added, now)?;
             store.put_owed_welcome(&OwedWelcome {
@@ -249,7 +250,7 @@ impl Workspace {
             })
         };
         let added = self
-            .add_device_with(&linked.key_package, &linked.binding, certificate, owe_welcome)
+            .add_device_with(&linked.key_package, &linked.binding, carried, owe_welcome)
             .await;
         let welcome = match added {
             Ok(welcome) => welcome,
@@ -265,7 +266,7 @@ impl Workspace {
                     }
                     if error.downcast_ref::<LinkBreaksARule>().is_some() {
                         warn!("refusing a link that breaks a rule: {error:#}");
-                        return self.refuse_link(change, token, certificate, Reason::Refused);
+                        return self.refuse_link(change, token, &carried.certificate, Reason::Refused);
                     }
                     // A passing failure: the link waits for the next pass.
                     warn!("a link is left for the next pass: {error:#}");

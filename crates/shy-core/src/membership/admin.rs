@@ -9,7 +9,7 @@ use tracing::{debug, warn};
 
 use super::{
     commit::{self, FrozenAuthor},
-    device::DeviceCertificate,
+    device::CarriedCertificate,
     invite::{Answer, Grant, GrantWithDevices, Invite, JoinRequest, accepted_bytes, declined_bytes},
     keyring::KeyHistory,
     request_seal::{NotForThisInvite, RequestSlot, open_request, request_key_pair},
@@ -17,7 +17,7 @@ use super::{
 use crate::{
     config,
     ops::{new_random_id, now_ms},
-    signing::{Purpose, SignerId, SigningKeys},
+    signing::{Purpose, SignerId},
     storage::{OwedWelcome, Store},
     transport::bucket::InviteLinks,
     views::{self, Change, InviteState, parse_member_id, safety_code, shown_safety_code},
@@ -149,10 +149,11 @@ fn check_device_to_add(
     workspace_id: &str,
     key_package: &[u8],
     binding: &[u8],
-    certificate: &DeviceCertificate,
+    carried: &CarriedCertificate,
     #[cfg(test)] fails_a_read: bool,
 ) -> Result<std::result::Result<(openmls::prelude::KeyPackage, u64), LinkBreaksARule>> {
     let broken = |reason: String| Ok(Err(LinkBreaksARule(reason)));
+    let certificate = &carried.certificate;
     let (device, key_package) = match state.verify_key_package(key_package, binding) {
         Ok(verified) => verified,
         Err(error) => return broken(format!("{error:#}")),
@@ -182,13 +183,13 @@ fn check_device_to_add(
         ));
     }
     let from_epoch = state.mls.epoch()?;
-    let mut members_after = state.mls.members()?;
-    members_after.push(device.ed25519);
+    let mut members_after = state.mls.signers()?;
+    members_after.push(device);
     let counted = state.store.count_certificates(
         workspace_id,
         from_epoch,
         &members_after,
-        std::slice::from_ref(certificate),
+        std::slice::from_ref(carried),
     )?;
     if counted.len() != 1 {
         return broken(
@@ -315,7 +316,7 @@ impl Workspace {
             workspace_id: config.workspace_id.clone(),
             workspace_name: config.name.clone(),
             admin: config.admin,
-            admin_key_hash: SigningKeys::derive(&self.inner.identity)?.signer_id().key_hash,
+            admin_key_hash: self.inner.signing_keys.signer_id().key_hash,
             admin_mls_key: self.state().mls.signer_public().to_vec(),
             token: token.clone(),
             expires_ms,
@@ -419,7 +420,9 @@ impl Workspace {
         };
         self.emit(Change::Invites);
         let bytes = declined_bytes(&self.inner.config.workspace_id, token, &requester)?;
-        let signature = SigningKeys::derive(&self.inner.identity)?
+        let signature = self
+            .inner
+            .signing_keys
             .sign(Purpose::InviteDeclined, &bytes)?
             .to_bytes()?;
         self.bucket()
@@ -454,7 +457,7 @@ impl Workspace {
         &self,
         key_package: &[u8],
         binding: &[u8],
-        certificate: &DeviceCertificate,
+        certificate: &CarriedCertificate,
     ) -> Result<DeviceWelcome> {
         self.add_device_with(key_package, binding, certificate, |_, _| Ok(()))
             .await
@@ -466,7 +469,7 @@ impl Workspace {
         &self,
         key_package: &[u8],
         binding: &[u8],
-        certificate: &DeviceCertificate,
+        certificate: &CarriedCertificate,
         also: impl FnOnce(&Store, &AddedDevice) -> Result<()> + Send,
     ) -> Result<DeviceWelcome> {
         self.ensure_admin()?;
@@ -674,7 +677,9 @@ impl Workspace {
             &sealed_grant,
         )?;
         let answer = Answer::Accepted {
-            signature: SigningKeys::derive(&self.inner.identity)?
+            signature: self
+                .inner
+                .signing_keys
                 .sign(Purpose::InviteAccepted, &bytes)?
                 .to_bytes()?,
             welcome: delivery.welcome,
@@ -973,7 +978,7 @@ impl Workspace {
         state: &State,
         from_epoch: u64,
         frozen: &[FrozenAuthor],
-        certificates: &[DeviceCertificate],
+        certificates: &[CarriedCertificate],
     ) -> Result<CommitBinding> {
         let from_epoch_key = state.mls.epoch_key()?;
         Ok(CommitBinding {
@@ -988,10 +993,10 @@ impl Workspace {
         from_epoch: u64,
         commit: Vec<u8>,
         frozen: Vec<FrozenAuthor>,
-        certificates: &[DeviceCertificate],
+        certificates: &[CarriedCertificate],
     ) -> Result<Vec<u8>> {
         commit::sign(
-            &self.inner.identity,
+            &self.inner.signing_keys,
             &state.mls.epoch_key()?,
             from_epoch,
             commit,

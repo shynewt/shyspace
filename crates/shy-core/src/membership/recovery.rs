@@ -23,6 +23,7 @@ use crate::{
     config::{CONFIG_FILE, write_private_file},
     crypto,
     keys::DeviceKey,
+    signing::{Scheme, SignerId},
     storage::{snapshot_database, snapshot_store_without_content},
     transport::bucket::{Bucket, BucketConfig, Connector, MAX_RECOVERY_SNAPSHOT_BYTES, s3_connector},
     workspace::{DataDir, MLS_FILE, STORE_FILE, Workspace, WorkspaceOptions},
@@ -30,7 +31,7 @@ use crate::{
 
 const RECOVERY_KIT: CodeKind = CodeKind {
     tag: "shyrec",
-    version: 2,
+    version: 3,
     name: "recovery kit",
     if_older: "This version can't restore it.",
     unrecognised: "not a shyspace recovery kit",
@@ -57,6 +58,9 @@ const OUTGROWN_KEY_CONTEXT: &str = "shyspace recovery outgrown v1";
 struct RecoveryKit {
     workspace_id: String,
     admin: PublicKey,
+    /// The hash of the admin's ML-DSA key, to check the admin's commits
+    /// before restoring.
+    admin_key_hash: [u8; 32],
     bucket: BucketConfig,
     recovery_key: [u8; 32],
 }
@@ -67,6 +71,14 @@ pub(crate) fn kit_workspace_id(recovery_kit: &str) -> Result<String> {
 }
 
 impl RecoveryKit {
+    fn admin_signer(&self) -> SignerId {
+        SignerId {
+            ed25519: self.admin,
+            scheme: Scheme::Ed25519MlDsa65,
+            key_hash: self.admin_key_hash,
+        }
+    }
+
     fn encode(&self) -> Result<Zeroizing<String>> {
         let bytes = Zeroizing::new(postcard::to_stdvec(self)?);
         Ok(Zeroizing::new(format!(
@@ -240,6 +252,7 @@ impl Workspace {
         RecoveryKit {
             workspace_id: config.workspace_id.clone(),
             admin: config.admin,
+            admin_key_hash: self.inner.signing_keys.signer_id().key_hash,
             bucket: self.bucket_config()?,
             recovery_key: *recovery_key,
         }
@@ -593,7 +606,7 @@ async fn ensure_snapshot_is_current(bucket: &Bucket, kit: &RecoveryKit, epoch: u
         let Some(bytes) = bucket.commit(later).await? else {
             continue;
         };
-        match commit::verify(&bytes, later, &kit.admin) {
+        match commit::verify(&bytes, later, &kit.admin_signer()) {
             Ok(_) => anyhow::bail!(
                 "the workspace changed after this recovery snapshot was taken; restoring it would split the group"
             ),
@@ -602,6 +615,15 @@ async fn ensure_snapshot_is_current(bucket: &Bucket, kit: &RecoveryKit, epoch: u
             Err(error) if error.downcast_ref::<commit::NewerCommit>().is_some() => anyhow::bail!(
                 "the workspace changed after this recovery snapshot was taken, with a newer version of shyspace; \
                  update shyspace, then restore"
+            ),
+            // Its signature can't be checked, but it may be the admin's: a
+            // restore past it would commit into a slot members already
+            // followed, and the restored admin's app clears slots it has no
+            // commit for. Anyone who could plant one could as well delete the
+            // snapshot.
+            Err(error) if error.downcast_ref::<commit::NewerFormatHint>().is_some() => anyhow::bail!(
+                "a commit after this recovery snapshot is from a newer version of shyspace; \
+                 update shyspace, then restore (if it is up to date, someone may have planted that commit)"
             ),
             Err(_) => {}
         }

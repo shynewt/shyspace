@@ -65,6 +65,7 @@ use crate::{
         mls::Mls,
     },
     ops::{MAX_STORED_NUMBER, now_ms},
+    signing::SigningKeys,
     storage::{DeviceSource, Store},
     sync::SyncStatus,
     transport::{
@@ -218,7 +219,7 @@ impl State {
             .store
             .commit_record(from_epoch)?
             .context("the commit being settled was not saved")?;
-        let verified = commit::verify(&signed, from_epoch, &config.admin)?;
+        let verified = commit::verify(&signed, from_epoch, &self.store.credential_signer(&config.admin)?)?;
         let to_epoch = from_epoch.checked_add(1).context("no epoch after the last one")?;
         let from_epoch_key = self
             .store
@@ -233,7 +234,7 @@ impl State {
             }
             store.add_view_work(&frozen)?;
             if self.mls.is_active() {
-                let members = self.mls.members()?;
+                let members = self.mls.signers()?;
                 let counted =
                     store.count_certificates(&config.workspace_id, from_epoch, &members, &certificates)?;
                 for record in counted {
@@ -335,6 +336,8 @@ pub(crate) struct Inner {
     /// Kept for the admin's recovery snapshots, which carry it.
     pub device_key: DeviceKey,
     pub identity: SecretKey,
+    /// Derived from `identity` once, as deriving the ML-DSA key takes a while.
+    pub signing_keys: SigningKeys,
     /// The person this device belongs to: itself, unless it was linked to
     /// someone before it first started.
     pub person: PublicKey,
@@ -594,8 +597,7 @@ impl Workspace {
     }
 
     pub fn safety_code(&self) -> Result<String> {
-        let keys = crate::signing::SigningKeys::derive(&self.inner.identity)?;
-        Ok(crate::views::safety_code(&keys.signer_id()))
+        Ok(crate::views::safety_code(&self.inner.signing_keys.signer_id()))
     }
 
     pub fn name(&self) -> &str {

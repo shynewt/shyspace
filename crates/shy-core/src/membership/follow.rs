@@ -2,7 +2,7 @@
 
 use std::sync::atomic::Ordering;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use tracing::warn;
 
 use super::{
@@ -10,6 +10,8 @@ use super::{
     mls::{MapKeyMismatch, Mls},
 };
 use crate::{views::Change, workspace::Workspace};
+
+const SIGNED_BY_ANOTHER_ADMIN_DEVICE: &str = "the admin's next commit slot holds a commit signed with the admin's key that this device never made: another device is acting as admin, or this one was restored from an old snapshot. Keep only one admin device";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CommitOutcome {
@@ -80,7 +82,8 @@ impl Workspace {
         let admin = self.inner.config.admin;
         // An epoch left half settled (a crash, a full disk) is finished first.
         self.state().record_epoch(&self.inner.config)?;
-        let verified = commit::verify(bytes, epoch, &admin)
+        let admin_signer = self.state().store.credential_signer(&admin)?;
+        let verified = commit::verify(bytes, epoch, &admin_signer)
             .with_context(|| format!("ignoring invalid commit for epoch {epoch}"))?;
         let map_key = self
             .check_binding(epoch, &verified)
@@ -181,7 +184,9 @@ impl Workspace {
     /// Re-uploads any admin commit we know of that is missing or altered in
     /// the bucket. Every member does this, so deleting commit slots (to make
     /// a stale recovery snapshot look current) gets undone. Commits are
-    /// admin-signed, so anyone may re-upload them.
+    /// admin-signed, so anyone may re-upload them. On the admin's device it
+    /// also clears the next commit slot of anything the admin didn't put
+    /// there.
     /// One listing tells which slots changed since we last found them
     /// right; only those are fetched and compared. A slot that can't be read
     /// is written over: anyone with the bucket keys can put an object there
@@ -221,15 +226,23 @@ impl Workspace {
         // Nor any the last recovery snapshot doesn't cover yet, whatever
         // finished since it was taken: a restore from it would split the
         // group.
-        let (records, is_holding_back) = {
+        let (records, is_holding_back, foreign_slot) = {
             let state = self.state();
             let current = state.mls.epoch()?;
             let covered = Workspace::commits_the_snapshot_covers(&state.store)?;
+            // The admin saves each commit before it uploads it, so with none
+            // saved from this epoch, whatever is in its slot isn't the admin's.
+            let foreign_slot =
+                (self.is_admin() && state.store.commit_record(current)?.is_none()).then_some(current);
             let mut records = state.store.commit_records()?;
             records.retain(|(from_epoch, _)| {
                 *from_epoch < current && covered.is_none_or(|covered| *from_epoch < covered)
             });
-            (records, covered.is_some_and(|covered| covered < current))
+            (
+                records,
+                covered.is_some_and(|covered| covered < current),
+                foreign_slot,
+            )
         };
         let listed: std::collections::HashMap<u64, String> =
             self.bucket().listed_commits().await?.into_iter().collect();
@@ -257,7 +270,29 @@ impl Workspace {
                 _ => self.bucket().put_commit(from_epoch, signed).await?,
             }
         }
+        if let Some(slot) = foreign_slot.filter(|slot| listed.contains_key(slot)) {
+            self.clear_foreign_commit(slot).await?;
+        }
         Ok(is_holding_back)
+    }
+
+    /// Clears the admin's next commit slot, which holds something this
+    /// device never saved: members would wait on it, and one claiming a
+    /// newer format asks them to update, until the admin's next commit. A
+    /// commit the admin signed is never cleared: it means a second device
+    /// holds the admin's key, or this one was restored from an old snapshot.
+    async fn clear_foreign_commit(&self, slot: u64) -> Result<()> {
+        if let Some(bytes) = self.bucket().commit(slot).await? {
+            match commit::verify(&bytes, slot, &self.inner.signing_keys.signer_id()) {
+                Ok(_) => bail!(SIGNED_BY_ANOTHER_ADMIN_DEVICE),
+                Err(error) if error.downcast_ref::<commit::NewerCommit>().is_some() => {
+                    bail!(SIGNED_BY_ANOTHER_ADMIN_DEVICE)
+                }
+                Err(_) => {}
+            }
+        }
+        warn!("the admin's next commit slot holds something the admin didn't put there; clearing it");
+        self.bucket().delete_commit(slot).await
     }
 
     fn verified_commits(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<u64, String>> {

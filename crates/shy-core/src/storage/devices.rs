@@ -7,9 +7,12 @@ use iroh::PublicKey;
 use rusqlite::{OptionalExtension, params};
 
 use super::{Store, to_public_key};
-use crate::membership::{
-    commit,
-    device::{DeviceCertificate, DeviceRecord},
+use crate::{
+    membership::{
+        commit,
+        device::{CarriedCertificate, DeviceCertificate, DeviceRecord},
+    },
+    signing::SignerId,
 };
 
 /// Where a device row came from: a commit this device followed, or the
@@ -316,7 +319,11 @@ impl Store {
                 let Some(to_epoch) = from_epoch.checked_add(1) else {
                     continue;
                 };
-                let members_after = store.epoch_members(to_epoch)?;
+                let members_after = store
+                    .epoch_members(to_epoch)?
+                    .iter()
+                    .map(|member| store.credential_signer(member))
+                    .collect::<Result<Vec<_>>>()?;
                 let Some(from_epoch_key) = store.epoch_key(from_epoch)? else {
                     continue;
                 };
@@ -324,7 +331,7 @@ impl Store {
                 if members_after.is_empty() || store.epoch_members(from_epoch)?.is_empty() {
                     continue;
                 }
-                let verified = commit::verify(&signed, from_epoch, admin)?;
+                let verified = commit::verify(&signed, from_epoch, &store.credential_signer(admin)?)?;
                 let certificates = verified.certificates(from_epoch, &from_epoch_key)?;
                 for record in
                     store.count_certificates(workspace_id, from_epoch, &members_after, &certificates)?
@@ -360,9 +367,9 @@ impl Store {
     }
 
     /// Which of a commit's certificates count, for the commit that moves
-    /// from `from_epoch` to the epoch whose members are `members_after`.
-    /// One that doesn't count leaves its device its own person; the commit
-    /// is followed either way.
+    /// from `from_epoch` to the epoch whose members are `members_after`, as
+    /// the tree names them. One that doesn't count leaves its device its own
+    /// person; the commit is followed either way.
     ///
     /// A certificate counts only in a commit that adds exactly one leaf, so
     /// at most one does. Certificates naming no added leaf are dropped
@@ -372,8 +379,8 @@ impl Store {
         &self,
         workspace_id: &str,
         from_epoch: u64,
-        members_after: &[PublicKey],
-        certificates: &[DeviceCertificate],
+        members_after: &[SignerId],
+        certificates: &[CarriedCertificate],
     ) -> Result<Vec<DeviceRecord>> {
         // Only the epoch left is checked here; the member history of earlier
         // epochs, which check 3 reads, is taken as complete.
@@ -382,23 +389,24 @@ impl Store {
             !members_before.is_empty(),
             "the members of epoch {from_epoch} aren't known, so its commit's devices can't be checked"
         );
-        let is_any_key_twice = members_after
+        let keys_after: Vec<PublicKey> = members_after.iter().map(|member| member.ed25519).collect();
+        let is_any_key_twice = keys_after
             .iter()
             .enumerate()
-            .any(|(index, member)| members_after[..index].contains(member));
+            .any(|(index, member)| keys_after[..index].contains(member));
         if is_any_key_twice {
             return Ok(Vec::new());
         }
-        let added: Vec<&PublicKey> = members_after
+        let added: Vec<&SignerId> = members_after
             .iter()
-            .filter(|member| !members_before.contains(member))
+            .filter(|member| !members_before.contains(&member.ed25519))
             .collect();
         let [added] = added.as_slice() else {
             return Ok(Vec::new());
         };
-        let Some(certificate) = certificates
+        let Some(carried) = certificates
             .iter()
-            .find(|certificate| certificate.device == **added)
+            .find(|carried| carried.certificate.device == added.ed25519)
         else {
             return Ok(Vec::new());
         };
@@ -407,11 +415,12 @@ impl Store {
             from_epoch,
             &members_before,
             members_after,
-            certificate,
+            added,
+            carried,
         )?;
         Ok(if counts {
             vec![DeviceRecord {
-                certificate: certificate.clone(),
+                certificate: carried.certificate.clone(),
                 added_epoch: from_epoch.checked_add(1).context("no epoch after the last one")?,
             }]
         } else {
@@ -419,16 +428,26 @@ impl Store {
         })
     }
 
-    /// Checks 1 and 3 to 6 for the one certificate naming the added leaf.
+    /// Checks 1 and 3 to 6 for the one certificate naming the added leaf:
+    /// both of its key hashes must be the pins the tree gives the voucher
+    /// and the device, and both whole signatures must verify.
     fn certificate_counts(
         &self,
         workspace_id: &str,
         from_epoch: u64,
         members_before: &[PublicKey],
-        members_after: &[PublicKey],
-        certificate: &DeviceCertificate,
+        members_after: &[SignerId],
+        added: &SignerId,
+        carried: &CarriedCertificate,
     ) -> Result<bool> {
-        if certificate.verify(workspace_id).is_err() {
+        let certificate = &carried.certificate;
+        let is_voucher_pinned = members_after.iter().any(|member| {
+            member.ed25519 == certificate.voucher && member.key_hash == certificate.voucher_key_hash
+        });
+        if !is_voucher_pinned || added.key_hash != certificate.device_key_hash {
+            return Ok(false);
+        }
+        if carried.verify(workspace_id).is_err() {
             return Ok(false);
         }
         let DeviceCertificate {
@@ -451,7 +470,7 @@ impl Store {
             return Ok(false);
         }
         let can_vouch = members_before.contains(voucher)
-            && members_after.contains(voucher)
+            && members_after.iter().any(|member| member.ed25519 == *voucher)
             && self.person_at(voucher, from_epoch)? == *person;
         let is_fresh =
             certificate.epoch <= from_epoch && from_epoch - certificate.epoch <= CERTIFICATE_LIFETIME_EPOCHS;
@@ -460,8 +479,8 @@ impl Store {
         }
         // The map before this commit, as the digest uses.
         let mut siblings: usize = 0;
-        for member in members_after.iter().filter(|member| *member != device) {
-            if self.person_at(member, from_epoch)? == *person {
+        for member in members_after.iter().filter(|member| member.ed25519 != *device) {
+            if self.person_at(&member.ed25519, from_epoch)? == *person {
                 siblings = siblings.saturating_add(1);
             }
         }
@@ -475,7 +494,36 @@ mod tests {
 
     use super::*;
     use crate::membership::device::{VERIFIED, accept};
+    use crate::signing::SigningKeys;
     use crate::storage::TEST_DB_KEY;
+
+    thread_local! {
+        static PINS: std::cell::RefCell<std::collections::HashMap<PublicKey, SignerId>> =
+            std::cell::RefCell::default();
+    }
+
+    /// A fresh key, whose pin [`pinned`] knows.
+    fn key() -> SecretKey {
+        let key = SecretKey::generate();
+        let signer = SigningKeys::derive(&key).unwrap().signer_id();
+        PINS.with(|pins| pins.borrow_mut().insert(key.public(), signer));
+        key
+    }
+
+    /// The members as an MLS tree pins them.
+    fn pinned(members: &[PublicKey]) -> Vec<SignerId> {
+        PINS.with(|pins| members.iter().map(|member| pins.borrow()[member]).collect())
+    }
+
+    /// `carried` with its certificate changed by `change`.
+    fn altered(
+        carried: &CarriedCertificate,
+        change: impl FnOnce(&mut DeviceCertificate),
+    ) -> CarriedCertificate {
+        let mut altered = carried.clone();
+        change(&mut altered.certificate);
+        altered
+    }
 
     const WORKSPACE: &str = "workspace-1";
 
@@ -498,8 +546,8 @@ mod tests {
         World {
             store,
             _dir: dir,
-            admin: SecretKey::generate(),
-            ada: SecretKey::generate(),
+            admin: key(),
+            ada: key(),
         }
     }
 
@@ -516,10 +564,10 @@ mod tests {
             &self,
             from_epoch: u64,
             members_after: &[PublicKey],
-            certificates: &[DeviceCertificate],
+            certificates: &[CarriedCertificate],
         ) -> usize {
             self.store
-                .count_certificates(WORKSPACE, from_epoch, members_after, certificates)
+                .count_certificates(WORKSPACE, from_epoch, &pinned(members_after), certificates)
                 .unwrap()
                 .len()
         }
@@ -527,7 +575,7 @@ mod tests {
         /// Links `device` to `person` as a followed commit into `epoch` would.
         fn put(&self, voucher: &SecretKey, person: &SecretKey, device: &SecretKey, epoch: u64) {
             let record = DeviceRecord {
-                certificate: certificate(voucher, &person.public(), device, epoch - 1),
+                certificate: certificate(voucher, &person.public(), device, epoch - 1).certificate,
                 added_epoch: epoch,
             };
             self.store.put_device(&record, DeviceSource::Commit, 1).unwrap();
@@ -539,7 +587,7 @@ mod tests {
         person: &PublicKey,
         device: &SecretKey,
         epoch: u64,
-    ) -> DeviceCertificate {
+    ) -> CarriedCertificate {
         let acceptance = accept(device, WORKSPACE, person).unwrap();
         DeviceCertificate::vouch(voucher, WORKSPACE, *person, device.public(), epoch, acceptance).unwrap()
     }
@@ -553,7 +601,7 @@ mod tests {
     #[test]
     fn ownership_through_a_device_counts_only_from_the_epoch_it_was_linked() {
         let world = world();
-        let phone = SecretKey::generate();
+        let phone = key();
         let edit = crate::ops::Op::MessageEdit {
             id: crate::ops::new_owned_id(&phone.public()),
             text: "changed".into(),
@@ -573,12 +621,7 @@ mod tests {
     #[test]
     fn the_devices_a_device_vouched_for_are_found_through_every_link() {
         let world = world();
-        let (phone, tablet, watch, other) = (
-            SecretKey::generate(),
-            SecretKey::generate(),
-            SecretKey::generate(),
-            SecretKey::generate(),
-        );
+        let (phone, tablet, watch, other) = (key(), key(), key(), key());
         world.put(&world.ada, &world.ada, &phone, 2);
         world.put(&phone, &world.ada, &tablet, 3);
         world.put(&tablet, &world.ada, &watch, 4);
@@ -598,11 +641,7 @@ mod tests {
     #[test]
     fn the_designated_device_is_the_first_one_while_a_member_then_the_lowest_key() {
         let world = world();
-        let mut keys = [
-            SecretKey::generate(),
-            SecretKey::generate(),
-            SecretKey::generate(),
-        ];
+        let mut keys = [key(), key(), key()];
         keys.sort_unstable_by_key(|key| *key.public().as_bytes());
         let [lower, first, higher] = keys;
         let (admin, ada) = (world.admin.public(), world.ada.public());
@@ -622,7 +661,7 @@ mod tests {
     #[test]
     fn a_removed_device_let_in_again_counts_for_its_person_in_no_later_epoch() {
         let world = world();
-        let phone = SecretKey::generate();
+        let phone = key();
         let (admin, ada) = (world.admin.public(), world.ada.public());
         world.put(&world.ada, &world.ada, &phone, 2);
         world.epoch(2, &[admin, ada, phone.public()]);
@@ -647,7 +686,7 @@ mod tests {
     #[test]
     fn a_device_counts_as_its_persons_only_from_the_epoch_it_was_added() {
         let world = world();
-        let phone = SecretKey::generate();
+        let phone = key();
         world.put(&world.ada, &world.ada, &phone, 5);
         let ada = world.ada.public();
 
@@ -661,31 +700,57 @@ mod tests {
     #[test]
     fn a_device_vouched_for_by_its_person_counts_from_the_next_epoch() {
         let world = world();
-        let phone = SecretKey::generate();
+        let phone = key();
         let certificate = certificate(&world.ada, &world.ada.public(), &phone, 1);
         let after = with(&world.members(1), &[phone.public()]);
 
         let counted = world
             .store
-            .count_certificates(WORKSPACE, 1, &after, std::slice::from_ref(&certificate))
+            .count_certificates(WORKSPACE, 1, &pinned(&after), std::slice::from_ref(&certificate))
             .unwrap();
 
         assert_eq!(
             counted,
             vec![DeviceRecord {
-                certificate,
+                certificate: certificate.certificate,
                 added_epoch: 2
             }]
         );
     }
 
     #[test]
+    fn a_certificate_whose_key_hashes_are_not_the_pins_does_not_count() {
+        let world = world();
+        let phone = key();
+        let certificate = certificate(&world.ada, &world.ada.public(), &phone, 1);
+        let after = pinned(&with(&world.members(1), &[phone.public()]));
+        let count = |members_after: &[SignerId]| {
+            world
+                .store
+                .count_certificates(WORKSPACE, 1, members_after, std::slice::from_ref(&certificate))
+                .unwrap()
+                .len()
+        };
+        assert_eq!(count(&after), 1);
+
+        // The tree pins another ML-DSA key for the voucher, then for the device.
+        let another_key_hash = pinned(&[key().public()])[0].key_hash;
+        for signer in [world.ada.public(), phone.public()] {
+            let mut repinned = after.clone();
+            for member in repinned.iter_mut().filter(|member| member.ed25519 == signer) {
+                member.key_hash = another_key_hash;
+            }
+            assert_eq!(count(&repinned), 0, "{signer}");
+        }
+    }
+
+    #[test]
     fn a_linked_device_can_vouch_for_its_person() {
         let world = world();
-        let laptop = SecretKey::generate();
+        let laptop = key();
         world.put(&world.ada, &world.ada, &laptop, 2);
         world.epoch(2, &with(&world.members(1), &[laptop.public()]));
-        let phone = SecretKey::generate();
+        let phone = key();
         let certificate = certificate(&laptop, &world.ada.public(), &phone, 2);
 
         assert_eq!(
@@ -697,12 +762,9 @@ mod tests {
     #[test]
     fn a_forged_or_altered_certificate_does_not_count() {
         let world = world();
-        let phone = SecretKey::generate();
+        let phone = key();
         let genuine = certificate(&world.ada, &world.ada.public(), &phone, 1);
-        let altered = DeviceCertificate {
-            epoch: 0,
-            ..genuine.clone()
-        };
+        let altered = altered(&genuine, |certificate| certificate.epoch = 0);
         let signed_by_the_admin = certificate(&world.admin, &world.ada.public(), &phone, 1);
         let after = with(&world.members(1), &[phone.public()]);
 
@@ -713,8 +775,8 @@ mod tests {
     #[test]
     fn a_certificate_for_a_device_the_commit_does_not_add_does_not_count() {
         let world = world();
-        let phone = SecretKey::generate();
-        let stranger = SecretKey::generate().public();
+        let phone = key();
+        let stranger = key().public();
         let certificate = certificate(&world.ada, &world.ada.public(), &phone, 1);
 
         assert_eq!(
@@ -726,15 +788,10 @@ mod tests {
     #[test]
     fn certificates_naming_no_added_leaf_are_dropped_before_any_signature_is_checked() {
         let world = world();
-        let phone = SecretKey::generate();
-        let decoy = certificate(&world.ada, &world.ada.public(), &SecretKey::generate(), 1);
-        let mut certificates = vec![
-            DeviceCertificate {
-                device: SecretKey::generate().public(),
-                ..decoy
-            };
-            1_000
-        ];
+        let phone = key();
+        let decoy = certificate(&world.ada, &world.ada.public(), &key(), 1);
+        let mut certificates =
+            vec![altered(&decoy, |certificate| certificate.device = key().public()); 1_000];
         certificates.push(certificate(&world.ada, &world.ada.public(), &phone, 1));
         let before = VERIFIED.with(std::cell::Cell::get);
 
@@ -747,12 +804,9 @@ mod tests {
     #[test]
     fn only_the_first_certificate_naming_a_device_is_looked_at() {
         let world = world();
-        let phone = SecretKey::generate();
+        let phone = key();
         let genuine = certificate(&world.ada, &world.ada.public(), &phone, 1);
-        let forged = DeviceCertificate {
-            epoch: 0,
-            ..genuine.clone()
-        };
+        let forged = altered(&genuine, |certificate| certificate.epoch = 0);
         let after = with(&world.members(1), &[phone.public()]);
 
         assert_eq!(world.count(1, &after, &[forged.clone(), genuine.clone()]), 0);
@@ -762,7 +816,7 @@ mod tests {
     #[test]
     fn a_key_that_was_a_member_before_cannot_become_a_device() {
         let world = world_without_epochs();
-        let former = SecretKey::generate();
+        let former = key();
         world.epoch(0, &[world.admin.public(), former.public()]);
         world.epoch(1, &[world.admin.public(), world.ada.public()]);
         let certificate = certificate(&world.ada, &world.ada.public(), &former, 1);
@@ -776,8 +830,8 @@ mod tests {
     #[test]
     fn a_device_that_already_has_a_person_cannot_be_linked_again() {
         let world = world();
-        let bob = SecretKey::generate();
-        let phone = SecretKey::generate();
+        let bob = key();
+        let phone = key();
         world.put(&bob, &bob, &phone, 1);
         let certificate = certificate(&world.ada, &world.ada.public(), &phone, 1);
 
@@ -790,9 +844,9 @@ mod tests {
     #[test]
     fn a_removed_device_cannot_vouch() {
         let world = world();
-        let removed = SecretKey::generate();
+        let removed = key();
         world.put(&world.ada, &world.ada, &removed, 1);
-        let phone = SecretKey::generate();
+        let phone = key();
         let certificate = certificate(&removed, &world.ada.public(), &phone, 1);
 
         assert_eq!(
@@ -804,7 +858,7 @@ mod tests {
     #[test]
     fn a_certificate_from_a_voucher_removed_in_the_same_commit_does_not_count() {
         let world = world();
-        let phone = SecretKey::generate();
+        let phone = key();
         let certificate = certificate(&world.ada, &world.ada.public(), &phone, 1);
 
         assert_eq!(
@@ -816,8 +870,8 @@ mod tests {
     #[test]
     fn a_voucher_added_by_the_same_commit_cannot_vouch() {
         let world = world();
-        let laptop = SecretKey::generate();
-        let phone = SecretKey::generate();
+        let laptop = key();
+        let phone = key();
         let certificates = [
             certificate(&world.ada, &world.ada.public(), &laptop, 1),
             certificate(&laptop, &world.ada.public(), &phone, 1),
@@ -830,9 +884,9 @@ mod tests {
     #[test]
     fn another_persons_device_cannot_vouch() {
         let world = world();
-        let bob = SecretKey::generate();
+        let bob = key();
         world.epoch(2, &with(&world.members(1), &[bob.public()]));
-        let phone = SecretKey::generate();
+        let phone = key();
         let certificate = certificate(&bob, &world.ada.public(), &phone, 2);
 
         assert_eq!(
@@ -844,12 +898,12 @@ mod tests {
     #[test]
     fn a_certificate_whose_person_is_a_linked_device_or_an_unknown_key_does_not_count() {
         let world = world();
-        let laptop = SecretKey::generate();
+        let laptop = key();
         world.put(&world.ada, &world.ada, &laptop, 2);
         world.epoch(2, &with(&world.members(1), &[laptop.public()]));
-        let phone = SecretKey::generate();
+        let phone = key();
         let naming_the_linked_device = certificate(&laptop, &laptop.public(), &phone, 2);
-        let naming_an_unknown_key = certificate(&world.ada, &SecretKey::generate().public(), &phone, 2);
+        let naming_an_unknown_key = certificate(&world.ada, &key().public(), &phone, 2);
         let after = with(&world.members(2), &[phone.public()]);
 
         assert_eq!(world.count(2, &after, &[naming_the_linked_device]), 0);
@@ -862,7 +916,7 @@ mod tests {
         for epoch in 2..=6 {
             world.epoch(epoch, &world.members(1));
         }
-        let phone = SecretKey::generate();
+        let phone = key();
         let after = with(&world.members(6), &[phone.public()]);
         let four_old = certificate(&world.ada, &world.ada.public(), &phone, 2);
         let five_old = certificate(&world.ada, &world.ada.public(), &phone, 1);
@@ -874,7 +928,7 @@ mod tests {
     #[test]
     fn a_certificate_dated_in_the_future_does_not_count() {
         let world = world();
-        let phone = SecretKey::generate();
+        let phone = key();
         let certificate = certificate(&world.ada, &world.ada.public(), &phone, 2);
 
         assert_eq!(
@@ -887,7 +941,7 @@ mod tests {
     fn a_sixth_device_does_not_count() {
         let world = world();
         // Ada's first device and three linked ones.
-        let linked: Vec<SecretKey> = (0..3).map(|_| SecretKey::generate()).collect();
+        let linked: Vec<SecretKey> = (0..3).map(|_| key()).collect();
         for device in &linked {
             world.put(&world.ada, &world.ada, device, 1);
         }
@@ -896,8 +950,8 @@ mod tests {
             &linked.iter().map(SecretKey::public).collect::<Vec<_>>(),
         );
         world.epoch(2, &members);
-        let fifth = SecretKey::generate();
-        let sixth = SecretKey::generate();
+        let fifth = key();
+        let sixth = key();
 
         let fifth_certificate = certificate(&world.ada, &world.ada.public(), &fifth, 2);
         assert_eq!(
@@ -921,7 +975,7 @@ mod tests {
     #[test]
     fn a_removed_device_does_not_count_toward_the_cap() {
         let world = world();
-        let linked: Vec<SecretKey> = (0..4).map(|_| SecretKey::generate()).collect();
+        let linked: Vec<SecretKey> = (0..4).map(|_| key()).collect();
         for device in &linked {
             world.put(&world.ada, &world.ada, device, 1);
         }
@@ -931,7 +985,7 @@ mod tests {
             &linked[..3].iter().map(SecretKey::public).collect::<Vec<_>>(),
         );
         world.epoch(2, &members);
-        let phone = SecretKey::generate();
+        let phone = key();
         let certificate = certificate(&world.ada, &world.ada.public(), &phone, 2);
 
         assert_eq!(
@@ -943,12 +997,9 @@ mod tests {
     #[test]
     fn a_certificate_in_a_commit_that_adds_two_leaves_does_not_count() {
         let world = world();
-        let phone = SecretKey::generate();
+        let phone = key();
         let certificate = certificate(&world.ada, &world.ada.public(), &phone, 1);
-        let after = with(
-            &world.members(1),
-            &[phone.public(), SecretKey::generate().public()],
-        );
+        let after = with(&world.members(1), &[phone.public(), key().public()]);
 
         assert_eq!(world.count(1, &after, &[certificate]), 0);
     }
@@ -956,12 +1007,13 @@ mod tests {
     #[test]
     fn counting_needs_the_members_of_the_epoch_the_commit_leaves() {
         let world = world();
-        let phone = SecretKey::generate();
+        let phone = key();
         let certificate = certificate(&world.ada, &world.ada.public(), &phone, 1);
 
-        let unknown_epoch = world
-            .store
-            .count_certificates(WORKSPACE, 7, &[phone.public()], &[certificate]);
+        let unknown_epoch =
+            world
+                .store
+                .count_certificates(WORKSPACE, 7, &pinned(&[phone.public()]), &[certificate]);
 
         assert!(unknown_epoch.is_err());
     }
@@ -969,12 +1021,12 @@ mod tests {
     #[test]
     fn counting_a_commit_again_after_its_row_was_written_gives_the_same_answer() {
         let world = world();
-        let phone = SecretKey::generate();
+        let phone = key();
         let certificate = certificate(&world.ada, &world.ada.public(), &phone, 1);
         let after = with(&world.members(1), &[phone.public()]);
         let first = world
             .store
-            .count_certificates(WORKSPACE, 1, &after, std::slice::from_ref(&certificate))
+            .count_certificates(WORKSPACE, 1, &pinned(&after), std::slice::from_ref(&certificate))
             .unwrap();
         world
             .store
@@ -983,7 +1035,7 @@ mod tests {
 
         let again = world
             .store
-            .count_certificates(WORKSPACE, 1, &after, &[certificate])
+            .count_certificates(WORKSPACE, 1, &pinned(&after), &[certificate])
             .unwrap();
 
         assert_eq!(again, first);
@@ -992,10 +1044,10 @@ mod tests {
     #[test]
     fn a_different_record_for_a_recorded_device_is_refused() {
         let world = world();
-        let phone = SecretKey::generate();
+        let phone = key();
         world.put(&world.ada, &world.ada, &phone, 2);
         let as_the_admins = DeviceRecord {
-            certificate: certificate(&world.admin, &world.admin.public(), &phone, 1),
+            certificate: certificate(&world.admin, &world.admin.public(), &phone, 1).certificate,
             added_epoch: 2,
         };
         let at_another_epoch = DeviceRecord {
@@ -1020,7 +1072,7 @@ mod tests {
     #[test]
     fn a_commit_listing_a_key_twice_counts_nothing() {
         let world = world();
-        let phone = SecretKey::generate();
+        let phone = key();
         let certificate = certificate(&world.ada, &world.ada.public(), &phone, 1);
         let after = with(&world.members(1), &[phone.public(), world.admin.public()]);
 
@@ -1030,9 +1082,9 @@ mod tests {
     #[test]
     fn a_commit_that_removes_a_member_and_adds_a_device_counts_it() {
         let world = world();
-        let bob = SecretKey::generate();
+        let bob = key();
         world.epoch(2, &with(&world.members(1), &[bob.public()]));
-        let phone = SecretKey::generate();
+        let phone = key();
         let certificate = certificate(&world.ada, &world.ada.public(), &phone, 2);
         let after = [world.admin.public(), world.ada.public(), phone.public()];
 
@@ -1042,14 +1094,14 @@ mod tests {
     #[test]
     fn the_cap_counts_a_persons_devices_after_their_first_one_was_removed() {
         let world = world();
-        let linked: Vec<SecretKey> = (0..5).map(|_| SecretKey::generate()).collect();
+        let linked: Vec<SecretKey> = (0..5).map(|_| key()).collect();
         for device in &linked {
             world.put(&world.ada, &world.ada, device, 1);
         }
         // Ada's first device is gone; four linked ones are members.
         let four: Vec<PublicKey> = linked[..4].iter().map(SecretKey::public).collect();
         world.epoch(2, &with(&[world.admin.public()], &four));
-        let phone = SecretKey::generate();
+        let phone = key();
         let fifth = certificate(&linked[0], &world.ada.public(), &phone, 2);
         assert_eq!(
             world.count(2, &with(&world.members(2), &[phone.public()]), &[fifth]),
@@ -1069,7 +1121,7 @@ mod tests {
     #[test]
     fn putting_a_device_twice_keeps_one_row() {
         let world = world();
-        let phone = SecretKey::generate();
+        let phone = key();
         world.put(&world.ada, &world.ada, &phone, 2);
         world.put(&world.ada, &world.ada, &phone, 2);
 
@@ -1079,8 +1131,8 @@ mod tests {
     #[test]
     fn the_certificate_hash_is_the_same_from_a_commit_a_row_and_a_grant() {
         let world = world();
-        let phone = SecretKey::generate();
-        let certificate = certificate(&world.ada, &world.ada.public(), &phone, 1);
+        let phone = key();
+        let certificate = certificate(&world.ada, &world.ada.public(), &phone, 1).certificate;
         // A commit's list and a grant's records both carry certificates inside a larger encoding.
         let in_a_list: Vec<DeviceCertificate> =
             postcard::from_bytes(&postcard::to_stdvec(&vec![certificate.clone()]).unwrap()).unwrap();
@@ -1097,7 +1149,7 @@ mod tests {
         let world = world();
         let certificate = DeviceCertificate {
             epoch: 1,
-            ..certificate(&world.ada, &world.ada.public(), &SecretKey::generate(), 1)
+            ..certificate(&world.ada, &world.ada.public(), &key(), 1).certificate
         };
         let plain = postcard::to_stdvec(&vec![certificate.clone()]).unwrap();
         // The list's length, then three 32-byte keys, then the epoch.

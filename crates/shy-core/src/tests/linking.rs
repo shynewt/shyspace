@@ -1641,7 +1641,10 @@ async fn five_links_today_refuse_a_sixth_code() {
 async fn a_hand_over_holds_no_key_past_its_certificates_epoch() {
     let (root, bucket, admin, bob) = admin_and_bob().await;
     let (code, linking) = handed_over(&bob, &root.path().join("phone"), &bucket).await;
-    let certificate_epoch = bob.state().store.pending_links().unwrap()[0].certificate.epoch;
+    let certificate_epoch = bob.state().store.pending_links().unwrap()[0]
+        .certificate
+        .certificate
+        .epoch;
     bucket.delete_link_slot(&code.token, "answer").await.unwrap();
     edit_pending_link(&bob, |link| link.is_handed_over = false);
     admin.commit_keys_only().await.unwrap();

@@ -8,7 +8,7 @@ use iroh::PublicKey;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    device::DeviceCertificate,
+    device::CarriedCertificate,
     link::{LinkedDevice, Token},
 };
 use crate::{signing::HybridSignature, storage::MAX_DEVICES_PER_PERSON};
@@ -22,7 +22,7 @@ pub enum DeviceChange {
     Link {
         token: Token,
         linked: LinkedDevice,
-        certificate: Box<DeviceCertificate>,
+        certificate: Box<CarriedCertificate>,
     },
     /// Remove these devices of the author's person: one, or one with the
     /// devices linked through it.
@@ -45,7 +45,7 @@ impl DeviceChange {
                     .and_then(|binding| binding.check_lengths())
                     .context("a link with a malformed binding")?;
                 ensure!(
-                    linked.acceptance == certificate.device_signature,
+                    linked.acceptance == certificate.acceptance()?,
                     "a link whose acceptance isn't its certificate's"
                 );
             }
@@ -82,20 +82,24 @@ mod tests {
     }
 
     fn link() -> DeviceChange {
-        let certificate = DeviceCertificate {
-            person: SecretKey::generate().public(),
-            device: SecretKey::generate().public(),
-            voucher: SecretKey::generate().public(),
-            epoch: 2,
-            voucher_signature: vec![1; 64],
-            device_signature: vec![2; 64],
-        };
+        let person = SecretKey::generate();
+        let device = SecretKey::generate();
+        let acceptance = super::super::device::accept(&device, "workspace-1", &person.public()).unwrap();
+        let certificate = super::super::device::DeviceCertificate::vouch(
+            &person,
+            "workspace-1",
+            person.public(),
+            device.public(),
+            2,
+            acceptance.clone(),
+        )
+        .unwrap();
         DeviceChange::Link {
             token: [3; 16],
             linked: LinkedDevice {
                 key_package: vec![4; 300],
                 binding: well_formed_binding(),
-                acceptance: vec![2; 64],
+                acceptance,
             },
             certificate: Box::new(certificate),
         }

@@ -37,7 +37,7 @@ export function RestoreForm({ onReady }: { onReady: (session: Session) => void }
             ref={firstInput}
             value={kit}
             onChange={(event) => setKit(event.target.value)}
-            placeholder="shyrec2_…"
+            placeholder="shyrec3_…"
             rows={4}
             className="font-mono text-xs"
           />

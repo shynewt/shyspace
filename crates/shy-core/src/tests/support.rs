@@ -11,7 +11,7 @@ use crate::{
     Profile, Workspace, WorkspaceOptions, crypto,
     membership::{
         commit::{self, FrozenAuthor},
-        device::{self, DeviceCertificate},
+        device::{self, CarriedCertificate, DeviceCertificate},
         invite::{Invite, JoinMailbox},
         mls::{Mls, binding_by},
     },
@@ -22,6 +22,7 @@ use crate::{
         crypto::Slot,
         ops::{PrivateBody, PrivateOp},
     },
+    signing::SigningKeys,
     storage::{StoredKey, TEST_DB_KEY},
     transport::bucket::{Bucket, Connector},
     views::InviteState,
@@ -570,7 +571,7 @@ pub fn wrap_as_admin(
     frozen: Vec<FrozenAuthor>,
 ) -> Vec<u8> {
     let key = admin.state().store.epoch_key(from_epoch).unwrap().unwrap();
-    commit::sign(&admin.inner.identity, &key, from_epoch, commit, frozen, &[]).unwrap()
+    commit::sign(&signing_keys(admin), &key, from_epoch, commit, frozen, &[]).unwrap()
 }
 
 pub fn frozen_at_last_seq(admin: &Workspace, member: &iroh::PublicKey) -> FrozenAuthor {
@@ -597,7 +598,7 @@ pub fn stage_device_add_unchecked(
     admin: &Workspace,
     device: &iroh::SecretKey,
     dir: &Path,
-    certificates: &[DeviceCertificate],
+    certificates: &[CarriedCertificate],
     map_key: MapKeyChoice,
 ) -> (u64, Vec<u8>) {
     std::fs::create_dir_all(dir).unwrap();
@@ -621,7 +622,7 @@ pub fn stage_device_add_unchecked(
     };
     let (mls_commit, _) = added.unwrap();
     let signed = commit::sign(
-        &admin.inner.identity,
+        &signing_keys(admin),
         &from_epoch_key,
         from_epoch,
         mls_commit,
@@ -655,7 +656,7 @@ pub fn stage_key_package_add_unchecked(
         .unwrap();
     let (mls_commit, _) = state.mls.add_member(key_package, &lists, &map_key).unwrap();
     let signed = commit::sign(
-        &admin.inner.identity,
+        &signing_keys(admin),
         &from_epoch_key,
         from_epoch,
         mls_commit,
@@ -683,7 +684,7 @@ pub fn stage_commit_unchecked(
         .unwrap();
     let mls_commit = stage(&mut state.mls, &lists, &map_key).unwrap();
     let signed = commit::sign(
-        &admin.inner.identity,
+        &signing_keys(admin),
         &from_epoch_key,
         from_epoch,
         mls_commit,
@@ -701,7 +702,7 @@ pub fn device_certificate(
     person: &iroh::PublicKey,
     device: &iroh::SecretKey,
     epoch: u64,
-) -> DeviceCertificate {
+) -> CarriedCertificate {
     let acceptance = device::accept(device, TEST_WORKSPACE_ID, person).unwrap();
     DeviceCertificate::vouch(
         voucher,
@@ -849,8 +850,13 @@ pub fn device_link(voucher: &Workspace) -> DeviceLink {
     }
 }
 
+/// The hybrid signing keys of `workspace`'s device.
+pub fn signing_keys(workspace: &Workspace) -> SigningKeys {
+    SigningKeys::derive(&workspace.inner.identity).unwrap()
+}
+
 /// `voucher`'s certificate for the device behind `request`, at its epoch.
-pub fn vouch(voucher: &Workspace, request: &DeviceRequest) -> DeviceCertificate {
+pub fn vouch(voucher: &Workspace, request: &DeviceRequest) -> CarriedCertificate {
     let epoch = voucher.state().mls.epoch().unwrap();
     DeviceCertificate::vouch(
         &voucher.inner.identity,
@@ -871,7 +877,7 @@ pub fn stage_devices_change_unchecked(
     admin: &Workspace,
     new_devices: &[(&iroh::SecretKey, &Path)],
     removals: &[iroh::PublicKey],
-    certificates: &[DeviceCertificate],
+    certificates: &[CarriedCertificate],
 ) -> (u64, Vec<u8>) {
     let frozen: Vec<FrozenAuthor> = removals
         .iter()
@@ -903,7 +909,7 @@ pub fn stage_devices_change_unchecked(
         .commit_adds_and_removals(adds, removals, &lists, &map_key)
         .unwrap();
     let signed = commit::sign(
-        &admin.inner.identity,
+        &signing_keys(admin),
         &from_epoch_key,
         from_epoch,
         mls_commit,
@@ -935,7 +941,7 @@ pub fn stage_devices_change_unchecked_unfrozen(
         .commit_adds_and_removals(Vec::new(), &[*device], &lists, &map_key)
         .unwrap();
     let signed = commit::sign(
-        &admin.inner.identity,
+        &signing_keys(admin),
         &from_epoch_key,
         from_epoch,
         mls_commit,

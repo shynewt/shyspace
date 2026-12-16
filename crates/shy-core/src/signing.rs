@@ -80,6 +80,21 @@ impl SignerId {
             Ok((*signer == self.ed25519 && scheme == self.scheme).then_some(self.key_hash))
         })
     }
+
+    /// Checks only the Ed25519 half of this signer's hybrid signature over
+    /// `message`: proof of nothing against someone who can forge Ed25519.
+    /// Only for a record whose whole signature was checked when it was
+    /// first counted, and which something else vouches for since.
+    pub fn verify_ed25519_half(&self, purpose: Purpose, message: &[u8], ed25519: &[u8]) -> Result<()> {
+        let ed25519: [u8; ED25519_SIGNATURE_LEN] = ed25519
+            .try_into()
+            .map_err(|_| BadSignature("malformed Ed25519 half"))?;
+        let framed = signed_message(purpose, self, message)?;
+        self.ed25519
+            .verify(&framed, &Signature::from_bytes(&ed25519))
+            .map_err(|_| BadSignature("the Ed25519 half doesn't verify"))?;
+        Ok(())
+    }
 }
 
 /// A device's two signing keys. The ML-DSA key is derived from the Ed25519
@@ -178,11 +193,49 @@ pub enum HybridSignature {
     },
 }
 
+/// The part of an ML-DSA-65 hybrid signature beside its Ed25519 half, kept
+/// apart where only the Ed25519 half is stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MlDsaHalf {
+    pub ml_dsa_public: Vec<u8>,
+    pub ml_dsa: Vec<u8>,
+}
+
 impl HybridSignature {
+    pub fn into_halves(self) -> (Vec<u8>, MlDsaHalf) {
+        let Self::Ed25519MlDsa65 {
+            ed25519,
+            ml_dsa_public,
+            ml_dsa,
+        } = self;
+        (
+            ed25519,
+            MlDsaHalf {
+                ml_dsa_public,
+                ml_dsa,
+            },
+        )
+    }
+
+    pub fn from_halves(ed25519: Vec<u8>, half: MlDsaHalf) -> Self {
+        Self::Ed25519MlDsa65 {
+            ed25519,
+            ml_dsa_public: half.ml_dsa_public,
+            ml_dsa: half.ml_dsa,
+        }
+    }
+
     pub fn scheme(&self) -> Scheme {
         match self {
             Self::Ed25519MlDsa65 { .. } => Scheme::Ed25519MlDsa65,
         }
+    }
+
+    /// The hash of the key this signature says it was made with; only a
+    /// pin says whether that key is the signer's.
+    pub fn key_hash(&self) -> [u8; 32] {
+        let Self::Ed25519MlDsa65 { ml_dsa_public, .. } = self;
+        key_hash(ml_dsa_public)
     }
 
     /// Fails unless each part has its scheme's length.
@@ -245,6 +298,9 @@ pub enum Purpose {
     MlsKeyBinding,
     InviteAccepted,
     InviteDeclined,
+    Commit,
+    DeviceAcceptance,
+    DeviceVoucher,
     #[cfg(test)]
     Test,
     #[cfg(test)]
@@ -257,6 +313,9 @@ impl Purpose {
             Self::MlsKeyBinding => "shyspace mls key binding v2",
             Self::InviteAccepted => "shyspace invite accepted v1",
             Self::InviteDeclined => "shyspace invite declined v1",
+            Self::Commit => "shyspace commit signature v1",
+            Self::DeviceAcceptance => "shyspace device acceptance signature v1",
+            Self::DeviceVoucher => "shyspace device voucher signature v1",
             #[cfg(test)]
             Self::Test => "test purpose",
             #[cfg(test)]
@@ -400,6 +459,46 @@ mod tests {
             pinned_to(&[&alice]),
         );
         assert!(refused.is_err());
+    }
+
+    #[test]
+    fn an_ed25519_half_checks_its_signer_purpose_message_and_key_hash() {
+        let alice = keys(1);
+        let signer = alice.signer_id();
+        let signature = alice.sign(PURPOSE, b"hello").unwrap();
+        let (ed25519, half) = signature.clone().into_halves();
+        signer.verify_ed25519_half(PURPOSE, b"hello", &ed25519).unwrap();
+        assert_eq!(HybridSignature::from_halves(ed25519.clone(), half), signature);
+
+        let other_key_hash = SignerId {
+            key_hash: keys(2).signer_id().key_hash,
+            ..signer
+        };
+        let mut corrupted = ed25519.clone();
+        corrupted[0] ^= 1;
+        assert!(
+            signer
+                .verify_ed25519_half(Purpose::OtherTest, b"hello", &ed25519)
+                .is_err()
+        );
+        assert!(signer.verify_ed25519_half(PURPOSE, b"hullo", &ed25519).is_err());
+        assert!(
+            other_key_hash
+                .verify_ed25519_half(PURPOSE, b"hello", &ed25519)
+                .is_err()
+        );
+        assert!(
+            keys(2)
+                .signer_id()
+                .verify_ed25519_half(PURPOSE, b"hello", &ed25519)
+                .is_err()
+        );
+        assert!(signer.verify_ed25519_half(PURPOSE, b"hello", &corrupted).is_err());
+        assert!(
+            signer
+                .verify_ed25519_half(PURPOSE, b"hello", &ed25519[..63])
+                .is_err()
+        );
     }
 
     #[test]

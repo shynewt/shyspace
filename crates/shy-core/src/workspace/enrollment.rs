@@ -18,7 +18,7 @@ use crate::{
     config::WorkspaceConfig,
     membership::{
         admin::DeviceWelcome,
-        commit::{self, NewerCommit, VerifiedCommit},
+        commit::{self, NewerCommit, NewerFormatHint, VerifiedCommit},
         device,
         mls::{Mls, identity_binding},
     },
@@ -96,11 +96,12 @@ impl DeviceEnrollment {
         let local = data.open_local().await?;
         let mls = local.open_mls(&data, None)?;
         let key_package = mls.key_package()?;
+        let signing_keys = SigningKeys::derive(&local.identity)?;
         let request = DeviceRequest {
             device: local.identity.public(),
-            binding: identity_binding(&SigningKeys::derive(&local.identity)?, &key_package)?,
+            binding: identity_binding(&signing_keys, &key_package)?,
             key_package,
-            acceptance: device::accept(&local.identity, &link.workspace_id, &link.person)?,
+            acceptance: device::accept_as(&signing_keys, &link.workspace_id, &link.person)?,
         };
         let enrollment = Self {
             data,
@@ -264,7 +265,7 @@ fn record_own_certificate(
     );
     // The members after the commit come from the Welcome's tree; `admit`
     // checked that the grant says the same.
-    let members_after = mls.members()?;
+    let members_after = mls.signers()?;
     let me = local.identity.public();
     let mine = local
         .store
@@ -281,7 +282,8 @@ fn record_own_certificate(
 /// long as its slot is empty or the bucket can't be reached: the admin's
 /// app puts it up at its next sync if the upload failed, and nothing has
 /// been announced meanwhile. A slot that keeps holding something else ends
-/// the link; one from a newer version asks for an update at once.
+/// the link; one signed under newer rules asks for an update at once, and
+/// one that kept claiming a newer format asks for one when it ends.
 async fn read_join_commit(
     connect: &Connector,
     link: &DeviceLink,
@@ -306,19 +308,30 @@ async fn read_join_commit(
             }
         };
         if let Some(bytes) = bytes {
-            match commit::verify(&bytes, from_epoch, &link.admin) {
+            match commit::verify(&bytes, from_epoch, &link.admin_signer()) {
                 Ok(verified) => return Ok(verified),
                 Err(error) if error.downcast_ref::<NewerCommit>().is_some() => return Err(error),
                 Err(error) => {
                     wrong_reads += 1;
                     if wrong_reads >= JOIN_COMMIT_READS {
-                        return Err(error.context("couldn't read the commit that added this device"));
+                        return Err(gave_up_reading(error));
                     }
                 }
             }
         }
         tokio::time::sleep(JOIN_COMMIT_RETRY).await;
     }
+}
+
+/// Anyone with the bucket keys can put a commit claiming a newer format, so
+/// one is waited out like other junk, and only named when the wait ends.
+fn gave_up_reading(error: anyhow::Error) -> anyhow::Error {
+    if error.downcast_ref::<NewerFormatHint>().is_some() {
+        return error.context(
+            "the commit that added this device is in a newer version's format; update shyspace, then link again",
+        );
+    }
+    error.context("couldn't read the commit that added this device")
 }
 
 /// The commit that added this device doesn't make it the person's, so

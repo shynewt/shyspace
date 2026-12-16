@@ -6,8 +6,13 @@ use iroh::SecretKey;
 use super::support::*;
 use crate::{
     Workspace,
-    membership::{device::DeviceCertificate, device_change::DeviceChange, link::LinkedDevice},
+    membership::{
+        device::{CarriedCertificate, DeviceCertificate},
+        device_change::DeviceChange,
+        link::LinkedDevice,
+    },
     ops::{Envelope, Op},
+    signing::SigningKeys,
     storage::RecordedChange,
 };
 
@@ -43,16 +48,31 @@ fn kept(member: &Workspace) -> Vec<(iroh::PublicKey, u64, iroh::PublicKey, Devic
         .collect()
 }
 
-fn link_of(certificate: DeviceCertificate) -> DeviceChange {
+fn link_of(certificate: CarriedCertificate) -> DeviceChange {
     DeviceChange::Link {
         token: [1; 16],
         linked: LinkedDevice {
             key_package: vec![2; 200],
             binding: crate::membership::mls::binding_by(&SecretKey::generate(), &[2; 200]),
-            acceptance: certificate.device_signature.clone(),
+            acceptance: certificate.acceptance().unwrap(),
         },
         certificate: Box::new(certificate),
     }
+}
+
+fn vouched_by_a_forger(voucher: &Workspace, forger: &Workspace, epoch: u64) -> CarriedCertificate {
+    let workspace_id = &voucher.inner.config.workspace_id;
+    let device = SecretKey::generate();
+    let acceptance = crate::membership::device::accept(&device, workspace_id, &voucher.me()).unwrap();
+    DeviceCertificate::vouch_as(
+        &SigningKeys::forged(&voucher.inner.identity, &forger.inner.identity),
+        workspace_id,
+        voucher.me(),
+        device.public(),
+        epoch,
+        acceptance,
+    )
+    .unwrap()
 }
 
 fn removal(devices: &[iroh::PublicKey]) -> DeviceChange {
@@ -93,7 +113,7 @@ async fn a_link_not_vouched_for_by_the_persons_own_device_is_void() {
     let mut bobs = Forger::new(&bob);
     let epoch = epoch_of(&bob);
     let mut forged = device_certificate(&bob.inner.identity, &bob.me(), &SecretKey::generate(), epoch);
-    forged.voucher_signature[0] ^= 1;
+    forged.certificate.voucher_signature[0] ^= 1;
 
     for certificate in [
         // For another person.
@@ -101,6 +121,9 @@ async fn a_link_not_vouched_for_by_the_persons_own_device_is_void() {
         // Signed by another device.
         device_certificate(&admin.inner.identity, &bob.me(), &SecretKey::generate(), epoch),
         forged,
+        // By someone who can forge Bob's Ed25519 signature, with an ML-DSA
+        // key of their own.
+        vouched_by_a_forger(&bob, &carol, epoch),
     ] {
         deliver(&change(&mut bobs, link_of(certificate)), &[&admin, &carol]);
     }

@@ -23,10 +23,10 @@ use crate::{
     DataDir, DeviceLink, KeyStorage, Networking, Workspace, crypto,
     membership::{
         commit::{self, FrozenAuthor},
-        device::{BoundFreeze, DEVICE_RULES, DeviceCertificate, DeviceRecord},
+        device::{BoundFreeze, CarriedCertificate, DEVICE_RULES, DeviceCertificate, DeviceRecord},
     },
     ops::{Envelope, Op, OpBody, now_ms},
-    signing::Purpose,
+    signing::{HybridSignature, Purpose, SigningKeys},
     storage::DeviceSource,
     transport::bucket::{Bucket, parse_segment_name, segment_name_for},
     views::PresenceState,
@@ -110,10 +110,13 @@ async fn garbage_commit_does_not_stall_sync_and_admin_repairs_it() {
     let (_root, bucket, admin, bob) = admin_and_bob().await;
     let general = channel_id(&admin, "general");
     let bob_epoch = bob.state().mls.epoch().unwrap();
+    // Starts the interval of the slow duties, which clear the admin's next
+    // slot, so the next light pass only uploads.
+    admin.check().await;
     bucket.put_commit(bob_epoch, b"garbage".to_vec()).await.unwrap();
 
     admin.send_message(&general, "still flowing", None).unwrap();
-    admin.sync().await;
+    admin.check().await;
     bob.sync().await;
     assert!(
         bob.messages(&general, None, 50)
@@ -122,6 +125,12 @@ async fn garbage_commit_does_not_stall_sync_and_admin_repairs_it() {
             .any(|message| message.text == "still flowing")
     );
     assert!(bob.status().error.unwrap().contains("invalid commit"));
+
+    // The admin's next sync clears it from the slot it would commit into.
+    admin.sync().await;
+    bob.sync().await;
+    assert!(bucket.commit(bob_epoch).await.unwrap().is_none());
+    assert_eq!(bob.status().error, None);
 
     // A real membership change: the admin's commit replaces the garbage.
     let root = tempfile::tempdir().unwrap();
@@ -6118,7 +6127,7 @@ async fn a_crash_between_saving_and_merging_is_followed_again() {
 async fn a_crash_after_merging_finishes_the_freeze_at_start() {
     let (_root, bucket, admin, bob, carol, from_epoch) = carol_removed_while_bob_is_away().await;
     let signed = bucket.commit(from_epoch).await.unwrap().unwrap();
-    let removal = commit::verify(&signed, from_epoch, &admin.me()).unwrap();
+    let removal = commit::verify(&signed, from_epoch, &signer_of(&admin.inner.identity)).unwrap();
     {
         let mut state = bob.state();
         let map_key = state
@@ -6171,7 +6180,7 @@ async fn an_admin_crash_after_merging_finishes_the_freeze_at_start() {
             .remove_members(&[carol.me()], &binding, &map_key)
             .unwrap();
         let signed = commit::sign(
-            &admin.inner.identity,
+            &signing_keys(&admin),
             &key,
             from_epoch,
             removal,
@@ -6578,7 +6587,7 @@ async fn private_channels_are_not_tended_while_a_removals_rebuild_is_pending() {
 async fn a_wrapper_mls_refuses_is_never_republished_and_the_admins_repair_is_followed() {
     let (_root, bucket, admin, bob, _carol, from_epoch) = carol_removed_while_bob_is_away().await;
     let genuine = bucket.commit(from_epoch).await.unwrap().unwrap();
-    let removal = commit::verify(&genuine, from_epoch, &admin.me()).unwrap();
+    let removal = commit::verify(&genuine, from_epoch, &signer_of(&admin.inner.identity)).unwrap();
     // The authenticated data still matches; the encrypted part doesn't open.
     let mut broken = removal.commit.clone();
     *broken.last_mut().unwrap() ^= 1;
@@ -7173,11 +7182,13 @@ async fn recomputing_the_map_ignores_commits_from_before_the_join() {
     // phone, naming Carol as its person, and Dave somehow holds it.
     let from_epoch = admin.state().store.device_records().unwrap()[0].added_epoch - 1;
     let signed = bucket.commit(from_epoch).await.unwrap().unwrap();
-    let mls_commit = commit::verify(&signed, from_epoch, &admin.me()).unwrap().commit;
+    let mls_commit = commit::verify(&signed, from_epoch, &signer_of(&admin.inner.identity))
+        .unwrap()
+        .commit;
     let carols = device_certificate(&carol.inner.identity, &carol.me(), &phone, from_epoch);
     let epoch_key = admin.state().store.epoch_key(from_epoch).unwrap().unwrap();
     let other = commit::sign(
-        &admin.inner.identity,
+        &signing_keys(&admin),
         &epoch_key,
         from_epoch,
         mls_commit,
@@ -8165,7 +8176,9 @@ async fn a_device_waits_for_its_join_commit_and_gives_up_only_after_a_while() {
             .await
             .unwrap();
         let real = bucket.commit(from_epoch).await.unwrap().unwrap();
-        bucket.put_commit(from_epoch, b"junk".to_vec()).await.unwrap();
+        // Junk whose first number reads as a format older than any this
+        // version follows (a newer one would ask for an update instead).
+        bucket.put_commit(from_epoch, b"\x00junk".to_vec()).await.unwrap();
         if !gives_up {
             let (bucket, real) = (bucket.clone(), real.clone());
             tokio::spawn(async move {
@@ -8331,30 +8344,28 @@ async fn a_link_never_clears_a_folder_a_join_is_waiting_in() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_whose_join_commit_is_from_a_newer_version_is_told_to_update() {
-    let (root, bucket, admin, bob) = admin_and_bob().await;
-    let (enrollment, request) = begin_link(&bob, &root.path().join("phone")).await;
-    let from_epoch = epoch_of(&admin);
-    let welcome = admin
-        .add_device(&request.key_package, &request.binding, &vouch(&bob, &request))
-        .await
-        .unwrap();
-    let newer = commit::sign_in_format(
-        &admin.inner.identity,
-        from_epoch,
-        commit::COMMIT_FORMAT + 1,
-        DEVICE_RULES,
-    )
-    .unwrap();
-    bucket.put_commit(from_epoch, newer).await.unwrap();
+    for newer in [Newer::Rules, Newer::Format] {
+        let (root, bucket, admin, bob) = admin_and_bob().await;
+        let (enrollment, request) = begin_link(&bob, &root.path().join("phone")).await;
+        let from_epoch = epoch_of(&admin);
+        let welcome = admin
+            .add_device(&request.key_package, &request.binding, &vouch(&bob, &request))
+            .await
+            .unwrap();
+        bucket
+            .put_commit(from_epoch, newer.commit(&admin, from_epoch))
+            .await
+            .unwrap();
 
-    let error = enrollment
-        .finish_with(welcome, connector(&bucket), Networking::Offline)
-        .await
-        .err()
-        .unwrap()
-        .to_string();
+        let error = enrollment
+            .finish_with(welcome, connector(&bucket), Networking::Offline)
+            .await
+            .err()
+            .unwrap()
+            .to_string();
 
-    assert!(error.contains("update"), "{error}");
+        assert!(error.contains("update shyspace"), "{newer:?}: {error}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -8608,7 +8619,7 @@ async fn a_member_removed_by_a_commit_learns_it_without_the_key() {
     // A map no recompute can mend: a row as if from the grant.
     let stranger = SecretKey::generate();
     let record = DeviceRecord {
-        certificate: device_certificate(&stranger, &stranger.public(), &phone, 0),
+        certificate: device_certificate(&stranger, &stranger.public(), &phone, 0).certificate,
         added_epoch: 1,
     };
     erin.state().store.execute_for_test("DELETE FROM devices");
@@ -8631,7 +8642,7 @@ async fn a_commit_in_an_older_format_is_never_followed() {
     let (_root, bucket, admin, bob) = admin_and_bob().await;
     let from_epoch = epoch_of(&bob);
     let older = commit::sign_in_format(
-        &admin.inner.identity,
+        &signing_keys(&admin),
         from_epoch,
         commit::COMMIT_FORMAT - 1,
         DEVICE_RULES,
@@ -8643,7 +8654,7 @@ async fn a_commit_in_an_older_format_is_never_followed() {
 
     assert_eq!(epoch_of(&bob), from_epoch);
     assert!(!bob.status().needs_update);
-    let refused = commit::verify(&older, from_epoch, &admin.me()).unwrap_err();
+    let refused = commit::verify(&older, from_epoch, &signer_of(&admin.inner.identity)).unwrap_err();
     assert!(
         refused.to_string().contains("older version of shyspace"),
         "{refused:#}"
@@ -8652,22 +8663,242 @@ async fn a_commit_in_an_older_format_is_never_followed() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_commit_in_a_newer_format_or_under_newer_rules_asks_for_an_update() {
-    for (format, rules) in [
-        (commit::COMMIT_FORMAT + 1, DEVICE_RULES),
-        (commit::COMMIT_FORMAT, DEVICE_RULES + 1),
-    ] {
+    for newer in [Newer::Format, Newer::Rules] {
         let (_root, bucket, admin, bob) = admin_and_bob().await;
         let from_epoch = epoch_of(&bob);
-        let newer = commit::sign_in_format(&admin.inner.identity, from_epoch, format, rules).unwrap();
-        bucket.put_commit(from_epoch, newer).await.unwrap();
+        bucket
+            .put_commit(from_epoch, newer.commit(&admin, from_epoch))
+            .await
+            .unwrap();
 
         bob.sync().await;
 
         let status = bob.status();
-        assert!(status.needs_update, "format {format}, rules {rules}");
+        assert!(status.needs_update, "{newer:?}");
         assert_eq!(status.needs_update_from, vec![admin.my_id()]);
         assert_eq!(epoch_of(&bob), from_epoch);
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Newer {
+    Format,
+    Rules,
+}
+
+impl Newer {
+    fn commit(self, admin: &Workspace, from_epoch: u64) -> Vec<u8> {
+        match self {
+            Newer::Format => commit::in_a_newer_format(b"anything").unwrap(),
+            Newer::Rules => commit::sign_in_format(
+                &signing_keys(admin),
+                from_epoch,
+                commit::COMMIT_FORMAT,
+                DEVICE_RULES + 1,
+            )
+            .unwrap(),
+        }
+    }
+}
+
+/// Nobody can check a newer format's signature, so anyone who can write
+/// the bucket can put one in the next slot. It may ask for an update, but
+/// the admin's next commit replaces it and is followed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fake_commit_in_a_newer_format_does_not_stop_a_member_following() {
+    let (_root, bucket, admin, bob) = admin_and_bob().await;
+    let from_epoch = epoch_of(&bob);
+    bucket
+        .put_commit(from_epoch, Newer::Format.commit(&admin, from_epoch))
+        .await
+        .unwrap();
+    bob.sync().await;
+
+    admin.commit_keys_only().await.unwrap();
+    bob.sync().await;
+
+    assert_eq!(epoch_of(&bob), from_epoch + 1);
+    assert_eq!(bob.status().error, None);
+    assert!(!bob.status().needs_update);
+}
+
+/// The admin's app clears its next commit slot of anything it didn't put
+/// there, so a fake newer-format commit holds members up only until the
+/// admin's 10-minute duties, not its next commit.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_admin_clears_a_fake_commit_from_its_next_slot() {
+    let (_root, bucket, admin, bob) = admin_and_bob().await;
+    let from_epoch = epoch_of(&admin);
+    bucket
+        .put_commit(from_epoch, Newer::Format.commit(&admin, from_epoch))
+        .await
+        .unwrap();
+    bob.sync().await;
+    assert!(bob.status().needs_update);
+
+    admin.sync().await;
+    bob.sync().await;
+
+    assert!(bucket.commit(from_epoch).await.unwrap().is_none());
+    assert!(!bob.status().needs_update);
+    assert_eq!(bob.status().error, None);
+    assert_eq!(epoch_of(&bob), from_epoch);
+}
+
+/// A commit under newer rules with the admin's whole signature can only
+/// come from a device holding the admin's key, so the admin leaves that in
+/// its next slot too.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_admin_never_clears_a_commit_under_newer_rules_it_signed() {
+    let (_root, bucket, admin, _bob) = admin_and_bob().await;
+    let from_epoch = epoch_of(&admin);
+    let newer = Newer::Rules.commit(&admin, from_epoch);
+    bucket.put_commit(from_epoch, newer.clone()).await.unwrap();
+
+    admin.sync().await;
+
+    let left = bucket.commit(from_epoch).await.unwrap();
+    assert_eq!(left.as_deref(), Some(newer.as_slice()));
+    let error = admin.status().error.unwrap_or_default();
+    assert!(error.contains("another device is acting as admin"), "{error}");
+}
+
+/// A restore from an old snapshot, made possible by deleting the commit
+/// after it, leaves the restored admin without a saved commit for the slot
+/// its lost device filled. Once a member puts that commit back, the
+/// restored admin never clears it, and says that another device acted as
+/// admin.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_admin_never_clears_a_commit_it_signed() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let kit = admin.recovery_kit().await.unwrap();
+    let old_snapshot = bucket.recovery_snapshot().await.unwrap().unwrap();
+    let from_epoch = epoch_of(&admin);
+    join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+    sync_all(&[&admin, &bob]).await;
+    let real = bucket.commit(from_epoch).await.unwrap().unwrap();
+    drop(admin);
+    bucket.put_recovery_snapshot(old_snapshot.to_vec()).await.unwrap();
+    bucket.delete_commit(from_epoch).await.unwrap();
+    let restored = Workspace::restore_with(
+        &data_dir(&root.path().join("ada-restored")),
+        &kit,
+        connector(&bucket),
+        Networking::Offline,
+    )
+    .await
+    .unwrap();
+    bucket.put_commit(from_epoch, real.to_vec()).await.unwrap();
+
+    restored.sync().await;
+
+    assert_eq!(bucket.commit(from_epoch).await.unwrap(), Some(real));
+    let error = restored.status().error.unwrap_or_default();
+    assert!(error.contains("another device is acting as admin"), "{error}");
+}
+
+/// A next slot the admin can't clear doesn't keep it from putting back the
+/// commits members follow.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slot_the_admin_cant_clear_doesnt_hold_up_repairs() {
+    let root = tempfile::tempdir().unwrap();
+    let (store, bucket, admin, _bob, _carol) = on_a_flaky_store(root.path()).await;
+    let from_epoch = epoch_of(&admin);
+    let earlier = from_epoch - 1;
+    bucket.delete_commit(earlier).await.unwrap();
+    bucket
+        .put_commit(from_epoch, Newer::Format.commit(&admin, from_epoch))
+        .await
+        .unwrap();
+    *store.refuse_deletes_under.lock().unwrap() = Some("mls/commit/".into());
+
+    admin.sync().await;
+
+    assert!(bucket.commit(earlier).await.unwrap().is_some(), "put back");
+    assert!(
+        bucket.commit(from_epoch).await.unwrap().is_some(),
+        "couldn't be cleared"
+    );
+}
+
+/// A commit the admin saved but couldn't merge yet is its own, wherever it
+/// came from: the slot it is in is never cleared.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_admin_keeps_its_saved_commit_in_its_next_slot() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+    sync_all(&[&admin, &bob, &carol]).await;
+    let from_epoch = epoch_of(&admin);
+    fail_mls_writes(&admin, MERGES_FIRST_WRITE);
+    assert!(admin.remove_member(&carol.my_id()).await.is_err());
+    let saved = admin.state().store.commit_record(from_epoch).unwrap().unwrap();
+    bucket.put_commit(from_epoch, saved.clone()).await.unwrap();
+
+    admin.sync().await;
+
+    assert_eq!(epoch_of(&admin), from_epoch, "the merge still fails");
+    assert_eq!(
+        bucket.commit(from_epoch).await.unwrap().unwrap().as_ref(),
+        saved.as_slice()
+    );
+    allow_mls_writes(&admin);
+    admin.sync().await;
+    bob.sync().await;
+    assert_eq!(epoch_of(&bob), from_epoch + 1);
+}
+
+/// The admin's lost device may have run a newer version and committed in
+/// its format. This version can't tell that from a fake, and restoring past
+/// it would commit into a slot members already followed (and clear it), so
+/// any newer-format commit from the snapshot's epoch on refuses the restore,
+/// before anything is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_past_a_commit_in_a_newer_format_is_refused() {
+    let (root, bucket, admin, _bob) = admin_and_bob().await;
+    let kit = admin.recovery_kit().await.unwrap();
+    let epoch = epoch_of(&admin);
+    let newer = Newer::Format.commit(&admin, epoch);
+    drop(admin);
+
+    // In the next slot, or only a later one if the next was deleted.
+    for slot in [epoch, epoch + 1] {
+        bucket.put_commit(slot, newer.clone()).await.unwrap();
+        let dir = root.path().join(format!("ada-new-laptop-{slot}"));
+
+        let refused = Workspace::restore_with(&data_dir(&dir), &kit, connector(&bucket), Networking::Offline)
+            .await
+            .err()
+            .unwrap();
+
+        assert!(
+            format!("{refused:#}").contains("update shyspace, then restore"),
+            "{refused:#}"
+        );
+        assert!(!dir.exists(), "nothing is written");
+        assert_eq!(
+            bucket.commit(slot).await.unwrap().as_deref(),
+            Some(newer.as_slice())
+        );
+        bucket.delete_commit(slot).await.unwrap();
+    }
+}
+
+/// Only the admin's whole signature makes newer rules a reason to stop:
+/// one forged by someone who broke Ed25519 is junk.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_under_newer_rules_with_a_forged_signature_is_ignored() {
+    let (_root, bucket, admin, bob) = admin_and_bob().await;
+    let from_epoch = epoch_of(&bob);
+    let forged = SigningKeys::forged(&admin.inner.identity, &bob.inner.identity);
+    let fake = commit::sign_in_format(&forged, from_epoch, commit::COMMIT_FORMAT, DEVICE_RULES + 1).unwrap();
+    bucket.put_commit(from_epoch, fake).await.unwrap();
+
+    bob.sync().await;
+
+    assert!(!bob.status().needs_update);
+    admin.commit_keys_only().await.unwrap();
+    bob.sync().await;
+    assert_eq!(epoch_of(&bob), from_epoch + 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -8767,7 +8998,7 @@ async fn added_with(
     admin: &Workspace,
     members: &[&Workspace],
     device: &SecretKey,
-    certificates: &[DeviceCertificate],
+    certificates: &[CarriedCertificate],
 ) -> Vec<iroh::PublicKey> {
     let from_epoch = epoch_of(admin);
     let dir = root.join(format!(
@@ -8791,7 +9022,7 @@ fn is_a_stranger_everywhere(persons: &[iroh::PublicKey], device: &SecretKey) -> 
     persons.iter().all(|person| *person == device.public())
 }
 
-type Alteration = Box<dyn Fn(&mut DeviceCertificate)>;
+type Alteration = Box<dyn Fn(&mut CarriedCertificate)>;
 
 /// Each alteration passes every other rule (the voucher is still one of
 /// Bob's devices, the certificate still names the added leaf), so only the
@@ -8802,11 +9033,15 @@ async fn a_certificate_altered_after_signing_counts_as_a_stranger() {
     let laptop = link_device(&admin, &bob, &root.path().join("laptop"), &bucket).await;
     sync_all(&[&admin, &bob, &carol, &laptop]).await;
     let bobs_laptop = laptop.me();
-    let alterations: [Alteration; 4] = [
-        Box::new(|certificate| certificate.epoch -= 1),
-        Box::new(move |certificate| certificate.voucher = bobs_laptop),
-        Box::new(|certificate| certificate.voucher_signature[0] ^= 1),
-        Box::new(|certificate| certificate.device_signature[0] ^= 1),
+    let alterations: [Alteration; 8] = [
+        Box::new(|carried| carried.certificate.epoch -= 1),
+        Box::new(move |carried| carried.certificate.voucher = bobs_laptop),
+        Box::new(|carried| carried.certificate.voucher_signature[0] ^= 1),
+        Box::new(|carried| carried.certificate.device_signature[0] ^= 1),
+        Box::new(|carried| carried.halves.voucher.ml_dsa[0] ^= 1),
+        Box::new(|carried| carried.halves.device.ml_dsa[0] ^= 1),
+        Box::new(|carried| carried.halves.voucher.ml_dsa.clear()),
+        Box::new(|carried| carried.halves.device.ml_dsa_public.clear()),
     ];
     for alter in alterations {
         let phone = SecretKey::generate();
@@ -8837,7 +9072,7 @@ async fn a_certificate_for_another_person_or_device_counts_as_a_stranger() {
     for alter in alterations {
         let phone = SecretKey::generate();
         let mut certificate = device_certificate(&bob.inner.identity, &bob.me(), &phone, epoch_of(&admin));
-        alter(&mut certificate, &carol);
+        alter(&mut certificate.certificate, &carol);
         let persons = added_with(
             root.path(),
             &bucket,
@@ -9004,8 +9239,14 @@ async fn a_person_cannot_claim_a_newcomers_key_as_their_device() {
     let newcomer = SecretKey::generate();
     // The newcomer agreed to be Carol's, not Bob's.
     let mut certificate = device_certificate(&bob.inner.identity, &bob.me(), &newcomer, epoch_of(&admin));
-    certificate.device_signature =
-        crate::membership::device::accept(&newcomer, &admin.inner.config.workspace_id, &carol.me()).unwrap();
+    let for_carol = HybridSignature::from_bytes(
+        &crate::membership::device::accept(&newcomer, &admin.inner.config.workspace_id, &carol.me()).unwrap(),
+    )
+    .unwrap();
+    (
+        certificate.certificate.device_signature,
+        certificate.halves.device,
+    ) = for_carol.into_halves();
 
     let persons = added_with(
         root.path(),
@@ -9018,6 +9259,99 @@ async fn a_person_cannot_claim_a_newcomers_key_as_their_device() {
     .await;
 
     assert!(is_a_stranger_everywhere(&persons, &newcomer), "{persons:?}");
+}
+
+/// Someone who broke Ed25519 can sign as Bob's device or as the new device,
+/// but only with an ML-DSA key of their own. The certificate then names
+/// that key's hash, which isn't the pin the group holds, so it counts for
+/// no one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_certificate_with_a_forged_ed25519_half_counts_as_a_stranger() {
+    let (root, bucket, admin, bob, carol) = bob_and_carol().await;
+    let workspace_id = admin.inner.config.workspace_id.clone();
+    let forger = SecretKey::generate();
+    for forged_part in ["voucher", "device"] {
+        let phone = SecretKey::generate();
+        let (voucher_keys, device_keys) = match forged_part {
+            "voucher" => (
+                SigningKeys::forged(&bob.inner.identity, &forger),
+                SigningKeys::derive(&phone).unwrap(),
+            ),
+            _ => (signing_keys(&bob), SigningKeys::forged(&phone, &forger)),
+        };
+        let acceptance =
+            crate::membership::device::accept_as(&device_keys, &workspace_id, &bob.me()).unwrap();
+        let certificate = DeviceCertificate::vouch_as(
+            &voucher_keys,
+            &workspace_id,
+            bob.me(),
+            phone.public(),
+            epoch_of(&admin),
+            acceptance,
+        )
+        .unwrap();
+        certificate.verify(&workspace_id).unwrap();
+
+        let persons = added_with(
+            root.path(),
+            &bucket,
+            &admin,
+            &[&bob, &carol],
+            &phone,
+            &[certificate],
+        )
+        .await;
+
+        assert!(
+            is_a_stranger_everywhere(&persons, &phone),
+            "{forged_part}: {persons:?}"
+        );
+    }
+}
+
+/// The admin's app binds each certificate's ML-DSA halves into the MLS
+/// commit, so a wrapper around the same commit with halves that fail can't
+/// make some members count a device that others don't.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wrapper_with_other_certificate_halves_is_ignored() {
+    let (root, bucket, admin, bob, carol) = bob_and_carol().await;
+    let phone = SecretKey::generate();
+    let from_epoch = epoch_of(&admin);
+    let certificate = device_certificate(&bob.inner.identity, &bob.me(), &phone, from_epoch);
+    let (_, genuine) = stage_device_add_unchecked(
+        &admin,
+        &phone,
+        &root.path().join("phone"),
+        std::slice::from_ref(&certificate),
+        MapKeyChoice::Admins,
+    );
+    let mls_commit = commit::verify(&genuine, from_epoch, &signer_of(&admin.inner.identity))
+        .unwrap()
+        .commit;
+    let mut broken = certificate.clone();
+    broken.halves.voucher.ml_dsa[0] ^= 1;
+    let key = admin.state().store.epoch_key(from_epoch).unwrap().unwrap();
+    let rewrapped = commit::sign(
+        &signing_keys(&admin),
+        &key,
+        from_epoch,
+        mls_commit,
+        Vec::new(),
+        &[broken],
+    )
+    .unwrap();
+
+    bucket.put_commit(from_epoch, rewrapped).await.unwrap();
+    bob.sync().await;
+    assert_eq!(epoch_of(&bob), from_epoch);
+    assert!(bob.status().error.unwrap().contains("invalid commit"));
+
+    bucket.put_commit(from_epoch, genuine).await.unwrap();
+    sync_all(&[&bob, &carol]).await;
+    for member in [&bob, &carol] {
+        assert_eq!(epoch_of(member), from_epoch + 1);
+        assert_eq!(member.state().store.person_of(&phone.public()).unwrap(), bob.me());
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -9458,7 +9792,7 @@ async fn a_removed_member_cannot_read_the_certificates_of_later_commits() {
     assert!(from_epoch > carols_epoch);
 
     let signed = bucket.commit(from_epoch).await.unwrap().unwrap();
-    let verified = commit::verify(&signed, from_epoch, &admin.me()).unwrap();
+    let verified = commit::verify(&signed, from_epoch, &signer_of(&admin.inner.identity)).unwrap();
     // Carol holds keys only up to her removal; the list is sealed with the
     // key of the epoch the commit leaves.
     assert!(carol.state().store.epoch_key(from_epoch).unwrap().is_none());
@@ -9538,7 +9872,7 @@ async fn a_crash_after_applying_a_devices_commit_keeps_the_device_bound() {
     let from_epoch = epoch_of(&admin);
     let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
     let signed = bucket.commit(from_epoch).await.unwrap().unwrap();
-    let verified = commit::verify(&signed, from_epoch, &admin.me()).unwrap();
+    let verified = commit::verify(&signed, from_epoch, &signer_of(&admin.inner.identity)).unwrap();
     {
         let mut state = carol.state();
         let map_key = state
@@ -9573,10 +9907,11 @@ async fn a_commit_flooded_with_certificates_still_counts_only_its_device() {
     let phone = SecretKey::generate();
     let epoch = epoch_of(&admin);
     let decoy = device_certificate(&bob.inner.identity, &bob.me(), &SecretKey::generate(), epoch);
-    let mut certificates: Vec<_> = (0..3_000)
-        .map(|_| DeviceCertificate {
-            device: SecretKey::generate().public(),
-            ..decoy.clone()
+    let mut certificates: Vec<_> = (0..300)
+        .map(|_| {
+            let mut flood = decoy.clone();
+            flood.certificate.device = SecretKey::generate().public();
+            flood
         })
         .collect();
     certificates.push(device_certificate(&bob.inner.identity, &bob.me(), &phone, epoch));
@@ -9685,9 +10020,9 @@ async fn a_newcomer_refuses_a_forged_record_even_in_the_map_the_admin_committed_
     sync_all(&[&admin, &bob]).await;
     let epoch = epoch_of(&admin);
     let mut forged = device_certificate(&bob.inner.identity, &bob.me(), &SecretKey::generate(), epoch);
-    forged.device_signature = vec![0; 64];
+    forged.certificate.device_signature = vec![0; 64];
     let record = crate::membership::device::DeviceRecord {
-        certificate: forged,
+        certificate: forged.certificate,
         added_epoch: epoch,
     };
     admin

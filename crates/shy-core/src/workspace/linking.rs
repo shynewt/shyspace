@@ -626,8 +626,8 @@ impl Workspace {
         ensure!(now_ms()? < answer_until_ms, "This code ran out. Make a new one.");
         let certificate = {
             let state = self.state();
-            DeviceCertificate::vouch(
-                &self.inner.identity,
+            DeviceCertificate::vouch_as(
+                &self.inner.signing_keys,
                 &self.inner.config.workspace_id,
                 self.my_person(),
                 request.device,
@@ -714,7 +714,7 @@ impl Workspace {
     /// What a newcomer's grant holds, up to the certificate's epoch and no
     /// further.
     fn handover_for(&self, pending: &PendingLink) -> Result<Handover> {
-        let epoch = pending.certificate.epoch;
+        let epoch = pending.certificate.certificate.epoch;
         let state = self.state();
         let mut history = KeyHistory::collect(&state.store)?;
         history.epochs.retain(|entry| entry.epoch <= epoch);

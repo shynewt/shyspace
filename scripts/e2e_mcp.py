@@ -425,7 +425,7 @@ def main() -> int:
         put_names(unreadable)
         link_a_device()
         kit = run_shy(*member_args("admin"), "recovery-kit").strip()
-        check(kit.startswith("shyrec2_"), "admin exported a recovery kit")
+        check(kit.startswith("shyrec3_"), "admin exported a recovery kit")
         restored = run_shy(*member_args("admin-restored"), "restore", stdin=kit)
         check("Restored the admin" in restored, "a new device restored the admin from the kit")
         invites = run_shy(*member_args("admin-restored"), "invite", "list")

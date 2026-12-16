@@ -1,24 +1,28 @@
-//! MLS commits wrapped in the admin's identity signature. Members ignore
+//! MLS commits wrapped in the admin's hybrid signature. Members ignore
 //! anything else in a commit slot, so junk in the bucket can't wedge the chain.
 //!
-//! The wrapper carries the commit's frozen list and device certificates,
-//! the certificates sealed for the epoch it leaves, and the numbers of its
-//! format and of the rules that count the certificates.
+//! The wrapper starts with its format, readable before the signature is
+//! checked, then carries the commit's frozen list and device certificates,
+//! the certificates sealed for the epoch it leaves, and the number of the
+//! rules that count the certificates.
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use chacha20poly1305::{
     XChaCha20Poly1305, XNonce,
     aead::{Aead, Generate, KeyInit, Payload},
 };
-use iroh::{PublicKey, SecretKey, Signature};
+use iroh::PublicKey;
 use serde::{Deserialize, Serialize};
 
-use super::device::{DEVICE_RULES, DeviceCertificate};
-use crate::crypto::EpochKey;
+use super::device::{CarriedCertificate, DEVICE_RULES};
+use crate::{
+    crypto::EpochKey,
+    signing::{HybridSignature, Purpose, SignerId, SigningKeys},
+};
 
-const COMMIT_LABEL: &[u8] = b"shyspace commit v3";
-pub(crate) const COMMIT_FORMAT: u32 = 4;
-const LISTS_KEY_CONTEXT: &str = "shyspace commit lists v1";
+const COMMIT_LABEL: &str = "shyspace commit v4";
+pub(crate) const COMMIT_FORMAT: u32 = 5;
+const LISTS_KEY_CONTEXT: &str = "shyspace commit lists v2";
 const DEVICES_KEY_CONTEXT: &str = "shyspace commit devices v1";
 
 /// A removed member's log ends here. Ops they sign later with an old epoch
@@ -29,9 +33,10 @@ pub(crate) struct FrozenAuthor {
     pub last_seq: u64,
 }
 
-/// What follows the format and rules numbers in a payload.
+/// What the admin signs, after the format.
 #[derive(Debug, Serialize, Deserialize)]
 struct CommitPayload {
+    rules: u32,
     from_epoch: u64,
     commit: Vec<u8>,
     frozen: Vec<FrozenAuthor>,
@@ -40,14 +45,15 @@ struct CommitPayload {
     sealed_devices: Vec<u8>,
 }
 
+/// What follows the format in a wrapper of this format.
 #[derive(Debug, Serialize, Deserialize)]
-struct SignedCommit {
+struct SignedPayload {
     payload: Vec<u8>,
     signature: Vec<u8>,
 }
 
-/// A commit in a newer format, or counted under newer rules, than this
-/// version knows: the admin's app is newer, and this one needs an update.
+/// A commit signed by the admin under rules newer than this version knows:
+/// the admin's app is newer, and this one needs an update.
 #[derive(Debug)]
 pub struct NewerCommit;
 
@@ -60,6 +66,23 @@ impl std::fmt::Display for NewerCommit {
 
 impl std::error::Error for NewerCommit {}
 
+/// A wrapper claiming a newer format, whose signature this version can't
+/// check: anyone with the bucket keys can put one, so it is only a hint,
+/// and is ignored like any other junk in the slot.
+#[derive(Debug)]
+pub struct NewerFormatHint;
+
+impl std::fmt::Display for NewerFormatHint {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(
+            "a commit slot holds a commit in a newer format, which this version can't check; \
+             if the admin updated shyspace, update too",
+        )
+    }
+}
+
+impl std::error::Error for NewerFormatHint {}
+
 /// A commit whose admin signature checked out.
 #[derive(Debug)]
 pub(crate) struct VerifiedCommit {
@@ -71,7 +94,11 @@ pub(crate) struct VerifiedCommit {
 impl VerifiedCommit {
     /// The commit's device certificates, opened with the key of the epoch it
     /// leaves.
-    pub fn certificates(&self, from_epoch: u64, from_epoch_key: &EpochKey) -> Result<Vec<DeviceCertificate>> {
+    pub fn certificates(
+        &self,
+        from_epoch: u64,
+        from_epoch_key: &EpochKey,
+    ) -> Result<Vec<CarriedCertificate>> {
         let (nonce, ciphertext) = self
             .sealed_devices
             .split_at_checked(24)
@@ -95,12 +122,12 @@ fn devices_cipher(from_epoch_key: &EpochKey) -> XChaCha20Poly1305 {
 }
 
 pub(crate) fn sign(
-    admin: &SecretKey,
+    admin: &SigningKeys,
     from_epoch_key: &EpochKey,
     from_epoch: u64,
     commit: Vec<u8>,
     frozen: Vec<FrozenAuthor>,
-    certificates: &[DeviceCertificate],
+    certificates: &[CarriedCertificate],
 ) -> Result<Vec<u8>> {
     let nonce = XNonce::generate();
     let ciphertext = devices_cipher(from_epoch_key)
@@ -112,129 +139,160 @@ pub(crate) fn sign(
             },
         )
         .map_err(|_| anyhow!("sealing the device list failed"))?;
-    let body = postcard::to_stdvec(&CommitPayload {
+    let payload = postcard::to_stdvec(&CommitPayload {
+        rules: DEVICE_RULES,
         from_epoch,
         commit,
         frozen,
         sealed_devices: [nonce.as_slice(), &ciphertext].concat(),
     })?;
-    let payload = [postcard::to_stdvec(&(COMMIT_FORMAT, DEVICE_RULES))?, body].concat();
-    signed(admin, COMMIT_LABEL, payload)
+    signed(admin, COMMIT_FORMAT, payload)
 }
 
-/// A wrapper claiming any format and rules numbers, as a newer admin's app
-/// would sign it.
+/// A wrapper in any format and under any rules number, signed as this
+/// version signs.
 #[cfg(test)]
-pub(crate) fn sign_in_format(admin: &SecretKey, from_epoch: u64, format: u32, rules: u32) -> Result<Vec<u8>> {
-    let body = postcard::to_stdvec(&CommitPayload {
+pub(crate) fn sign_in_format(
+    admin: &SigningKeys,
+    from_epoch: u64,
+    format: u32,
+    rules: u32,
+) -> Result<Vec<u8>> {
+    let payload = postcard::to_stdvec(&CommitPayload {
+        rules,
         from_epoch,
         commit: Vec::new(),
         frozen: Vec::new(),
         sealed_devices: Vec::new(),
     })?;
-    signed(
-        admin,
-        COMMIT_LABEL,
-        [postcard::to_stdvec(&(format, rules))?, body].concat(),
-    )
+    signed(admin, format, payload)
 }
 
-fn signed(admin: &SecretKey, label: &[u8], payload: Vec<u8>) -> Result<Vec<u8>> {
-    let signature = admin.sign(&[label, &payload].concat());
-    Ok(postcard::to_stdvec(&SignedCommit {
-        payload,
-        signature: signature.to_bytes().to_vec(),
-    })?)
+/// What a wrapper in a newer format could look like: its format, then
+/// anything.
+#[cfg(test)]
+pub(crate) fn in_a_newer_format(rest: &[u8]) -> Result<Vec<u8>> {
+    Ok([postcard::to_stdvec(&(COMMIT_FORMAT + 1))?.as_slice(), rest].concat())
+}
+
+fn signed(admin: &SigningKeys, format: u32, payload: Vec<u8>) -> Result<Vec<u8>> {
+    let signature = admin.sign(Purpose::Commit, &signed_bytes(format, &payload)?)?;
+    Ok(postcard::to_stdvec(&(
+        format,
+        SignedPayload {
+            payload,
+            signature: signature.to_bytes()?,
+        },
+    ))?)
+}
+
+/// The format is signed too, so nobody can change it without breaking the
+/// signature.
+fn signed_bytes(format: u32, payload: &[u8]) -> Result<Vec<u8>> {
+    Ok(postcard::to_stdvec(&(COMMIT_LABEL, format, payload))?)
 }
 
 /// What the admin's app puts in a commit's MLS authenticated data: a hash of
 /// the lists its wrapper carries, keyed from the epoch the commit leaves. A
 /// wrapper whose lists don't match is junk, so one MLS commit can't be
-/// wrapped twice with different lists to split the members.
+/// wrapped twice with different lists, or with valid and invalid halves of
+/// the same certificates, to split the members.
 pub(crate) fn lists_hash(
     from_epoch_key: &EpochKey,
     from_epoch: u64,
     frozen: &[FrozenAuthor],
-    certificates: &[DeviceCertificate],
+    certificates: &[CarriedCertificate],
 ) -> Result<[u8; 32]> {
     let key = blake3::derive_key(LISTS_KEY_CONTEXT, from_epoch_key);
     let certificate_hashes = certificates
         .iter()
-        .map(DeviceCertificate::hash)
+        .map(|carried| Ok((carried.certificate.hash()?, &carried.halves)))
         .collect::<Result<Vec<_>>>()?;
     let lists = postcard::to_stdvec(&(from_epoch, frozen, certificate_hashes))?;
     Ok(*blake3::keyed_hash(&key, &lists).as_bytes())
 }
 
-/// Checks that `bytes` is the admin's commit for `from_epoch`. One in a
-/// newer format, or under newer rules, is a [`NewerCommit`].
-pub(crate) fn verify(bytes: &[u8], from_epoch: u64, admin: &PublicKey) -> Result<VerifiedCommit> {
-    let signed: SignedCommit = postcard::from_bytes(bytes)?;
-    let signature: [u8; 64] = signed
-        .signature
-        .as_slice()
-        .try_into()
-        .context("malformed signature")?;
-    admin
-        .verify(
-            &[COMMIT_LABEL, &signed.payload].concat(),
-            &Signature::from_bytes(&signature),
-        )
-        .context("commit not signed by the admin")?;
-    let (signed_from_epoch, verified) = open(&signed.payload)?;
-    ensure!(signed_from_epoch == from_epoch, "commit is for another epoch");
-    Ok(verified)
-}
-
-fn open(payload: &[u8]) -> Result<(u64, VerifiedCommit)> {
-    let (format, rest) = postcard::take_from_bytes::<u32>(payload)?;
+/// Checks that `bytes` is `admin`'s commit for `from_epoch`, in its one
+/// encoding. One in a newer format is a [`NewerFormatHint`]; one signed
+/// under newer rules is a [`NewerCommit`].
+pub(crate) fn verify(bytes: &[u8], from_epoch: u64, admin: &SignerId) -> Result<VerifiedCommit> {
+    let (format, rest) = postcard::take_from_bytes::<u32>(bytes).context("an unreadable commit")?;
     if format > COMMIT_FORMAT {
-        bail!(NewerCommit);
+        bail!(NewerFormatHint);
     }
     ensure!(
         format == COMMIT_FORMAT,
         "the commit was made by an older version of shyspace, which this version doesn't follow"
     );
-    let (rules, rest) = postcard::take_from_bytes::<u32>(rest)?;
-    if rules > DEVICE_RULES {
+    // Members re-upload a commit whose bytes differ from the ones they
+    // followed, so a second encoding of the same commit would have them
+    // write over each other's copies for good.
+    let signed: SignedPayload = postcard::from_bytes(rest).context("an unreadable commit")?;
+    ensure!(
+        postcard::to_stdvec(&(format, &signed))? == bytes,
+        "a commit not in its one encoding"
+    );
+    let signature = HybridSignature::from_bytes(&signed.signature).context("malformed signature")?;
+    admin
+        .verify(
+            Purpose::Commit,
+            &signed_bytes(format, &signed.payload)?,
+            &signature,
+        )
+        .context("commit not signed by the admin")?;
+    let body: CommitPayload = decode_exactly(&signed.payload).context("an unreadable commit")?;
+    if body.rules > DEVICE_RULES {
         bail!(NewerCommit);
     }
-    ensure!(rules == DEVICE_RULES, "a commit under unknown rules");
-    let body: CommitPayload = postcard::from_bytes(rest)?;
-    Ok((
-        body.from_epoch,
-        VerifiedCommit {
-            commit: body.commit,
-            frozen: body.frozen,
-            sealed_devices: body.sealed_devices,
-        },
-    ))
+    ensure!(body.rules == DEVICE_RULES, "a commit under unknown rules");
+    ensure!(body.from_epoch == from_epoch, "commit is for another epoch");
+    Ok(VerifiedCommit {
+        commit: body.commit,
+        frozen: body.frozen,
+        sealed_devices: body.sealed_devices,
+    })
+}
+
+/// Decodes `bytes` as one `T` in its one encoding: postcard alone also
+/// takes overlong numbers and ignores what follows.
+fn decode_exactly<T: Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+    let (value, rest) = postcard::take_from_bytes::<T>(bytes)?;
+    ensure!(rest.is_empty(), "followed by extra bytes");
+    ensure!(postcard::to_stdvec(&value)? == bytes, "not in its one encoding");
+    Ok(value)
 }
 
 #[cfg(test)]
 mod tests {
+    use iroh::SecretKey;
+
     use super::*;
+    use crate::membership::device::{DeviceCertificate, accept};
+
+    fn admin() -> SigningKeys {
+        SigningKeys::derive(&SecretKey::generate()).unwrap()
+    }
 
     #[test]
     fn only_the_admins_signature_for_that_epoch_verifies() {
-        let admin = SecretKey::generate();
+        let admin = admin();
         let frozen = vec![FrozenAuthor {
             member: SecretKey::generate().public(),
             last_seq: 9,
         }];
         let signed = sign(&admin, &[5; 32], 3, b"commit".to_vec(), frozen.clone(), &[]).unwrap();
-        let verified = verify(&signed, 3, &admin.public()).unwrap();
+        let verified = verify(&signed, 3, &admin.signer_id()).unwrap();
         assert_eq!(verified.commit, b"commit");
         assert_eq!(verified.frozen, frozen);
-        assert!(verify(&signed, 4, &admin.public()).is_err());
-        assert!(verify(&signed, 3, &SecretKey::generate().public()).is_err());
-        assert!(verify(b"junk", 3, &admin.public()).is_err());
+        assert!(verify(&signed, 4, &admin.signer_id()).is_err());
+        assert!(verify(&signed, 3, &self::admin().signer_id()).is_err());
+        assert!(verify(b"junk", 3, &admin.signer_id()).is_err());
     }
 
-    fn certificate() -> DeviceCertificate {
+    fn certificate() -> CarriedCertificate {
         let person = SecretKey::generate();
         let device = SecretKey::generate();
-        let acceptance = super::super::device::accept(&device, "workspace-1", &person.public()).unwrap();
+        let acceptance = accept(&device, "workspace-1", &person.public()).unwrap();
         DeviceCertificate::vouch(
             &person,
             "workspace-1",
@@ -248,12 +306,12 @@ mod tests {
 
     #[test]
     fn a_commit_carries_its_certificates_sealed_for_the_epoch_it_leaves() {
-        let admin = SecretKey::generate();
+        let admin = admin();
         let key = [5; 32];
         let certificates = vec![certificate()];
         let signed = sign(&admin, &key, 3, b"commit".to_vec(), Vec::new(), &certificates).unwrap();
 
-        let verified = verify(&signed, 3, &admin.public()).unwrap();
+        let verified = verify(&signed, 3, &admin.signer_id()).unwrap();
 
         assert_eq!(verified.certificates(3, &key).unwrap(), certificates);
         // Someone removed before epoch 3 doesn't hold its key.
@@ -261,54 +319,219 @@ mod tests {
         assert!(
             !signed
                 .windows(32)
-                .any(|window| window == certificates[0].device.as_bytes())
+                .any(|window| window == certificates[0].certificate.device.as_bytes())
         );
     }
 
     #[test]
     fn a_commit_signed_by_someone_else_is_ignored() {
-        let admin = SecretKey::generate();
+        let admin = admin();
         let key = [5; 32];
-        let by_someone_else = sign(&SecretKey::generate(), &key, 3, b"c".to_vec(), Vec::new(), &[]).unwrap();
-        assert!(verify(&by_someone_else, 3, &admin.public()).is_err());
-        assert!(verify(b"junk under any label", 3, &admin.public()).is_err());
+        let by_someone_else = sign(&self::admin(), &key, 3, b"c".to_vec(), Vec::new(), &[]).unwrap();
+        assert!(verify(&by_someone_else, 3, &admin.signer_id()).is_err());
+        assert!(verify(b"junk under any label", 3, &admin.signer_id()).is_err());
     }
 
-    /// 0.1.5 wrapped commits in a workspace without devices this way, binding
-    /// no device certificates and no device map.
+    /// Someone who broke Ed25519 signs with the admin's Ed25519 key and an
+    /// ML-DSA key of their own.
     #[test]
-    fn a_commit_in_the_old_v2_wrapper_never_verifies() {
-        let admin = SecretKey::generate();
-        let payload = postcard::to_stdvec(&(3u64, b"mls".to_vec(), Vec::<FrozenAuthor>::new())).unwrap();
-        let old = signed(&admin, b"shyspace commit v2", payload).unwrap();
+    fn a_commit_with_a_forged_ed25519_half_is_ignored() {
+        let admin_key = SecretKey::generate();
+        let admin = SigningKeys::derive(&admin_key).unwrap();
+        let forged = SigningKeys::forged(&admin_key, &SecretKey::generate());
 
-        let error = verify(&old, 3, &admin.public()).unwrap_err();
+        let signed = sign(&forged, &[5; 32], 3, b"commit".to_vec(), Vec::new(), &[]).unwrap();
 
+        let error = verify(&signed, 3, &admin.signer_id()).unwrap_err();
         assert!(
             format!("{error:#}").contains("not signed by the admin"),
             "{error:#}"
         );
     }
 
+    /// 0.1.6 and 0.1.7 wrapped commits in an Ed25519 signature alone. Such
+    /// a wrapper, signed by the admin's real key, must not be followed.
     #[test]
-    fn a_commit_in_a_newer_format_or_under_newer_rules_asks_for_an_update() {
-        let admin = SecretKey::generate();
-        let body = postcard::to_stdvec(&CommitPayload {
-            from_epoch: 3,
-            commit: Vec::new(),
-            frozen: Vec::new(),
-            sealed_devices: Vec::new(),
-        })
-        .unwrap();
-        for (format, rules) in [
-            (COMMIT_FORMAT + 1, DEVICE_RULES),
-            (COMMIT_FORMAT, DEVICE_RULES + 1),
-        ] {
-            let payload = [postcard::to_stdvec(&(format, rules)).unwrap(), body.clone()].concat();
-            let newer = signed(&admin, COMMIT_LABEL, payload).unwrap();
-            let error = verify(&newer, 3, &admin.public()).unwrap_err();
-            assert!(error.downcast_ref::<NewerCommit>().is_some(), "{error:#}");
+    fn a_commit_in_the_ed25519_only_wrapper_never_verifies() {
+        let admin_key = SecretKey::generate();
+        let admin = SigningKeys::derive(&admin_key).unwrap();
+        for commit in [Vec::new(), vec![7; 300]] {
+            let payload = postcard::to_stdvec(&(
+                (4u32, 1u32),
+                3u64,
+                commit,
+                Vec::<FrozenAuthor>::new(),
+                Vec::<u8>::new(),
+            ))
+            .unwrap();
+            let signature = admin_key.sign(&[b"shyspace commit v3".as_slice(), &payload].concat());
+            let old = postcard::to_stdvec(&SignedPayload {
+                payload,
+                signature: signature.to_bytes().to_vec(),
+            })
+            .unwrap();
+
+            let error = verify(&old, 3, &admin.signer_id()).unwrap_err();
+
+            // Its first number is the payload's length, which reads as a
+            // newer format: only a hint, so never followed.
+            assert!(error.downcast_ref::<NewerFormatHint>().is_some(), "{error:#}");
         }
+    }
+
+    /// A varint's bytes with one more, saying the same number.
+    fn overlong(varint: &[u8]) -> Vec<u8> {
+        let (last, first) = varint.split_last().unwrap();
+        [first, &[last | 0x80, 0x00]].concat()
+    }
+
+    #[test]
+    fn only_a_commits_one_encoding_verifies() {
+        let admin = admin();
+        let genuine = sign(&admin, &[5; 32], 3, b"commit".to_vec(), Vec::new(), &[]).unwrap();
+        verify(&genuine, 3, &admin.signer_id()).unwrap();
+        let (format, rest) = postcard::take_from_bytes::<u32>(&genuine).unwrap();
+        let wrapper: SignedPayload = postcard::from_bytes(rest).unwrap();
+        let length = |bytes: &[u8]| postcard::to_stdvec(&bytes.len()).unwrap();
+
+        let with_extra_bytes = [genuine.as_slice(), &[0]].concat();
+        let with_overlong_format =
+            [overlong(&postcard::to_stdvec(&format).unwrap()).as_slice(), rest].concat();
+        let with_overlong_payload_length = [
+            postcard::to_stdvec(&format).unwrap(),
+            overlong(&length(&wrapper.payload)),
+            wrapper.payload.clone(),
+            length(&wrapper.signature),
+            wrapper.signature.clone(),
+        ]
+        .concat();
+        // What the admin signs is held to its one encoding too.
+        let with_extra_signed_bytes =
+            signed(&admin, COMMIT_FORMAT, [wrapper.payload.as_slice(), &[0]].concat()).unwrap();
+        let (rules, after_rules) = wrapper.payload.split_at(1);
+        let with_overlong_signed_rules = signed(
+            &admin,
+            COMMIT_FORMAT,
+            [overlong(rules).as_slice(), after_rules].concat(),
+        )
+        .unwrap();
+        for other_encoding in [
+            with_extra_bytes,
+            with_overlong_format,
+            with_overlong_payload_length,
+            with_extra_signed_bytes,
+            with_overlong_signed_rules,
+        ] {
+            assert!(
+                postcard::from_bytes::<(u32, SignedPayload)>(&other_encoding).is_ok(),
+                "postcard alone accepts it"
+            );
+            let error = verify(&other_encoding, 3, &admin.signer_id()).unwrap_err();
+            assert!(error.downcast_ref::<NewerFormatHint>().is_none(), "{error:#}");
+        }
+    }
+
+    #[test]
+    fn a_commit_in_a_newer_format_is_only_a_hint() {
+        let admin = admin();
+        let current = sign(&admin, &[5; 32], 3, b"commit".to_vec(), Vec::new(), &[]).unwrap();
+        let (_, rest) = postcard::take_from_bytes::<u32>(&current).unwrap();
+
+        for newer in [in_a_newer_format(rest).unwrap(), in_a_newer_format(b"").unwrap()] {
+            let error = verify(&newer, 3, &admin.signer_id()).unwrap_err();
+            assert!(error.downcast_ref::<NewerFormatHint>().is_some(), "{error:#}");
+            assert!(error.downcast_ref::<NewerCommit>().is_none(), "{error:#}");
+        }
+    }
+
+    #[test]
+    fn the_signature_covers_the_format() {
+        let admin = admin();
+        let current = sign(&admin, &[5; 32], 3, b"commit".to_vec(), Vec::new(), &[]).unwrap();
+        let (_, rest) = postcard::take_from_bytes::<u32>(&current).unwrap();
+        let signed: SignedPayload = postcard::from_bytes(rest).unwrap();
+        let signature = HybridSignature::from_bytes(&signed.signature).unwrap();
+
+        assert!(
+            admin
+                .signer_id()
+                .verify(
+                    Purpose::Commit,
+                    &signed_bytes(COMMIT_FORMAT + 1, &signed.payload).unwrap(),
+                    &signature
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_commit_under_newer_rules_asks_for_an_update() {
+        let admin = admin();
+        let newer = sign_in_format(&admin, 3, COMMIT_FORMAT, DEVICE_RULES + 1).unwrap();
+        let error = verify(&newer, 3, &admin.signer_id()).unwrap_err();
+        assert!(error.downcast_ref::<NewerCommit>().is_some(), "{error:#}");
+
+        let by_someone_else = sign_in_format(&self::admin(), 3, COMMIT_FORMAT, DEVICE_RULES + 1).unwrap();
+        let error = verify(&by_someone_else, 3, &admin.signer_id()).unwrap_err();
+        assert!(error.downcast_ref::<NewerCommit>().is_none(), "{error:#}");
+    }
+
+    /// A commit made once and kept: every later version must open it the
+    /// same way, as a restore or a slow member may meet it.
+    #[test]
+    fn a_stored_commit_keeps_verifying() {
+        let stored = include_bytes!("commit/commit_v5.bin");
+        let admin = SigningKeys::derive(&SecretKey::from_bytes(&[3; 32])).unwrap();
+        let verified = verify(stored, 3, &admin.signer_id()).unwrap();
+        assert_eq!(verified.commit, b"a stored mls commit");
+        assert_eq!(
+            verified.frozen,
+            [FrozenAuthor {
+                member: SecretKey::from_bytes(&[4; 32]).public(),
+                last_seq: 9,
+            }]
+        );
+        let certificates = verified.certificates(3, &[5; 32]).unwrap();
+        assert_eq!(certificates.len(), 1);
+        certificates[0].verify("workspace-1").unwrap();
+        assert_eq!(certificates[0].certificate.epoch, 2);
+    }
+
+    /// Writes the stored commit's file. Run by hand only, once per format.
+    #[test]
+    #[ignore = "writes the stored commit's file"]
+    fn write_the_stored_commit() {
+        let admin = SigningKeys::derive(&SecretKey::from_bytes(&[3; 32])).unwrap();
+        let person = SecretKey::from_bytes(&[6; 32]);
+        let device = SecretKey::from_bytes(&[7; 32]);
+        let acceptance = accept(&device, "workspace-1", &person.public()).unwrap();
+        let certificate = DeviceCertificate::vouch(
+            &person,
+            "workspace-1",
+            person.public(),
+            device.public(),
+            2,
+            acceptance,
+        )
+        .unwrap();
+        let frozen = vec![FrozenAuthor {
+            member: SecretKey::from_bytes(&[4; 32]).public(),
+            last_seq: 9,
+        }];
+        let signed = sign(
+            &admin,
+            &[5; 32],
+            3,
+            b"a stored mls commit".to_vec(),
+            frozen,
+            &[certificate],
+        )
+        .unwrap();
+        std::fs::write(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/src/membership/commit/commit_v5.bin"),
+            signed,
+        )
+        .unwrap();
     }
 
     #[test]
@@ -318,18 +541,23 @@ mod tests {
             member: SecretKey::generate().public(),
             last_seq: 9,
         }];
-        let hash = lists_hash(&key, 3, &frozen, &[]).unwrap();
-        assert_eq!(lists_hash(&key, 3, &frozen, &[]).unwrap(), hash);
+        let certificates = [certificate()];
+        let hash = lists_hash(&key, 3, &frozen, &certificates).unwrap();
+        assert_eq!(lists_hash(&key, 3, &frozen, &certificates).unwrap(), hash);
 
         let one_later = [FrozenAuthor {
             last_seq: 10,
             ..frozen[0]
         }];
+        let mut other_halves = certificates.clone();
+        other_halves[0].halves.voucher = certificate().halves.voucher;
         for other in [
-            lists_hash(&[8; 32], 3, &frozen, &[]),
-            lists_hash(&key, 4, &frozen, &[]),
-            lists_hash(&key, 3, &[], &[]),
-            lists_hash(&key, 3, &one_later, &[]),
+            lists_hash(&[8; 32], 3, &frozen, &certificates),
+            lists_hash(&key, 4, &frozen, &certificates),
+            lists_hash(&key, 3, &[], &certificates),
+            lists_hash(&key, 3, &one_later, &certificates),
+            lists_hash(&key, 3, &frozen, &[]),
+            lists_hash(&key, 3, &frozen, &other_halves),
         ] {
             assert_ne!(other.unwrap(), hash);
         }

@@ -145,7 +145,9 @@ impl Workspace {
                 .clone())
         });
         match outcome {
-            Ok(outcome) if outcome.certificate_hash == link.certificate.hash()? => Ok(Some(outcome.reason)),
+            Ok(outcome) if outcome.certificate_hash == link.certificate.certificate.hash()? => {
+                Ok(Some(outcome.reason))
+            }
             Ok(_) => Ok(None),
             Err(error) => {
                 warn!("ignoring a link outcome the admin didn't sign: {error:#}");
@@ -161,8 +163,8 @@ impl Workspace {
             link.is_refused = true;
             return self.state().store.put_pending_link(&link);
         }
-        link.certificate = DeviceCertificate::vouch(
-            &self.inner.identity,
+        link.certificate = DeviceCertificate::vouch_as(
+            &self.inner.signing_keys,
             &self.inner.config.workspace_id,
             self.my_person(),
             link.request.device,

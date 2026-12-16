@@ -730,6 +730,11 @@ impl Bucket {
         .await
     }
 
+    pub async fn delete_commit(&self, from_epoch: u64) -> Result<()> {
+        self.delete(&Path::from(format!("mls/commit/{}", padded(from_epoch))))
+            .await
+    }
+
     /// Commit slots in the bucket, valid or not, with their versions.
     pub async fn listed_commits(&self) -> Result<Vec<(u64, String)>> {
         let mut listing = self.store.list(Some(&Path::from("mls/commit")));
@@ -1085,11 +1090,6 @@ pub struct PeerAnnouncement {
 /// where the in-memory bucket can't presign.
 #[cfg(test)]
 impl Bucket {
-    pub async fn delete_commit(&self, from_epoch: u64) -> Result<()> {
-        self.delete(&Path::from(format!("mls/commit/{}", padded(from_epoch))))
-            .await
-    }
-
     pub async fn put_invite_request(&self, token: &str, request: Vec<u8>) -> Result<()> {
         self.put(&invite_path(token, "request"), request).await
     }

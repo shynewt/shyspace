@@ -785,7 +785,7 @@ export class FakeBackend {
         }
         return this.requestToJoin(requireString(args, "name"));
       case "restore_workspace":
-        if (/^shyrec1_/.test(requireString(args, "kit").trim())) {
+        if (/^shyrec[12]_/.test(requireString(args, "kit").trim())) {
           throw new Error("This recovery kit was made by an older version of shyspace. This version can't restore it.");
         }
         throw new Error("fake backend: restoring isn't faked");
@@ -1045,7 +1045,7 @@ export class FakeBackend {
   /** Making a kit uploads a snapshot, as in the core. */
   private newRecoveryKit(): string {
     this.storage = { ...this.requireStorage(), recovery_snapshot_bytes: FAKE_SNAPSHOT_BYTES };
-    return `shyrec2_${randomHex(48)}`;
+    return `shyrec3_${randomHex(48)}`;
   }
 
   // ---- Pages ------------------------------------------------------------
