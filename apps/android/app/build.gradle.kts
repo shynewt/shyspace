@@ -173,6 +173,10 @@ fun registerRustCore(buildType: String, isRelease: Boolean, features: List<Strin
     tasks.matching { it.name == "pre${name}Build" }.configureEach { dependsOn(generate, copy) }
     tasks.matching { it.name == "test${name}UnitTest" }.configureEach {
         dependsOn(host)
+        // The tests call the core in this library, which can change while the compiled tests
+        // stay the same; undeclared, Gradle would call them current or take them from its cache.
+        inputs.file(hostDir.resolve("libshy_ffi.so")).withPropertyName("rustCore").withPathSensitivity(PathSensitivity.NONE)
+        inputs.files(generate).withPropertyName("rustBindings").withPathSensitivity(PathSensitivity.RELATIVE)
         (this as Test).systemProperty("jna.library.path", hostDir.path)
     }
 }
