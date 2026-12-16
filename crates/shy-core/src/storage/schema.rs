@@ -30,7 +30,16 @@ const MIGRATIONS: &[&str] = &[
     PERSON_KEYS,
     PENDING_ALERTS,
     NOTICE_REGISTRATION,
+    FILES_IN_MESSAGE_ORDER,
 ];
+
+/// Each message's files in log order, so a reader ranks only that
+/// message's first few. Files outside a message stay out, so a page's are
+/// found by `files_by_place`.
+const FILES_IN_MESSAGE_ORDER: &str = r#"
+DROP INDEX files_by_message;
+CREATE INDEX files_by_message ON files (message, seq, id) WHERE message IS NOT NULL;
+"#;
 
 /// Which secrets are a person's and which a device's own; each device's
 /// device-only key; the sealing keys that once counted as each person's; and

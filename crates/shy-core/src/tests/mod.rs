@@ -8,6 +8,7 @@ mod drafts;
 mod editing;
 mod file_attacks;
 mod files;
+mod files_per_message;
 mod forged_ops;
 mod forks;
 mod hardening;

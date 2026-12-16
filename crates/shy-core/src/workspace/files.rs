@@ -16,7 +16,7 @@ use tracing::warn;
 use super::{Workspace, actions::checked_message_text};
 use crate::{
     files::{
-        MAX_FILE_BYTES, MAX_PICTURE_BYTES, SharedFile,
+        MAX_FILE_BYTES, MAX_FILES_PER_MESSAGE, MAX_PICTURE_BYTES, SharedFile,
         blob::{self, BlobRef},
         cache::{BlobCache, BlobKey},
         clean_file_name, clean_media_type,
@@ -26,7 +26,6 @@ use crate::{
     views::{Change, FileInfo, member_id},
 };
 
-pub const MAX_FILES_PER_MESSAGE: usize = 10;
 const FILE_CACHE_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 const UPLOAD_ATTEMPTS: u32 = 3;
 /// Files opened whole in memory (to show them) stay at most this large.

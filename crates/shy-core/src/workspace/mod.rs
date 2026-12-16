@@ -31,7 +31,7 @@ mod storage;
 pub(crate) use actions::{EpochMoved, OpMaker};
 pub use device_linking::{CheckAfterRestart, CheckOnNewDevice, DeviceLinking, LinkRefused, ResumedLink};
 pub use enrollment::{DeviceEnrollment, DeviceLink, DeviceRequest};
-pub use files::{FileSource, MAX_FILES_PER_MESSAGE, NewFile};
+pub use files::{FileSource, NewFile};
 pub use huddles::Via;
 #[cfg(test)]
 pub(crate) use lifecycle::{CUT_SHORT_CLEARINGS, CUT_SHORT_CREATES};

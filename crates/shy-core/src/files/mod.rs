@@ -14,6 +14,9 @@ use blob::BlobRef;
 /// The largest file this app shares. Receivers don't enforce it, so a later
 /// version can raise it.
 pub const MAX_FILE_BYTES: u64 = 150 * 1024 * 1024;
+/// The most files a message carries. Senders refuse more, and readers show
+/// only a message's earliest this many (see `storage::files`).
+pub const MAX_FILES_PER_MESSAGE: usize = 10;
 /// Pictures are fetched by every member without asking, so they stay small.
 pub const MAX_PICTURE_BYTES: u64 = 512 * 1024;
 const MAX_NAME_CHARS: usize = 255;

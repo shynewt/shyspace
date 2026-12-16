@@ -33,7 +33,7 @@ export function cutToCharacters(text: string, max: number): string {
   return Array.from(text).slice(0, max).join("");
 }
 
-/** Must match `MAX_FILE_BYTES` and `MAX_PICTURE_BYTES` in shy-core's files module, and `MAX_FILES_PER_MESSAGE` in workspace/files.rs. */
+/** Must match `MAX_FILE_BYTES`, `MAX_PICTURE_BYTES` and `MAX_FILES_PER_MESSAGE` in shy-core's files module. */
 export const MAX_FILE_BYTES = 150 * 1024 * 1024;
 export const MAX_PICTURE_BYTES = 512 * 1024;
 export const MAX_FILES_PER_MESSAGE = 10;

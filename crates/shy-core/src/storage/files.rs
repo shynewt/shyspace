@@ -10,7 +10,7 @@ use iroh::PublicKey;
 
 use super::{Store, to_public_key};
 use crate::{
-    files::{SharedFile, blob::BlobRef, clean_file_name, clean_media_type},
+    files::{MAX_FILES_PER_MESSAGE, SharedFile, blob::BlobRef, clean_file_name, clean_media_type},
     ops::VerifiedOp,
     views::Change,
 };
@@ -41,6 +41,21 @@ pub struct BlobRemoval {
 const FILE_COLUMNS: &str =
     "f.id, f.place, f.message, f.author, COALESCE(n.name, f.name), f.media_type, f.created_ms, f.blob";
 const FILES: &str = "files f LEFT JOIN file_names n ON n.file = f.id";
+
+/// The ids of the files the message `message` (an SQL expression) shows:
+/// its earliest [`MAX_FILES_PER_MESSAGE`] in its author's log. Stored files
+/// merge the same in any order, so every device shows the same ones, and a
+/// crafted message with more can't make anyone list, show or fetch the
+/// rest. The `files_by_message` index keeps this to the message's first rows.
+fn shown_of(message: &str) -> String {
+    format!("SELECT id FROM files WHERE message = {message} ORDER BY seq, id LIMIT {MAX_FILES_PER_MESSAGE}")
+}
+
+/// Whether file `f` is shown: every file outside a message, and of a message
+/// only those it shows.
+fn is_shown() -> String {
+    format!("(f.message IS NULL OR f.id IN ({}))", shown_of("f.message"))
+}
 
 /// Where a picture is kept: a member's own, or the workspace's icon.
 #[derive(Clone, Copy)]
@@ -152,7 +167,10 @@ impl Store {
         Ok(self
             .db
             .query_row(
-                &format!("SELECT {FILE_COLUMNS} FROM {FILES} WHERE f.id = ?"),
+                &format!(
+                    "SELECT {FILE_COLUMNS} FROM {FILES} WHERE f.id = ? AND {}",
+                    is_shown()
+                ),
                 [id],
                 stored_file,
             )
@@ -161,9 +179,12 @@ impl Store {
 
     /// The files shared with `message` in `channel`, oldest first.
     pub fn files_of_message(&self, message: &str, channel: &str) -> Result<Vec<StoredFile>> {
+        // The `+` keeps SQLite from reading the channel's index to find the
+        // few files it can look up by id.
         self.db
             .prepare(&format!(
-                "SELECT {FILE_COLUMNS} FROM {FILES} WHERE f.message = ? AND f.place = ? ORDER BY f.seq, f.id"
+                "SELECT {FILE_COLUMNS} FROM {FILES} WHERE f.id IN ({}) AND +f.place = ?2 ORDER BY f.seq, f.id",
+                shown_of("?1")
             ))?
             .query_map([message, channel], stored_file)?
             .collect::<Result<_, _>>()
@@ -184,7 +205,9 @@ impl Store {
             .prepare(&format!(
                 "SELECT {FILE_COLUMNS} FROM {FILES}
                  LEFT JOIN messages sent ON sent.id = f.message
-                 ORDER BY COALESCE(sent.lamport, 0) DESC, f.author DESC, f.seq DESC, f.id"
+                 WHERE {}
+                 ORDER BY COALESCE(sent.lamport, 0) DESC, f.author DESC, f.seq DESC, f.id",
+                is_shown()
             ))?
             .query_map([], stored_file)?
             .collect::<Result<_, _>>()

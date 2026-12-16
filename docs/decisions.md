@@ -2,6 +2,9 @@
 
 Why things are the way they are. Add an entry when you make a choice that someone might later question. Newest first.
 
+## A message's file limit is kept when reading, not when applying (2026-12)
+A message shows only its 10 earliest files in its author's log. Dropping the rest as they arrive can't give every device the same ten: a sealed file can open after later ones, and deleting one of the first ten frees its place for the next. So every file is kept, and every read goes through one query in `storage/files.rs` that picks the earliest ten. An index on `(message, seq, id)` means it reads only those rows, and a page's files skip it, as they belong to no message.
+
 ## Deletes go to the bucket one object at a time (2026-12)
 A bulk delete (`DeleteObjects`) reports a key the bucket couldn't delete inside a successful reply, and `object_store` doesn't try that key again, so a moment of "service unavailable" made a recovery kit fail. A plain `DELETE` gets the error as its status, which `object_store` retries with backoff like any other request; we delete one object per call anyway, so bulk deletes saved nothing.
 
