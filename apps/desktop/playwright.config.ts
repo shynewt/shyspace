@@ -20,6 +20,11 @@ const chosen = (process.env.UI_TEST_BROWSERS ?? "chromium").split(",");
 const unknown = chosen.filter((name) => !browsers.some((browser) => browser.name === name));
 if (unknown.length > 0) throw new Error(`UI_TEST_BROWSERS names unknown browsers: ${unknown.join(", ")}`);
 
+// Each choice of browsers builds and writes into its own folders, so a Chromium run on the host
+// and a WebKit run in its container can share a checkout at once.
+const RUN_NAME = chosen.join("-");
+const BUILD_DIR = `dist-ui-tests/${RUN_NAME}`;
+
 export default defineConfig({
   testDir: "tests/ui",
   fullyParallel: true,
@@ -27,9 +32,10 @@ export default defineConfig({
   // default; tests mostly wait, so three fit. Four locally keeps a laptop cool.
   workers: process.env.CI ? 3 : 4,
   use: { baseURL: APP_URL, trace: "retain-on-failure" },
+  outputDir: `test-results/${RUN_NAME}`,
   projects: browsers.filter((browser) => chosen.includes(browser.name ?? "")),
   webServer: {
-    command: `pnpm exec vite build --config vite.ui-tests.config.ts --logLevel error && pnpm exec vite preview --config vite.ui-tests.config.ts --host ${HOST} --port ${PORT} --strictPort`,
+    command: `pnpm exec vite build --config vite.ui-tests.config.ts --outDir ${BUILD_DIR} --logLevel error && pnpm exec vite preview --config vite.ui-tests.config.ts --outDir ${BUILD_DIR} --host ${HOST} --port ${PORT} --strictPort`,
     url: APP_URL,
     // Building comes first.
     timeout: 180_000,
