@@ -43,9 +43,9 @@ pub(crate) fn header_bytes(author: &PublicKey, seq: u64, epoch: u64) -> Vec<u8> 
 /// The format ops are sealed in, first in an envelope's clear header so
 /// any version can read it. Raised whenever how ops are encrypted, signed
 /// or encoded changes. An envelope in a newer format is only a hint, since
-/// nothing in it can be checked; one in an older format is refused, and so
-/// is a store holding them. A new kind of op doesn't raise it: see "New
-/// kinds of op" in docs/decisions.md.
+/// nothing in it can be checked; one in a format older than this version
+/// reads is refused, and so is a store holding them. A new kind of op
+/// doesn't raise it: see "New kinds of op" in docs/decisions.md.
 pub const OP_FORMAT: u32 = 3;
 
 /// An envelope whose clear header names a newer format than this version's.

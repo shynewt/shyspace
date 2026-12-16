@@ -57,6 +57,8 @@ Inside `shy-core`, each file has one job (see the file map in `docs/architecture
 - Treat everything from gossip, the bucket or another member as hostile: verify before storing, bound sizes and counts, never panic on it.
 - Never hold a lock across `.await`. Keep `Mutex` sections short and synchronous.
 - SQL is always parameterized. Schema changes add a step at the end of `MIGRATIONS` in `storage/schema.rs`; never edit one that has shipped (see `docs/decisions.md`).
+- From 0.1.8 every version reads what earlier ones wrote. A stored or sent format gets a new version, with the old reader kept, never a change in place; writing a new format follows "New formats roll out reader first" in `docs/decisions.md`. Never add a field to a stored or sent postcard struct. Inside an op, a new variant is a new kind: raise `VIEW_RULES`, reader first if it touches keys or membership. Elsewhere it is a new format.
+- A change to what a store holds (a meta value, a blob column, a commit or file format) adds a schema step, even an empty one, so an older app refuses the store as newer. An openmls storage migration comes with a `shy.db` step. A dependency bump that changes what is stored or how keys are found (`rusqlite`/SQLCipher, `keyring`, `postcard`, `yrs`, `openmls`, iroh's key encoding) is a format change: the fixtures must still open, and a `keyring` bump is checked by hand on each system, since the fixtures keep their keys in files.
 - Writes that must happen together go through `Store::atomically`.
 - Every op type must merge the same way in any order and when applied twice. Add a test proving it.
 
@@ -99,6 +101,7 @@ We have already fixed each of these once. Read Motion in `docs/design-system.md`
   - unit tests next to the code (`#[cfg(test)] mod tests`);
   - multi-member scenarios in `crates/shy-core/src/tests/collaboration.rs`, using an in-memory bucket;
   - attacks in `crates/shy-core/src/tests/hardening.rs`: every security rule has a test that tries to break it;
+  - each release's workspace in `crates/shy-core/tests/fixtures/`, which every later version must open (`src/tests/fixtures.rs`; see `docs/development.md`);
   - screens in `apps/desktop/tests/ui/*.spec.ts` (Playwright, against the in-memory fake in `tests/ui/fake/`). A UI behavior change comes with a test there; a new `invoke` command needs a matching case in the fake;
   - real processes, network and bucket in `scripts/e2e_mcp.py`;
   - the Android app's ViewModels and screens in `apps/android/app/src/test` (JVM and Robolectric, against the real core on an in-memory bucket).
@@ -121,7 +124,7 @@ For changes to sync, networking or the CLI, also run `python3 scripts/e2e_mcp.py
 
 ## Security
 
-- Any change to crypto, membership, sync, invites or what the bucket stores:
+- Any change to crypto, membership, sync, invites or what the bucket stores (a version number in front included):
   - adds an attack test to the `hardening` tests;
   - updates `docs/security.md`;
   - gets an independent review (a separate agent or person) before merging.

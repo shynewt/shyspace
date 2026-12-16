@@ -12511,9 +12511,8 @@ mod fork_proof_names {
     }
 }
 
-/// A workspace's devices all run the same version of shyspace. A code,
-/// kit or store from any other is refused before anything is written,
-/// saying which way that version lies.
+/// A code, kit or store from a version this one doesn't accept is refused
+/// before anything is written, saying which way that version lies.
 mod other_versions {
     use super::*;
     use crate::{
