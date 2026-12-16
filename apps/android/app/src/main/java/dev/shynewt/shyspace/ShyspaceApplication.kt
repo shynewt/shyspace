@@ -71,7 +71,9 @@ class ShyspaceApplication : Application() {
 
     val conversationOnScreen = ConversationOnScreen()
 
-    val noticeHandling: NoticeHandling by lazy { NoticeHandling(core, noticeInbox, notifications, noticeWork, conversationOnScreen) }
+    val noticeHandling: NoticeHandling by lazy {
+        NoticeHandling(core, noticeInbox, notifications, noticeWork, conversationOnScreen, log = { note -> Log.i(NOTICES_LOG_TAG, note) })
+    }
 
     private val alertsAtOnce by lazy {
         AlertsAtOnce(core, noticeHandling::showSavedAlerts, background, onFailure = { reason -> Log.w(NOTICES_LOG_TAG, "showing alerts at once failed: $reason") })

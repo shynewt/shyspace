@@ -59,6 +59,7 @@ class NoticeHandling(
     private val notifications: NoticeNotifications,
     private val queue: NoticeQueue,
     private val onScreen: ConversationOnScreen,
+    private val log: (String) -> Unit,
 ) {
     /**
      * One at a time: judging during a check could keep a notice the check had already read past,
@@ -149,15 +150,25 @@ class NoticeHandling(
 
     /**
      * A handle the caller closes, since one left open keeps the workspace from being removed. Null
-     * for a workspace no longer on the phone: a push still on its way for it is let go.
+     * for a workspace no longer on the phone, also one removed while it opened: a push still on its
+     * way for it is let go.
      */
     private suspend fun openOnPhone(workspaceId: String): ShyWorkspace? {
-        if (core.app.workspaces().none { it.workspaceId == workspaceId }) {
-            inbox.clear(workspaceId)
-            return null
-        }
+        if (!isOnPhone(workspaceId)) return letGo(workspaceId)
         var failure = ""
-        return core.openWorkspace(workspaceId) { failure = it } ?: error("workspace $workspaceId didn't open: $failure")
+        core.openWorkspace(workspaceId) { failure = it }?.let { return it }
+        if (!isOnPhone(workspaceId)) {
+            log("a workspace was removed during its check, which skipped it")
+            return letGo(workspaceId)
+        }
+        error("workspace $workspaceId didn't open: $failure")
+    }
+
+    private suspend fun isOnPhone(workspaceId: String) = core.app.workspaces().any { it.workspaceId == workspaceId }
+
+    private fun letGo(workspaceId: String): ShyWorkspace? {
+        inbox.clear(workspaceId)
+        return null
     }
 
     private fun labelOf(workspace: ShyWorkspace) = NoticeWorkspace(workspace.workspaceId(), workspace.name())

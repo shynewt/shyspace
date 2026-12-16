@@ -4,9 +4,11 @@ import dev.shynewt.shyspace.core.ShyCore
 import dev.shynewt.shyspace.createAcme
 import dev.shynewt.shyspace.testCore
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -46,7 +48,9 @@ class AlertsAtOnceTest {
     @get:Rule
     val folder = TemporaryFolder()
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /** What escaped a check: in the app, each would end it. */
+    private val uncaught = mutableListOf<Throwable>()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, error -> synchronized(uncaught) { uncaught += error } })
     private val subscriptions = FakeSubscriptions()
     private val checked = Channel<String>(Channel.UNLIMITED)
     private val failures = mutableListOf<String>()
@@ -161,6 +165,56 @@ class AlertsAtOnceTest {
 
         assertEquals(acme, nextCheck())
         assertEquals(listOf("the store is locked"), synchronized(failures) { failures.toList() })
+    }
+
+    @Test
+    fun aCheckThatThrowsAnyErrorIsReportedAndTheNextAlertChecksAgain() = runBlocking {
+        val core = testCore(folder.newFolder())
+        val acme = core.createAcme().use { it.workspaceId() }
+        var isFirst = true
+        alertsAtOnce(core) { workspaceId ->
+            if (isFirst) {
+                isFirst = false
+                error("a bug")
+            }
+            checked.send(workspaceId)
+        }.follow()
+
+        subscriptions.raise(acme, alert)
+        withTimeout(5_000) { while (synchronized(failures) { failures.isEmpty() } && synchronized(uncaught) { uncaught.isEmpty() }) delay(10) }
+        subscriptions.raise(acme, alert)
+
+        assertEquals(acme, nextCheck())
+        assertEquals(listOf("a bug"), synchronized(failures) { failures.toList() })
+        assertEquals(emptyList<Throwable>(), synchronized(uncaught) { uncaught.toList() })
+    }
+
+    @Test
+    fun aWorkspaceRemovedWhileItsAlertWaitsIsSkippedAndNoted() = runBlocking {
+        val core = testCore(folder.newFolder())
+        val acme = core.createAcme().use { it.workspaceId() }
+        val notes = mutableListOf<String>()
+        val handling = NoticeHandling(
+            core, NoticeInbox(folder.newFolder()), FakeNotifications(), FakeQueue(), ConversationOnScreen(),
+            log = { synchronized(notes) { notes += it } },
+        )
+        alertsAtOnce(core, handling::showSavedAlerts).follow()
+        // Removing waits for every handle to close, after it took the workspace out of those open.
+        val held = checkNotNull(core.app.workspace(acme))
+        val leaving = scope.async { core.app.leave(acme) }
+        withTimeout(5_000) { while (core.app.workspace(acme)?.use { true } == true) delay(10) }
+
+        subscriptions.raise(acme, alert)
+        delay(300)
+        held.close()
+        withTimeout(10_000) { leaving.await() }
+        withTimeout(5_000) {
+            while (listOf(notes, failures, uncaught).all { synchronized(it) { it.isEmpty() } }) delay(10)
+        }
+
+        assertEquals(emptyList<Throwable>(), synchronized(uncaught) { uncaught.toList() })
+        assertEquals(emptyList<String>(), synchronized(failures) { failures.toList() })
+        assertEquals(1, synchronized(notes) { notes.size })
     }
 
     @Test

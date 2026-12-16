@@ -2,6 +2,7 @@ package dev.shynewt.shyspace.notices
 
 import dev.shynewt.shyspace.core.ShyCore
 import dev.shynewt.shyspace.core.coreCall
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -50,10 +51,21 @@ class AlertsAtOnce(
         }
         return scope.launch {
             try {
-                for (alert in alerts) coreCall(onFailure) { showSavedAlerts(workspaceId) }
+                for (alert in alerts) check(workspaceId)
             } finally {
                 subscription.close()
             }
+        }
+    }
+
+    /** Reports a check's failure, from the core or not: one escaping here would end the app. */
+    private suspend fun check(workspaceId: String) {
+        try {
+            coreCall(onFailure) { showSavedAlerts(workspaceId) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            onFailure(error.message ?: error.toString())
         }
     }
 }
