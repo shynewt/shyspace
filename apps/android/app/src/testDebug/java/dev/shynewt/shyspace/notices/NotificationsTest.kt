@@ -10,6 +10,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -74,6 +78,18 @@ class ShadowLateCancels : ShadowNotificationManager() {
     fun catchUp() = asked.distinct().forEach { (tag, id) -> super.cancel(tag, id) }
 }
 
+/** Android's manager, counting the app's posts. */
+@Implements(NotificationManager::class)
+class ShadowCountingPosts : ShadowNotificationManager() {
+    var posts = 0
+
+    @Implementation
+    override fun notify(tag: String?, id: Int, notification: Notification) {
+        posts++
+        super.notify(tag, id, notification)
+    }
+}
+
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -85,7 +101,7 @@ class NotificationsTest {
     private val manager = context.getSystemService(NotificationManager::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val claims by lazy { NoticeClaims(folder.root.resolve("notice-claims.preferences_pb"), scope) }
-    private val notifications by lazy { ShyNotifications(context, hidesText = { false }, claims) }
+    private val notifications by lazy { ShyNotifications(context, hidesText = MutableStateFlow(false), claims) }
     private val acme = NoticeWorkspace("a1b2c3d4e5f60718", "Acme")
 
     @After
@@ -145,7 +161,7 @@ class NotificationsTest {
 
     @Test
     fun withTextHiddenANotificationSaysOnlyWhoAndWhere() = runTest {
-        val hiding = ShyNotifications(context, hidesText = { true }, claims)
+        val hiding = ShyNotifications(context, hidesText = MutableStateFlow(true), claims)
         val mention = AlertSubject.PageMention(
             page = "page-id", pageTitle = "Plan", author = "grace-id", authorName = "Grace", preview = "see here", position = byteArrayOf(),
         )
@@ -167,6 +183,92 @@ class NotificationsTest {
             extras.keySet().mapNotNull { key -> extras.getCharSequence(key)?.toString() }
         }
         assertTrue(everything.none { it.contains("lunch") || it.contains("deploy") || it.contains("see here") })
+    }
+
+    @Test
+    fun turningTextHidingOnTakesTheTextOffNotificationsAlreadyShowingQuietly() = runTest {
+        val hidesText = MutableStateFlow(false)
+        val following = ShyNotifications(context, hidesText, claims)
+        val mention = AlertSubject.PageMention(
+            page = "page-id", pageTitle = "Plan", author = "grace-id", authorName = "Grace", preview = "see here", position = byteArrayOf(),
+        )
+        following.showNotice(acme, notice(message("plans-id", "plans", "m1", "lunch?"), more = 2))
+        following.showAlert(acme, alert(message("ops-id", "ops", "m2", "deploy now")))
+        following.showAlert(acme, PendingAlert(mention, 0u, isLoud = true, receivedMs = 1, receipt = AlertReceipt(AlertKind.PAGE_MENTION, "page-id", 1, true, emptyList())))
+        val follower = launch { following.followTextHiding() }
+        advanceUntilIdle()
+        assertEquals("while hiding is off, the text stays", "lunch?", shown("${acme.id}/message:m1").text())
+
+        hidesText.value = true
+        advanceUntilIdle()
+
+        assertTrue(children().all { it.notification.text() == "New message" })
+        val everything = active().flatMap { notification ->
+            val extras = notification.notification.extras
+            extras.keySet().mapNotNull { key -> extras.getCharSequence(key)?.toString() }
+        }
+        assertTrue(everything.none { it.contains("lunch") || it.contains("deploy") || it.contains("see here") })
+        val notice = shown("${acme.id}/message:m1")
+        assertEquals("Grace in #plans", notice.title())
+        assertEquals("+2 more", notice.subText())
+        assertEquals(86_400_000L, notice.timeoutAfter)
+        assertTrue("taking the text off doesn't sound again", children().all { it.notification.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0 })
+        val swiped = ShyNotifications.swipedBy(shadowOf(notice.deleteIntent).savedIntent, SystemClock.elapsedRealtime())
+        assertEquals(MessageReceipt("plans-id", "m1"), swiped?.receipt)
+        assertEquals(Shown.Message("m1", ShownFrom.NOTICE), following.shownIn(acme.id).single { it.tag == "${acme.id}/message:m1" }.shown)
+        assertGroupsWhole()
+        follower.cancel()
+    }
+
+    @Test
+    fun turningTextHidingOffLeavesThoseShowingWithoutText() = runTest {
+        val hidesText = MutableStateFlow(false)
+        val following = ShyNotifications(context, hidesText, claims)
+        following.showNotice(acme, notice(message("plans-id", "plans", "m1", "lunch?")))
+        val follower = launch { following.followTextHiding() }
+        advanceUntilIdle()
+        hidesText.value = true
+        advanceUntilIdle()
+
+        hidesText.value = false
+        advanceUntilIdle()
+        following.showNotice(acme, notice(message("ops-id", "ops", "m2", "deploy now")))
+
+        assertEquals("New message", shown("${acme.id}/message:m1").text())
+        assertEquals("deploy now", shown("${acme.id}/message:m2").text())
+        follower.cancel()
+    }
+
+    @Test
+    fun aNotificationPutAwayWhileHidingWaitsToPostStaysAway() = runTest {
+        val hidesText = MutableStateFlow(false)
+        val following = ShyNotifications(context, hidesText, claims)
+        following.showNotice(acme, notice(message("plans-id", "plans", "m1", "lunch?")))
+        val follower = launch { following.followTextHiding() }
+        advanceUntilIdle()
+        hidesText.value = true
+        runCurrent()
+
+        manager.cancel("${acme.id}/message:m1", 1)
+        advanceUntilIdle()
+
+        assertTrue("put away, it doesn't come back to sound again", children().isEmpty())
+        follower.cancel()
+    }
+
+    @Test
+    @Config(shadows = [ShadowCountingPosts::class])
+    fun followingWithTextAlreadyHiddenDoesntPostTheNotificationsAgain() = runTest {
+        val following = ShyNotifications(context, MutableStateFlow(true), claims)
+        following.showNotice(acme, notice(message("plans-id", "plans", "m1", "lunch?")))
+        val counting = Shadow.extract<ShadowCountingPosts>(manager)
+        val postsBefore = counting.posts
+
+        val follower = launch { following.followTextHiding() }
+        advanceUntilIdle()
+
+        assertEquals("each time the app opens it would post them all again", postsBefore, counting.posts)
+        follower.cancel()
     }
 
     @Test
@@ -461,7 +563,7 @@ class NotificationsTest {
 
     @Test
     fun postsAreSpacedSoAndroidDoesntDropUpdates() = runTest {
-        val paced = ShyNotifications(context, hidesText = { false }, claims, Pacer(250, clock = { testScheduler.currentTime }))
+        val paced = ShyNotifications(context, hidesText = MutableStateFlow(false), claims, Pacer(250, clock = { testScheduler.currentTime }))
         repeat(3) { index -> paced.showNotice(acme, notice(message("plans-id", "plans", "m$index", "lunch?"))) }
         assertEquals("three messages and their summary", 750L, testScheduler.currentTime)
         val after = NotificationsAfterSync(

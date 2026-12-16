@@ -15,6 +15,8 @@ import androidx.work.ForegroundInfo
 import dev.shynewt.shyspace.MainActivity
 import dev.shynewt.shyspace.R
 import dev.shynewt.shyspace.ui.displayName
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.filter
 import uniffi.shy_core.AlertSubject
 import uniffi.shy_core.MessageReceipt
 import uniffi.shy_core.NotificationsAfterSync
@@ -47,7 +49,7 @@ data class SwipedMessage(val workspaceId: String, val receipt: MessageReceipt)
  */
 class ShyNotifications(
     private val context: Context,
-    private val hidesText: () -> Boolean,
+    private val hidesText: StateFlow<Boolean>,
     private val claims: NoticeClaims,
     private val pacer: Pacer = Pacer(POST_GAP_MS),
 ) : NoticeNotifications {
@@ -114,6 +116,32 @@ class ShyNotifications(
         return showingAsPosted(updates)
     }
 
+    /**
+     * Each time hiding the text turns on, and when this starts with it on, takes the text off the
+     * notifications already showing, without sounding them again. Turning it off leaves them as
+     * they are. Runs until cancelled.
+     */
+    suspend fun followTextHiding() {
+        hidesText.filter { it }.collect { hideShownText() }
+    }
+
+    /**
+     * Posts each notification that shows a text again, with "New message" in its place and the
+     * rest kept. Each is read again in its posting slot, so one put away while this waited stays
+     * away and an update made meanwhile isn't undone. Posting again starts a notice's timeout over,
+     * so it can only show longer, and its timing out still never counts as a swipe.
+     */
+    private suspend fun hideShownText() {
+        val newMessage = context.getString(R.string.new_message)
+        val withText = active(CHILD_ID).filter { it.notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() != newMessage }
+        withText.map { it.tag }.forEach { tag ->
+            pacer.paced {
+                val showing = active(CHILD_ID).find { it.tag == tag }?.notification ?: return@paced
+                postNow(tag, CHILD_ID, Notification.Builder.recoverBuilder(context, showing).setContentText(newMessage).setOnlyAlertOnce(true).build())
+            }
+        }
+    }
+
     /** Takes away the notifications of a conversation opened on the phone. */
     fun clearConversation(workspaceId: String, conversation: String) = clear { extras ->
         extras.getString(EXTRA_WORKSPACE) == workspaceId && extras.getString(EXTRA_CONVERSATION) == conversation
@@ -176,7 +204,10 @@ class ShyNotifications(
     }
 
     /** Android drops an app's updates while it posts more than 5 a second. */
-    private suspend fun notify(tag: String, id: Int, notification: Notification) = pacer.paced {
+    private suspend fun notify(tag: String, id: Int, notification: Notification) = pacer.paced { postNow(tag, id, notification) }
+
+    /** Only in a [pacer] slot. */
+    private fun postNow(tag: String, id: Int, notification: Notification) {
         synchronized(cancelled) { cancelled -= tag to id }
         manager.notify(tag, id, notification)
     }
@@ -248,7 +279,7 @@ class ShyNotifications(
         }
         val builder = privateBuilder(workspace)
             .setContentTitle(title)
-            .setContentText(text.takeUnless { hidesText() }.orEmpty().ifEmpty { context.getString(R.string.new_message) })
+            .setContentText(text.takeUnless { hidesText.value }.orEmpty().ifEmpty { context.getString(R.string.new_message) })
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setGroup(groupOf(workspace.id, subject))
             .setContentIntent(opening(workspace.id, subject, tagOf(workspace.id, subject)))

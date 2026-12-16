@@ -39,6 +39,8 @@ class MainActivity : ComponentActivity() {
         lifecycle.addObserver(GoesOnlineWhenShown(app::goOnline))
         // Before the first frame too, not only once composition runs.
         if (app.settings.hidesScreenContent.value) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        // The switch only changes on a screen here, so following it while this lives is enough.
+        lifecycleScope.launch { app.notifications.followTextHiding() }
         if (savedInstanceState == null) opening.value = ShyNotifications.openedBy(intent)
         val notices = NoticeScreens(
             status = app.pushSetup.status,

@@ -56,7 +56,7 @@ class ShyspaceApplication : Application() {
     val notifications: ShyNotifications by lazy {
         ShyNotifications(
             this,
-            hidesText = { settings.hidesNotificationText.value },
+            hidesText = settings.hidesNotificationText,
             claims = NoticeClaims(noBackupFilesDir.resolve(AppFiles.NOTICE_CLAIMS), background),
         )
     }
