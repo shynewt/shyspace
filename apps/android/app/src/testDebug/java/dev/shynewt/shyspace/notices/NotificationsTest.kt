@@ -54,6 +54,26 @@ class ShadowDroppingUpdates : ShadowNotificationManager() {
     }
 }
 
+/**
+ * Android's manager, which takes a cancelled notification away a moment later: here once it's
+ * asked again, or once [catchUp] says the moment has passed.
+ */
+@Implements(NotificationManager::class)
+class ShadowLateCancels : ShadowNotificationManager() {
+    var isLate = false
+    private val asked = mutableListOf<Pair<String?, Int>>()
+
+    val askedTwice get() = asked.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+
+    @Implementation
+    override fun cancel(tag: String?, id: Int) {
+        asked += tag to id
+        if (!isLate || asked.count { it == tag to id } > 1) super.cancel(tag, id)
+    }
+
+    fun catchUp() = asked.distinct().forEach { (tag, id) -> super.cancel(tag, id) }
+}
+
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -71,8 +91,8 @@ class NotificationsTest {
     @After
     fun closeClaims() = scope.cancel()
 
-    private fun message(channel: String, channelName: String, message: String, preview: String) = AlertSubject.Message(
-        channel = channel, channelName = channelName, message = message, author = "grace-id", authorName = "Grace", preview = preview,
+    private fun message(channel: String, channelName: String, message: String, preview: String, author: String = "grace-id") = AlertSubject.Message(
+        channel = channel, channelName = channelName, message = message, author = author, authorName = "Grace", preview = preview,
     )
 
     private fun notice(subject: AlertSubject, more: Int = 0, shouldSound: Boolean = true, isPlaceUnknown: Boolean = false, sentMs: Long = 1_000) =
@@ -478,6 +498,72 @@ class NotificationsTest {
 
         assertEquals(48, active().size)
         assertEquals((2 until 26).map { "${acme.id}/message:alert$it" }.toSet(), children().map { it.tag }.toSet())
+        assertGroupsWhole()
+    }
+
+    @Test
+    fun pastAndroidsLimitOneMembersFloodPushesOutOnlyTheirOwn() = runTest {
+        repeat(5) { index ->
+            notifications.showAlert(acme, alert(message("c$index", "c$index", "alice$index", "real", author = "alice-id"), receivedMs = index.toLong()))
+        }
+        repeat(60) { index ->
+            notifications.showAlert(acme, alert(message("flood-id", "flood", "flood$index", "spam", author = "mallory-id"), receivedMs = 100L + index))
+        }
+        notifications.showNotice(acme, notice(message("flood-id", "flood", "claim", "spam", author = "mallory-id"), sentMs = 1))
+
+        assertEquals(48, active().size)
+        assertEquals("everyone else's still show", 5, children().count { it.tag.contains("alice") })
+        assertTrue("the flooder's newest shows", active().any { it.tag.endsWith("flood59") })
+        assertGroupsWhole()
+    }
+
+    @Test
+    @Config(shadows = [ShadowLateCancels::class])
+    fun makingRoomCountsWhatItCancelledBeforeAndroidCatchesUp() = runTest {
+        repeat(24) { index ->
+            notifications.showAlert(acme, alert(message("c$index", "c$index", "alert$index", "checked"), receivedMs = index.toLong()))
+        }
+        val android = Shadow.extract<ShadowLateCancels>(manager)
+        android.isLate = true
+
+        notifications.showAlert(acme, alert(message("new-id", "new", "newest", "checked"), receivedMs = 100))
+        android.catchUp()
+
+        assertEquals("nothing cancelled twice", emptySet<Pair<String?, Int>>(), android.askedTwice)
+        assertEquals((1 until 24).map { "${acme.id}/message:alert$it" }.toSet() + "${acme.id}/message:newest", children().map { it.tag }.toSet())
+        assertGroupsWhole()
+    }
+
+    @Test
+    @Config(shadows = [ShadowLateCancels::class])
+    fun aNoticeRemovedAndShownAgainAsItsSavedAlertShowsBeforeAndroidCatchesUp() = runTest {
+        notifications.showNotice(acme, notice(message("plans-id", "plans", "m1", "claimed")))
+        Shadow.extract<ShadowLateCancels>(manager).isLate = true
+        val after = NotificationsAfterSync(
+            notices = emptyList(),
+            shown = listOf(ShownCheck.Remove),
+            alerts = PendingAlerts(listOf(alert(message("plans-id", "plans", "m1", "what was written"))), 0u),
+        )
+
+        notifications.apply(acme, notifications.shownIn(acme.id), after)
+
+        assertEquals(listOf(Shown.Message("m1", ShownFrom.SAVED_ALERT)), notifications.shownIn(acme.id).map { it.shown })
+        assertGroupsWhole()
+    }
+
+    @Test
+    @Config(shadows = [ShadowLateCancels::class])
+    fun aSummaryLeftAloneByACheckGoesBeforeAndroidCatchesUp() = runTest {
+        notifications.showNotice(acme, notice(message("plans-id", "plans", "m1", "lunch?")))
+        notifications.showNotice(acme, notice(message("ops-id", "ops", "m2", "deploy?")))
+        val android = Shadow.extract<ShadowLateCancels>(manager)
+        android.isLate = true
+        val removed = NotificationsAfterSync(emptyList(), listOf(ShownCheck.Remove), PendingAlerts(emptyList(), 0u))
+
+        notifications.apply(acme, notifications.shownIn(acme.id).filter { it.tag.endsWith("m1") }, removed)
+        android.catchUp()
+
+        assertEquals(listOf("${acme.id}/message:m2"), children().map { it.tag })
         assertGroupsWhole()
     }
 }

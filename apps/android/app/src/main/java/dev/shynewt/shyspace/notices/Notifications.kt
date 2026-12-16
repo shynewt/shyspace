@@ -53,6 +53,9 @@ class ShyNotifications(
 ) : NoticeNotifications {
     private val manager = context.getSystemService(NotificationManager::class.java)
 
+    /** Cancelled here, by tag and id, and maybe still listed by Android. */
+    private val cancelled = mutableSetOf<Pair<String, Int>>()
+
     override suspend fun showNotice(workspace: NoticeWorkspace, notice: ShownNotice) {
         val subject = notice.subject as? AlertSubject.Message ?: error("a notice always shows a message")
         val builder = builder(workspace, subject, ShownFrom.NOTICE)
@@ -100,7 +103,7 @@ class ShyNotifications(
                         updates += PostedUpdate(notification.tag, MessageReceipt(subject.channel, subject.message), updated)
                     }
                 }
-                ShownCheck.Remove -> manager.cancel(notification.tag, CHILD_ID)
+                ShownCheck.Remove -> cancel(notification.tag, CHILD_ID)
                 ShownCheck.NotYet -> Unit
             }
         }
@@ -173,24 +176,42 @@ class ShyNotifications(
     }
 
     /** Android drops an app's updates while it posts more than 5 a second. */
-    private suspend fun notify(tag: String, id: Int, notification: Notification) = pacer.paced { manager.notify(tag, id, notification) }
+    private suspend fun notify(tag: String, id: Int, notification: Notification) = pacer.paced {
+        synchronized(cancelled) { cancelled -= tag to id }
+        manager.notify(tag, id, notification)
+    }
+
+    private fun cancel(tag: String, id: Int) {
+        synchronized(cancelled) { cancelled += tag to id }
+        manager.cancel(tag, id)
+    }
+
+    /** What shows, less what was cancelled here: Android takes a notification away a moment after. */
+    private fun showing(): List<StatusBarNotification> {
+        val listed = manager.activeNotifications.toList()
+        synchronized(cancelled) {
+            cancelled.retainAll(listed.map { it.tag to it.id }.toSet())
+            return listed.filter { (it.tag to it.id) !in cancelled }
+        }
+    }
 
     /**
      * Android shows an app at most 50 notifications and drops any posted past that. Before a new
-     * one, the oldest notice no sync has checked yet makes room first, so claims can't push out
-     * what a sync confirmed; then the oldest of any.
+     * one, the member whose notifications hold the most loses one, so a flood, claimed or real,
+     * pushes out only its author's own: first their oldest notice no sync has checked, then their
+     * oldest. Ties go against whoever's was posted last.
      */
     private suspend fun makeRoomFor(tag: String, group: String) {
         if (active(CHILD_ID).any { it.tag == tag }) return
         val claimed = claims.tags()
         while (true) {
-            val all = manager.activeNotifications
+            val all = showing()
             val needed = if (all.any { it.id == SUMMARY_ID && it.tag == group }) 1 else 2
             if (all.size + needed <= ROOM) return
-            val oldest = all.filter { it.id == CHILD_ID }
-                .minWithOrNull(compareBy<StatusBarNotification>({ it.tag !in claimed }, { it.notification.`when` }))
-                ?: return
-            manager.cancel(oldest.tag, CHILD_ID)
+            val authors = all.filter { it.id == CHILD_ID }.groupBy { it.notification.extras.getString(EXTRA_AUTHOR) }.values
+            val most = authors.maxWithOrNull(compareBy({ it.size }, { theirs -> theirs.maxOf { it.postTime } })) ?: return
+            val going = most.minWith(compareBy({ it.tag !in claimed }, { it.notification.`when` }))
+            cancel(going.tag, CHILD_ID)
             dropLoneSummaries()
         }
     }
@@ -198,14 +219,14 @@ class ShyNotifications(
     /** A summary whose notifications all went would otherwise stay on its own. */
     private fun dropLoneSummaries() {
         val groups = active(CHILD_ID).map { it.notification.group }.toSet()
-        active(SUMMARY_ID).filter { it.notification.group !in groups }.forEach { manager.cancel(it.tag, SUMMARY_ID) }
+        active(SUMMARY_ID).filter { it.notification.group !in groups }.forEach { cancel(it.tag, SUMMARY_ID) }
     }
 
     private fun clear(matches: (Bundle) -> Boolean) {
-        (active(CHILD_ID) + active(SUMMARY_ID)).filter { matches(it.notification.extras) }.forEach { manager.cancel(it.tag, it.id) }
+        (active(CHILD_ID) + active(SUMMARY_ID)).filter { matches(it.notification.extras) }.forEach { cancel(it.tag, it.id) }
     }
 
-    private fun active(id: Int): List<StatusBarNotification> = manager.activeNotifications.filter { it.id == id }
+    private fun active(id: Int): List<StatusBarNotification> = showing().filter { it.id == id }
 
     private fun builder(workspace: NoticeWorkspace, subject: AlertSubject, from: ShownFrom): NotificationCompat.Builder {
         val (title, text) = when (subject) {
@@ -219,10 +240,11 @@ class ShyNotifications(
         val extras = placeOf(workspace.id, subject)
         when (subject) {
             is AlertSubject.Message -> {
+                extras.putString(EXTRA_AUTHOR, subject.author)
                 extras.putString(EXTRA_MESSAGE, subject.message)
                 extras.putString(EXTRA_FROM, from.name)
             }
-            is AlertSubject.PageMention -> extras.putString(EXTRA_PAGE_AUTHOR, subject.author)
+            is AlertSubject.PageMention -> extras.putString(EXTRA_AUTHOR, subject.author)
         }
         val builder = privateBuilder(workspace)
             .setContentTitle(title)
@@ -320,7 +342,7 @@ class ShyNotifications(
         private const val EXTRA_CONVERSATION = "dev.shynewt.shyspace.conversation"
         private const val EXTRA_MESSAGE = "dev.shynewt.shyspace.message"
         private const val EXTRA_FROM = "dev.shynewt.shyspace.from"
-        private const val EXTRA_PAGE_AUTHOR = "dev.shynewt.shyspace.page_author"
+        private const val EXTRA_AUTHOR = "dev.shynewt.shyspace.author"
 
         /** When a notice no sync checked times out, by [android.os.SystemClock.elapsedRealtime]. */
         private const val EXTRA_TIMES_OUT_AT = "dev.shynewt.shyspace.times_out_at"
@@ -350,7 +372,7 @@ class ShyNotifications(
         private fun standsFor(extras: Bundle): Shown {
             val message = extras.getString(EXTRA_MESSAGE)
             if (message != null) return Shown.Message(message, ShownFrom.valueOf(required(extras, EXTRA_FROM)))
-            return Shown.PageMention(required(extras, EXTRA_CONVERSATION), required(extras, EXTRA_PAGE_AUTHOR))
+            return Shown.PageMention(required(extras, EXTRA_CONVERSATION), required(extras, EXTRA_AUTHOR))
         }
 
         private fun required(extras: Bundle, key: String) = checkNotNull(extras.getString(key)) { "every notification here has $key" }
