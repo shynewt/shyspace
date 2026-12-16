@@ -342,6 +342,16 @@ pub const MAX_PAGE_UPDATE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_OP_BYTES: usize = 256 * 1024;
 
 impl Envelope {
+    /// This envelope without its content, as kept for one refused for its
+    /// size. Sealing always adds an authentication tag, so empty content
+    /// can only mean this.
+    pub fn header_only(&self) -> Envelope {
+        Envelope {
+            ciphertext: Vec::new(),
+            ..self.clone()
+        }
+    }
+
     /// Whether this envelope, holding `op`, is within the size limit for its
     /// kind. Others refuse bigger ones, so every device keeps the same log.
     pub fn fits_size_limit(&self, op: &Op) -> bool {

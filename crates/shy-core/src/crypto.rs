@@ -74,8 +74,8 @@ thread_local! {
 /// signed, or a kind of op a newer version added.
 #[derive(Debug)]
 pub struct Unreadable {
-    /// Its hybrid number, when the store can hold it: its author never
-    /// uses it again.
+    /// Its hybrid number, if it is hybrid: its author never uses it again.
+    /// One the store can't hold is kept as the nearest it can.
     pub hybrid_number: Option<u64>,
 }
 
@@ -188,11 +188,15 @@ pub fn open(
     pinned: impl Fn(&PublicKey, Scheme) -> Result<Option<[u8; 32]>>,
 ) -> Result<VerifiedOp> {
     let signed = open_signed(envelope, epoch_key, pinned, Encoding::Exact)?;
-    if signed
+    // Kept as hybrid, under a number the store holds that can never be
+    // the next one.
+    if let Some(number) = signed
         .hybrid_number
-        .is_some_and(|number| !(1..=MAX_STORED_NUMBER).contains(&number))
+        .filter(|number| !(1..=MAX_STORED_NUMBER).contains(number))
     {
-        return Err(anyhow::Error::new(Unreadable { hybrid_number: None }));
+        return Err(anyhow::Error::new(Unreadable {
+            hybrid_number: Some(number.min(MAX_STORED_NUMBER)),
+        }));
     }
     let body = parse_body(&signed.body).ok_or(Unreadable {
         hybrid_number: signed.hybrid_number,
@@ -207,19 +211,43 @@ pub fn open(
     })
 }
 
-/// What `envelope`'s author signed, unparsed, so ops of kinds a newer
-/// version added can be compared too. Padding doesn't change it. One of a
+/// What an op's author signed, beside its header's author and seq: two
+/// versions are the same op exactly when these are equal. Never the
+/// signature's bytes, which differ each time the same thing is signed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedContent {
+    /// The header holds the epoch, so another epoch is another version.
+    pub epoch: u64,
+    pub hybrid_number: Option<u64>,
+    /// Unparsed, so ops of kinds a newer version added compare too.
+    pub body: Vec<u8>,
+}
+
+impl SignedContent {
+    pub fn signature_kind(&self) -> SignatureKind {
+        match self.hybrid_number {
+            Some(_) => SignatureKind::Hybrid,
+            None => SignatureKind::Ed25519,
+        }
+    }
+}
+
+/// What `envelope`'s author signed. Padding doesn't change it. One of a
 /// kind this version knows must carry the signature its kind needs.
-pub fn signed_body(
+pub fn signed_content(
     envelope: &Envelope,
     epoch_key: &EpochKey,
     pinned: impl Fn(&PublicKey, Scheme) -> Result<Option<[u8; 32]>>,
-) -> Result<Vec<u8>> {
+) -> Result<SignedContent> {
     let signed = open_signed(envelope, epoch_key, pinned, Encoding::Any)?;
     if let Some(body) = parse_body(&signed.body) {
         check_signature_kind(&body.op, signed.hybrid_number)?;
     }
-    Ok(signed.body)
+    Ok(SignedContent {
+        epoch: envelope.epoch,
+        hybrid_number: signed.hybrid_number,
+        body: signed.body,
+    })
 }
 
 fn parse_body(body_bytes: &[u8]) -> Option<OpBody> {
@@ -455,7 +483,7 @@ mod tests {
 
         assert!(unpinned.is::<NotPinned>(), "{unpinned:#}");
         assert!(not_the_pin.is::<BadSignature>(), "{not_the_pin:#}");
-        let compared = signed_body(&by_forger, &KEY, pinned_to(&[ada.signer_id()])).unwrap_err();
+        let compared = signed_content(&by_forger, &KEY, pinned_to(&[ada.signer_id()])).unwrap_err();
         assert!(compared.is::<BadSignature>(), "{compared:#}");
     }
 
@@ -471,7 +499,7 @@ mod tests {
 
         for wrong in [&stripped, &hybrid_message] {
             let opened = open(wrong, &KEY, pinned_to(&pins)).unwrap_err();
-            let compared = signed_body(wrong, &KEY, pinned_to(&pins)).unwrap_err();
+            let compared = signed_content(wrong, &KEY, pinned_to(&pins)).unwrap_err();
             assert!(opened.is::<WrongSignatureKind>(), "{opened:#}");
             assert!(compared.is::<WrongSignatureKind>(), "{compared:#}");
         }
@@ -500,10 +528,32 @@ mod tests {
 
             assert!(opened.is::<Unreadable>(), "{opened:#}");
             assert_eq!(
-                signed_body(&envelope, &KEY, pinned_to(&[ada.signer_id()])).unwrap(),
+                signed_content(&envelope, &KEY, pinned_to(&[ada.signer_id()]))
+                    .unwrap()
+                    .body,
                 unknown
             );
         }
+    }
+
+    /// Two versions are the same op only when the author signed the same
+    /// thing: the same body under the same kind of signature and number. A
+    /// second signature over it (ML-DSA signs with fresh randomness each
+    /// time) changes nothing.
+    #[test]
+    fn what_was_signed_covers_the_kind_and_the_number() {
+        let ada = keys(1);
+        let pins = [ada.signer_id()];
+        let signed = |hybrid_number| {
+            let envelope = seal(&ada, &KEY, 3, 1, hybrid_number, &body(sealed())).unwrap();
+            signed_content(&envelope, &KEY, pinned_to(&pins)).unwrap()
+        };
+
+        assert_ne!(signed(None), signed(Some(1)));
+        assert_ne!(signed(Some(1)), signed(Some(2)));
+        assert_eq!(signed(Some(1)), signed(Some(1)));
+        assert_eq!(signed(Some(1)).signature_kind(), SignatureKind::Hybrid);
+        assert_eq!(signed(None).signature_kind(), SignatureKind::Ed25519);
     }
 
     /// Anyone holding the epoch key can encrypt again; the number is signed,
@@ -525,16 +575,21 @@ mod tests {
     }
 
     /// Only its author can sign a hybrid number, so one the store can't
-    /// hold is junk they signed, like an op with no clock.
+    /// hold is junk they signed, like an op with no clock. It stays hybrid.
     #[test]
     fn a_hybrid_number_the_store_cant_hold_is_unreadable() {
         let ada = keys(1);
-        for number in [0, MAX_STORED_NUMBER + 1] {
+        for (number, kept) in [(0, 0), (MAX_STORED_NUMBER + 1, MAX_STORED_NUMBER)] {
             let envelope = seal(&ada, &KEY, 3, 1, Some(number), &body(profile())).unwrap();
 
             let refused = open(&envelope, &KEY, pinned_to(&[ada.signer_id()])).unwrap_err();
 
-            assert!(refused.is::<Unreadable>(), "{number}: {refused:#}");
+            let unreadable = refused.downcast_ref::<Unreadable>();
+            assert_eq!(
+                unreadable.map(|junk| junk.hybrid_number),
+                Some(Some(kept)),
+                "{number}: {refused:#}"
+            );
         }
     }
 
@@ -557,7 +612,7 @@ mod tests {
         };
 
         let opened = open(&newer, &KEY, pinned_to(&pins)).unwrap_err();
-        let compared = signed_body(&newer, &KEY, pinned_to(&pins)).unwrap_err();
+        let compared = signed_content(&newer, &KEY, pinned_to(&pins)).unwrap_err();
         assert!(opened.is::<NewerFormat>(), "{opened:#}");
         assert!(compared.is::<NewerFormat>(), "{compared:#}");
         let refused = open(&older, &KEY, pinned_to(&pins)).unwrap_err();

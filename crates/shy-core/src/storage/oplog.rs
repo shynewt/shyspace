@@ -1,11 +1,13 @@
 //! Ops we have applied, ops waiting to be applied, and how far we have read
 //! each author's log in the bucket.
 
+use std::collections::HashMap;
+
 use anyhow::{Context, Result, bail};
 use iroh::PublicKey;
 use rusqlite::params;
 
-use super::Store;
+use super::{Store, private::read_key};
 use crate::{
     crypto,
     ops::{Envelope, VerifiedOp},
@@ -52,16 +54,21 @@ impl Store {
         Ok(lamport <= self.lamport()?.saturating_add(MAX_CLOCK_JUMP))
     }
 
-    /// The number `author`'s next hybrid op takes: one past the highest in
-    /// their log. Our own log is read back first after a restore, so ours
-    /// never repeats.
+    /// The number our own next hybrid op takes, `author` being this
+    /// device: one above the highest any version in our log carries. Only
+    /// we sign those, so none is junk, and a number of ours we can't see
+    /// counted (its op hidden behind a forged one) is never taken again:
+    /// our later ops count everywhere else at once, and here once it
+    /// arrives. Our own log is read back first after a restore.
     pub fn next_hybrid_number(&self, author: &PublicKey) -> Result<u64> {
-        let last: Option<u64> = self.db.query_row(
-            "SELECT MAX(hybrid_number) FROM ops WHERE author = ? AND hybrid_number IS NOT NULL",
+        let highest: u64 = self.db.query_row(
+            "SELECT MAX(
+                 COALESCE((SELECT MAX(hybrid_number) FROM ops WHERE author = ?1 AND hybrid_number IS NOT NULL), 0),
+                 COALESCE((SELECT MAX(rival_number) FROM ops WHERE author = ?1 AND rival_number IS NOT NULL), 0))",
             [author.as_bytes()],
             |row| row.get(0),
         )?;
-        last.unwrap_or(0)
+        highest
             .checked_add(1)
             .context("this device has used up its hybrid numbers")
     }
@@ -74,6 +81,17 @@ impl Store {
             |row| row.get(0),
         )?;
         Ok(last.unwrap_or(0))
+    }
+
+    /// The highest sequence number we have applied from each author.
+    pub(crate) fn last_seqs(&self) -> Result<HashMap<PublicKey, u64>> {
+        let mut statement = self
+            .db
+            .prepare("SELECT author, MAX(seq) FROM ops GROUP BY author")?;
+        let heads = statement
+            .query_map([], |row| Ok((read_key(row.get(0)?)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(heads)
     }
 
     pub fn next_seq(&self, author: &PublicKey) -> Result<u64> {
@@ -99,16 +117,16 @@ impl Store {
             |row| row.get(0),
         )?;
         self.open_stored(&bytes)?
-            .context("that op never counts: refused for its size, unreadable, or forked")
+            .context("that op never counts: refused for its size, unreadable, or dropped")
     }
 
     /// An op from the log, or `None` for one that never counts: refused for
     /// its size (kept without content), junk its author signed (kept whole,
-    /// so a second version can still be proved a fork), or one its author
-    /// also signed another version of.
+    /// so a second version can still be proved a fork), or one whose place
+    /// is dropped (see `slots`).
     pub(crate) fn open_stored(&self, bytes: &[u8]) -> Result<Option<VerifiedOp>> {
         let envelope: Envelope = postcard::from_bytes(bytes).context("reading a stored op")?;
-        if envelope.ciphertext.is_empty() || self.is_forked(&envelope.author, envelope.seq)? {
+        if envelope.ciphertext.is_empty() || self.is_dropped(&envelope.author, envelope.seq)? {
             return Ok(None);
         }
         let key = self
@@ -127,14 +145,9 @@ impl Store {
     }
 
     /// Records an op refused for its size as handled, keeping only its
-    /// header. Sealing always adds an authentication tag, so empty content
-    /// can only mean this.
+    /// header.
     pub fn insert_refused(&self, envelope: &Envelope, hybrid_number: Option<u64>) -> Result<()> {
-        let header_only = Envelope {
-            ciphertext: Vec::new(),
-            ..envelope.clone()
-        };
-        self.insert_applied(&header_only, hybrid_number, true)
+        self.insert_applied(&envelope.header_only(), hybrid_number, true)
     }
 
     /// Records an applied envelope, with its number among its author's

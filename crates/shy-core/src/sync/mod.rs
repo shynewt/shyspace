@@ -30,6 +30,7 @@ use serde::Serialize;
 use tokio::sync::mpsc;
 use tracing::warn;
 
+pub(crate) use forks::SIGNED_AS_THIS_DEVICE;
 #[cfg(test)]
 pub(crate) use forks::encode_fork_proof;
 use key_handoff::KeyState;
@@ -596,6 +597,11 @@ impl Workspace {
                 .load(Ordering::SeqCst)
             {
                 errors.push(anyhow::anyhow!(ANOTHER_ADMIN_DEVICE));
+            }
+            match self.state().store.is_signed_as_this_device() {
+                Ok(true) => errors.push(anyhow::anyhow!(SIGNED_AS_THIS_DEVICE)),
+                Ok(false) => {}
+                Err(error) => errors.push(error),
             }
             let pulled = match kind {
                 PassKind::Sweep => self.pull().await,

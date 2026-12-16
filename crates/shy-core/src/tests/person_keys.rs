@@ -88,7 +88,7 @@ fn wraps_of(writer: &Workspace, pair: &SealingKeyPair, receivers: &[&Workspace])
 
 fn deliver(envelope: &Envelope, members: &[&Workspace]) {
     for member in members {
-        member.receive(envelope.clone()).unwrap();
+        take_in(member, envelope);
     }
 }
 

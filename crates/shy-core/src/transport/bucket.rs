@@ -400,22 +400,31 @@ pub struct ListedProof {
     /// When the bucket dates it, by the bucket's clock. An uploader can make
     /// it earlier only by starting the upload earlier.
     pub modified_ms: i64,
+    /// The hash its name starts with, as a copy's name starts with its
+    /// proof's.
+    pub named_hash: String,
 }
 /// Two versions as large as a segment may hold, and their framing.
 pub const MAX_FORK_PROOF_BYTES: u64 = 2 * MAX_OBJECT_SIZE + 4096;
 
 /// A new name for a fork proof. The random part keeps the author who
 /// forked, who could compute the proof too, from taking its name first
-/// where a lock refuses overwrites. Readers judge a proof by its content,
-/// never by its name.
+/// where a lock refuses overwrites. Readers judge a proof by its content;
+/// its name only lets one holding that proof at that place pass over its
+/// copies.
 fn new_fork_proof_path(author: &PublicKey, seq: u64, proof: &[u8]) -> String {
     format!(
         "{FORKS_PREFIX}/{}/{}/{}-{}",
         member_id(author),
         padded(seq),
-        blake3::hash(proof).to_hex(),
+        fork_proof_name_hash(proof),
         hex::encode(rand::random::<[u8; 16]>())
     )
+}
+
+/// The hash a copy of `proof` is named after.
+pub fn fork_proof_name_hash(proof: &[u8]) -> String {
+    blake3::hash(proof).to_hex().to_string()
 }
 
 /// What a segment's name says.
@@ -673,7 +682,7 @@ impl Bucket {
                 .parts()
                 .map(|part| part.as_ref().to_owned())
                 .collect();
-            let [_, _, author, seq, _] = parts.as_slice() else {
+            let [_, _, author, seq, name] = parts.as_slice() else {
                 continue;
             };
             // A seq past what the store can hold names no op anyone wrote.
@@ -688,6 +697,10 @@ impl Bucket {
                     version,
                     size: meta.size,
                     modified_ms: meta.last_modified.timestamp_millis(),
+                    named_hash: name
+                        .split_once('-')
+                        .map_or(name.as_str(), |(hash, _)| hash)
+                        .to_owned(),
                 });
             }
         }

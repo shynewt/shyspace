@@ -802,6 +802,7 @@ impl Workspace {
                     Ok(FrozenAuthor {
                         member: *member,
                         last_seq: state.store.last_seq(member)?,
+                        hybrid_count: state.store.highest_hybrid_number(member)?,
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;

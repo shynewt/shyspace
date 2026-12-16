@@ -97,12 +97,37 @@ impl Workspace {
         Ok(())
     }
 
+    /// Takes in an op of this device's signed outside its write path, as a
+    /// modified app would write it, so it isn't refused as someone else
+    /// signing as this device.
+    #[cfg(test)]
+    pub(crate) fn take_in_as_written(&self, envelope: Envelope) -> Result<()> {
+        ensure!(
+            envelope.author == self.me(),
+            "only an op of this device's is written here"
+        );
+        let changes = {
+            let state = self.state();
+            ensure!(
+                !state.store.is_applied(&envelope.author, envelope.seq)?,
+                "this device already wrote op {}",
+                envelope.seq
+            );
+            self.receive_new(&state, &envelope)?
+        };
+        for change in changes {
+            self.emit(change);
+        }
+        Ok(())
+    }
+
     fn receive_locked(&self, state: &State, envelope: &Envelope) -> Result<Vec<Change>> {
         ensure!(
             (1..=MAX_STORED_NUMBER).contains(&envelope.seq) && envelope.epoch <= MAX_STORED_NUMBER,
             "op numbering out of range"
         );
         if !state.store.is_applied(&envelope.author, envelope.seq)? {
+            self.refuse_unwritten_op_of_ours(state, envelope)?;
             return self.receive_new(state, envelope);
         }
         Ok(match self.check_for_fork(state, envelope)? {
@@ -204,11 +229,20 @@ impl Workspace {
         Ok(read)
     }
 
-    /// An op for a place in its author's log we haven't filled yet.
+    /// An op for a place in its author's log we haven't filled yet, and
+    /// the versions of a pair learned for that place before it arrived.
     fn receive_new(&self, state: &State, envelope: &Envelope) -> Result<Vec<Change>> {
+        let mut changes = self.receive_new_alone(state, envelope)?;
+        changes.extend(self.take_in_known_pair(state, &envelope.author, envelope.seq)?);
+        Ok(changes)
+    }
+
+    fn receive_new_alone(&self, state: &State, envelope: &Envelope) -> Result<Vec<Change>> {
         let verified = match verify_or_wait(state, envelope) {
             Err(error) => match error.downcast_ref::<Unreadable>() {
-                Some(unreadable) => return skip_unreadable(state, envelope, unreadable.hybrid_number),
+                Some(unreadable) => {
+                    return skip_unreadable(state, envelope, unreadable.hybrid_number, self.apply_context());
+                }
                 None => return Err(error),
             },
             Ok(verified) => verified,
@@ -356,7 +390,14 @@ impl Workspace {
                 match verify(&state, &envelope) {
                     Ok(Some(verified)) if is_ready(&state, &verified)? => {
                         match self.apply_with_alert(&state, &envelope, &verified) {
-                            Ok(more) => changes.extend(more),
+                            Ok(more) => {
+                                changes.extend(more);
+                                changes.extend(self.take_in_known_pair(
+                                    &state,
+                                    &envelope.author,
+                                    envelope.seq,
+                                )?);
+                            }
                             Err(error) => {
                                 local_failure.get_or_insert(error.context(LocalFailure));
                             }
@@ -364,8 +405,14 @@ impl Workspace {
                     }
                     Ok(_) => {}
                     Err(ref error) if let Some(unreadable) = error.downcast_ref::<Unreadable>() => {
-                        skip_unreadable(&state, &envelope, unreadable.hybrid_number)?;
+                        changes.extend(skip_unreadable(
+                            &state,
+                            &envelope,
+                            unreadable.hybrid_number,
+                            self.apply_context(),
+                        )?);
                         state.store.delete_pending(&envelope)?;
+                        changes.extend(self.take_in_known_pair(&state, &envelope.author, envelope.seq)?);
                     }
                     Err(error) if error.downcast_ref::<NewerFormat>().is_some() => {
                         // Only the op its author needs next blocks anything;
@@ -395,21 +442,37 @@ impl Workspace {
 }
 
 /// Signed junk its author can't take back: recorded as handled in its turn,
-/// so their later ops aren't held up. It's kept whole when it fits the
-/// largest op any kind may be (it never applies), so a real op for the same
-/// seq is still proved a fork. Before its turn it isn't kept, and gap repair reads it
-/// again once later ops wait behind it.
-fn skip_unreadable(state: &State, envelope: &Envelope, hybrid_number: Option<u64>) -> Result<Vec<Change>> {
+/// so their later ops aren't held up, and its number taken. It's kept whole
+/// when it fits the largest op any kind may be (it never applies), so a
+/// real op for the same seq is still proved a fork. Before its turn it
+/// isn't kept, and gap repair reads it again once later ops wait behind it.
+fn skip_unreadable(
+    state: &State,
+    envelope: &Envelope,
+    hybrid_number: Option<u64>,
+    context: ApplyContext<'_>,
+) -> Result<Vec<Change>> {
     let is_next = envelope.seq == 1 || state.store.is_applied(&envelope.author, envelope.seq - 1)?;
-    if is_next {
-        warn!("skipping a signed op that no version can read");
-        if envelope.ciphertext.len() <= MAX_PAGE_UPDATE_BYTES {
-            state.store.insert_applied(envelope, hybrid_number, true)?;
-        } else {
-            state.store.insert_refused(envelope, hybrid_number)?;
-        }
+    if !is_next {
+        return Ok(Vec::new());
     }
-    Ok(Vec::new())
+    warn!("skipping a signed op that no version can read");
+    let is_rebuilt = state.store.atomically(|store| {
+        if envelope.ciphertext.len() <= MAX_PAGE_UPDATE_BYTES {
+            store.insert_applied(envelope, hybrid_number, true)?;
+        } else {
+            store.insert_refused(envelope, hybrid_number)?;
+        }
+        let placed = store.place_new_op(&envelope.author, envelope.seq, hybrid_number)?;
+        if placed.has_changed_earlier {
+            store.rebuild_views(context)?;
+        }
+        Ok(placed.has_changed_earlier)
+    })?;
+    match is_rebuilt {
+        true => state.store.all_view_changes(),
+        false => Ok(Vec::new()),
+    }
 }
 
 /// Like `verify`, but an op from a newer version also waits (`Ok(None)`).
@@ -426,7 +489,7 @@ fn verify_or_wait(state: &State, envelope: &Envelope) -> Result<Option<VerifiedO
 /// `Ok(None)` when we lack the epoch key or its author's pin yet. A pin
 /// comes with or before the first epoch key its member had, so this is
 /// rare.
-fn verify(state: &State, envelope: &Envelope) -> Result<Option<VerifiedOp>> {
+pub(super) fn verify(state: &State, envelope: &Envelope) -> Result<Option<VerifiedOp>> {
     match author_epoch_key(state, envelope)? {
         AuthorKey::NotYet => Ok(None),
         AuthorKey::Refused(reason) => bail!(reason),
@@ -477,32 +540,44 @@ fn is_ready(state: &State, verified: &VerifiedOp) -> Result<bool> {
 
 /// Applies a verified op. One that breaks a rule is recorded as handled
 /// anyway, so it never blocks the author's later ops; one too large for its
-/// kind is recorded without its content, so it takes no room.
+/// kind is recorded without its content, so it takes no room. Either way it
+/// takes its place among its author's hybrid numbers (see `storage::slots`):
+/// one out of order is applied, if it counts, by rebuilding the views.
 fn apply_and_record(
     state: &State,
     envelope: &Envelope,
     verified: &VerifiedOp,
     context: ApplyContext<'_>,
 ) -> Result<Applied> {
-    if !envelope.fits_size_limit(&verified.body.op) {
+    let (author, seq, number) = (verified.author, verified.seq, verified.hybrid_number);
+    let fits = envelope.fits_size_limit(&verified.body.op);
+    if !fits {
         warn!(
             "skipping an op too large for its kind ({} bytes)",
             envelope.ciphertext.len()
         );
-        state.store.insert_refused(envelope, verified.hybrid_number)?;
-        return Ok(Applied::default());
     }
+    let is_in_order = state.store.is_next_in_order(&author, seq, number)?;
     let applied = state.store.atomically(|store| {
-        let mut applied = store.apply_permitted(verified, context)?;
-        store.insert_applied(envelope, verified.hybrid_number, true)?;
-        if applied.needs_rebuild {
+        let mut applied = match fits && is_in_order {
+            true => store.apply_permitted(verified, context)?,
+            false => Applied::default(),
+        };
+        match fits {
+            true => store.insert_applied(envelope, number, true)?,
+            false => store.insert_refused(envelope, number)?,
+        }
+        let placed = store.place_new_op(&author, seq, number)?;
+        if fits && !is_in_order && placed.counts && !placed.has_changed_earlier {
+            applied = store.apply_permitted(verified, context)?;
+        }
+        if applied.needs_rebuild || placed.has_changed_earlier {
             store.rebuild_views(context)?;
+            applied.needs_rebuild = true;
         }
         // The last op a removed member's log was waiting for: claims on
         // channels they owned can be judged now, in this same transaction.
-        if store.frozen_last_seq(&verified.author)? == Some(verified.seq)
-            && store.settle_after_removal(&verified.author, context)?
-        {
+        if store.frozen_last_seq(&author)? == Some(seq) && store.settle_after_removal(&author, context)? {
             applied.needs_rebuild = true;
         }
         Ok(applied)
@@ -511,9 +586,10 @@ fn apply_and_record(
         Ok(applied) => Ok(applied),
         Err(error) if error.downcast_ref::<RuleViolation>().is_some() => {
             warn!("skipping an op that breaks a rule: {error:#}");
-            state
-                .store
-                .insert_applied(envelope, verified.hybrid_number, true)?;
+            state.store.atomically(|store| {
+                store.insert_applied(envelope, number, true)?;
+                store.place_new_op(&author, seq, number)
+            })?;
             Ok(Applied::default())
         }
         Err(error) => Err(error),
@@ -523,7 +599,7 @@ fn apply_and_record(
 /// Keeps `envelope` to try again later. Refusing it for what it is (too
 /// large, from a non-member, too far ahead) is a plain error; failing to read
 /// or write our own data is `NotKept`, so whoever read it reads it again.
-fn park(state: &State, envelope: &Envelope) -> Result<()> {
+pub(super) fn park(state: &State, envelope: &Envelope) -> Result<()> {
     ensure!(
         envelope.ciphertext.len() <= MAX_PAGE_UPDATE_BYTES,
         "op is larger than any kind may be"

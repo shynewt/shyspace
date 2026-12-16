@@ -204,8 +204,10 @@ CREATE TABLE commits (from_epoch INTEGER PRIMARY KEY, signed BLOB NOT NULL);
 CREATE TABLE ops (
     author BLOB NOT NULL, seq INTEGER NOT NULL, epoch INTEGER NOT NULL,
     envelope BLOB NOT NULL, pushed INTEGER NOT NULL, hybrid_number INTEGER,
+    rival BLOB, rival_number INTEGER,
     PRIMARY KEY (author, seq));
 CREATE INDEX ops_by_hybrid_number ON ops (author, hybrid_number) WHERE hybrid_number IS NOT NULL;
+CREATE INDEX ops_by_rival_number ON ops (author, rival_number) WHERE rival_number IS NOT NULL;
 CREATE TABLE pending_ops (
     hash BLOB PRIMARY KEY, author BLOB NOT NULL, seq INTEGER NOT NULL, epoch INTEGER NOT NULL,
     format INTEGER NOT NULL, envelope BLOB NOT NULL);
@@ -228,7 +230,7 @@ CREATE TABLE pages (
     updated_ms INTEGER NOT NULL DEFAULT 0, doc BLOB);
 CREATE VIRTUAL TABLE search USING fts5(
     kind UNINDEXED, ref UNINDEXED, title, body, tokenize = 'unicode61 remove_diacritics 2');
-CREATE TABLE frozen_authors (member BLOB PRIMARY KEY, last_seq INTEGER NOT NULL);
+CREATE TABLE frozen_authors (member BLOB PRIMARY KEY, last_seq INTEGER NOT NULL, hybrid_count INTEGER NOT NULL);
 CREATE TABLE invites (
     token TEXT PRIMARY KEY, label TEXT NOT NULL, created_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL,
     state TEXT NOT NULL, joiner BLOB, joiner_signer BLOB, joiner_name TEXT, joiner_is_bot INTEGER, request BLOB);
@@ -282,11 +284,19 @@ CREATE TABLE private_closures (
     is_leave INTEGER NOT NULL, origin_author BLOB NOT NULL, origin_seq INTEGER NOT NULL,
     PRIMARY KEY (origin_author, origin_seq));
 CREATE INDEX private_closures_by_member ON private_closures (channel, member);
-CREATE TABLE forks (author BLOB NOT NULL, seq INTEGER NOT NULL, proof BLOB NOT NULL, PRIMARY KEY (author, seq));
+CREATE TABLE forks (
+    author BLOB NOT NULL, seq INTEGER NOT NULL, kind TEXT NOT NULL, proof BLOB NOT NULL,
+    name_hash TEXT NOT NULL, other_order_name_hash TEXT NOT NULL,
+    PRIMARY KEY (author, seq, kind));
+CREATE TABLE hybrid_numbers (
+    author BLOB NOT NULL, number INTEGER NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (author, number));
+CREATE TABLE dropped_slots (author BLOB NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (author, seq));
 CREATE TABLE fork_proofs_checked (
     path TEXT PRIMARY KEY, waiting_for_epoch INTEGER, newer_proof_format INTEGER, newer_op_format INTEGER);
 CREATE TABLE fork_proof_failures (path TEXT PRIMARY KEY, failures INTEGER NOT NULL, retry_after_ms INTEGER NOT NULL);
-CREATE TABLE fork_proof_copies (author BLOB NOT NULL, seq INTEGER NOT NULL, path TEXT NOT NULL, version TEXT, PRIMARY KEY (author, seq));
+CREATE TABLE fork_proof_copies (
+    author BLOB NOT NULL, seq INTEGER NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL, version TEXT,
+    PRIMARY KEY (author, seq, kind));
 CREATE TABLE profile_details (
     member BLOB PRIMARY KEY, title TEXT NOT NULL, pronouns TEXT NOT NULL, bio TEXT NOT NULL,
     email TEXT NOT NULL, phone TEXT NOT NULL, website TEXT NOT NULL, location TEXT NOT NULL,

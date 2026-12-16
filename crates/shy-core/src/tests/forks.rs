@@ -165,13 +165,7 @@ async fn a_version_too_large_to_count_still_proves_the_fork() {
     sync_all(&[admin, carol]).await;
     for member in [admin, carol] {
         assert!(texts(member, general).is_empty());
-        assert!(
-            member
-                .state()
-                .store
-                .is_forked(&fork.bob.me(), fork.for_admin.seq)
-                .unwrap()
-        );
+        assert!(is_forked(member, &fork.bob.me(), fork.for_admin.seq));
     }
 }
 
@@ -259,13 +253,7 @@ async fn a_version_heard_live_is_checked_against_the_bucket_within_a_sweep() {
 
     admin.sync().await;
 
-    assert!(
-        admin
-            .state()
-            .store
-            .is_forked(&fork.bob.me(), fork.for_admin.seq)
-            .unwrap()
-    );
+    assert!(is_forked(admin, &fork.bob.me(), fork.for_admin.seq));
 }
 
 /// Junk over a range we hold (real headers, garbage contents) must not count
@@ -293,13 +281,7 @@ async fn junk_over_a_held_range_cannot_hide_a_later_upload() {
         .unwrap();
     admin.sync().await;
 
-    assert!(
-        admin
-            .state()
-            .store
-            .is_forked(&fork.bob.me(), fork.for_admin.seq)
-            .unwrap()
-    );
+    assert!(is_forked(admin, &fork.bob.me(), fork.for_admin.seq));
 }
 
 /// Junk its author signed is kept whole (it is small) though it never
@@ -318,7 +300,7 @@ async fn junk_then_a_real_op_for_the_same_seq_is_proved_a_fork() {
 
     admin.receive(fork.for_admin.clone()).unwrap();
 
-    assert!(admin.state().store.is_forked(&bob.me(), seq).unwrap());
+    assert!(is_forked(admin, &bob.me(), seq));
 }
 
 /// Junk is kept whole up to the largest op any kind may be (a page update,
@@ -336,7 +318,7 @@ async fn large_junk_then_a_real_op_for_the_same_seq_is_proved_a_fork() {
 
     admin.receive(fork.for_admin.clone()).unwrap();
 
-    assert!(admin.state().store.is_forked(&bob.me(), seq).unwrap());
+    assert!(is_forked(admin, &bob.me(), seq));
 }
 
 /// Once three planted names make a reader give up the covering chain, a
@@ -370,11 +352,7 @@ async fn a_second_version_in_a_covered_pack_is_compared_in_a_sweep() {
 
     assert_eq!(carol.state().store.last_seq(&bob.me()).unwrap(), fork.after.seq);
     assert!(
-        carol
-            .state()
-            .store
-            .is_forked(&bob.me(), fork.for_admin.seq)
-            .unwrap(),
+        is_forked(carol, &bob.me(), fork.for_admin.seq),
         "the pack's version was never compared"
     );
 }

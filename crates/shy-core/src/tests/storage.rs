@@ -44,6 +44,7 @@ async fn only_the_admin_changes_storage_settings() {
     // A forged settings op from Bob is skipped, and doesn't block his later messages.
     let (epoch, key) = current_key(&bob);
     let seq = bob.state().store.next_seq(&bob.me()).unwrap();
+    let number = bob.state().store.next_hybrid_number(&bob.me()).unwrap();
     let forged = OpBody {
         lamport: 50_000,
         timestamp_ms: 0,
@@ -55,7 +56,7 @@ async fn only_the_admin_changes_storage_settings() {
         },
     };
     admin
-        .receive(seal_as(&bob.inner.identity, &key, epoch, seq, &forged).unwrap())
+        .receive(seal_numbered_as(&bob.inner.identity, &key, epoch, seq, number, &forged).unwrap())
         .unwrap();
     assert_eq!(
         admin.storage_settings().unwrap().access_key_id,

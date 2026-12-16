@@ -1812,17 +1812,16 @@ async fn paging_by_twos_keeps_two_devices_messages_at_one_clock_in_order() {
     let general = channel_id(&admin, "general");
     sync_all(&[&admin, &bob, &phone]).await;
     for (device, text) in [(&bob, "laptop"), (&phone, "phone"), (&admin, "admin")] {
-        admin
-            .receive(Forger::new(device).seal_at(
-                70_000,
-                crate::ops::Op::Message {
-                    id: crate::ops::new_owned_id(&device.me()),
-                    channel: general.clone(),
-                    text: text.into(),
-                    reply_to: None,
-                },
-            ))
-            .unwrap();
+        let message = Forger::new(device).seal_at(
+            70_000,
+            crate::ops::Op::Message {
+                id: crate::ops::new_owned_id(&device.me()),
+                channel: general.clone(),
+                text: text.into(),
+                reply_to: None,
+            },
+        );
+        take_in(&admin, &message);
     }
 
     let all = admin.messages(&general, None, 50).unwrap();

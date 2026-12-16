@@ -18,7 +18,7 @@ use crate::{
         person_secrets::REMOVED,
     },
     profile::ProfileDetails,
-    storage::{ItemKind, Store},
+    storage::{Applied, ItemKind, Store},
     views::{Change, Message, NotifyLevel, PageEditorSession},
 };
 
@@ -210,24 +210,41 @@ impl Workspace {
                     let envelope =
                         crypto::seal(&self.inner.signing_keys, &key, epoch, seq, hybrid_number, &body)?;
                     ensure!(envelope.fits_size_limit(&body.op), too_large(&body.op));
-                    let applied = store.apply_any(
-                        &VerifiedOp {
-                            author,
-                            seq,
-                            epoch,
-                            hybrid_number,
-                            body,
-                        },
-                        context,
-                    )?;
-                    // Our own private op must count, or nobody else would see it.
-                    if is_sealed && !store.is_private_applied(&author, seq)? {
-                        return Err(anyhow::Error::new(OwnPrivateOpDidntCount));
-                    }
+                    let verified = VerifiedOp {
+                        author,
+                        seq,
+                        epoch,
+                        hybrid_number,
+                        body,
+                    };
+                    // Out of order when someone forked this place, or when a
+                    // number of ours is missing here, its op hidden behind a
+                    // forged one: then this counts everywhere else at once,
+                    // and here once that op arrives.
+                    let is_in_order = store.is_next_in_order(&author, seq, hybrid_number)?;
+                    let mut applied = match is_in_order {
+                        true => store.apply_any(&verified, context)?,
+                        false => Applied::default(),
+                    };
                     store.insert_applied(&envelope, hybrid_number, false)?;
-                    changes.extend(applied.changes);
+                    let placed = store.place_new_op(&author, seq, hybrid_number)?;
+                    ensure!(
+                        !placed.has_changed_earlier,
+                        "this change would change which of this device's earlier changes count"
+                    );
+                    if !is_in_order && placed.counts {
+                        applied = store.apply_any(&verified, context)?;
+                    }
                     if applied.needs_rebuild {
                         store.rebuild_views(context)?;
+                    }
+                    // Our own private op must count where its place does, or
+                    // nobody else would see it.
+                    if is_sealed && placed.counts && !store.is_private_applied(&author, seq)? {
+                        return Err(anyhow::Error::new(OwnPrivateOpDidntCount));
+                    }
+                    changes.extend(applied.changes);
+                    if applied.needs_rebuild {
                         changes.extend(store.all_view_changes()?);
                     }
                     envelopes.push(envelope);
@@ -344,10 +361,15 @@ impl Workspace {
     }
 
     /// What posting message `id` means for you: you've read what came
-    /// before, and the draft it came from is done.
+    /// before, and the draft it came from is done. One that doesn't count
+    /// here (written where someone forged a fork) shows nowhere, so its
+    /// draft stays.
     pub(crate) fn after_posting(&self, channel: &str, id: &str) -> Result<()> {
         {
             let state = self.state();
+            if state.store.message_channel(id)?.as_deref() != Some(channel) {
+                return Ok(());
+            }
             state.store.mark_read(channel, id)?;
             let draft_target = match state.store.thread_root(id)? {
                 Some(root) if root != id => {

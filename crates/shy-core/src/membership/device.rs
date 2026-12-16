@@ -79,6 +79,8 @@ thread_local! {
 pub struct BoundFreeze {
     pub member: PublicKey,
     pub last_seq: u64,
+    /// How many hybrid numbers the log takes through `last_seq`.
+    pub hybrid_count: u64,
     /// The epoch the freezing commit moved to.
     pub epoch: u64,
 }
@@ -111,7 +113,14 @@ pub fn map_digest(
     devices.sort();
     let mut freezes: Vec<_> = frozen
         .iter()
-        .map(|freeze| (*freeze.member.as_bytes(), freeze.last_seq, freeze.epoch))
+        .map(|freeze| {
+            (
+                *freeze.member.as_bytes(),
+                freeze.last_seq,
+                freeze.hybrid_count,
+                freeze.epoch,
+            )
+        })
         .collect();
     freezes.sort();
     let mut pins = pins.to_vec();
@@ -797,6 +806,7 @@ mod tests {
         let freeze = BoundFreeze {
             member: SecretKey::generate().public(),
             last_seq: 4,
+            hybrid_count: 2,
             epoch: 9,
         };
         let history = [3; 32];
@@ -830,6 +840,10 @@ mod tests {
         };
         let later_freeze = BoundFreeze {
             last_seq: 5,
+            ..freeze
+        };
+        let fewer_hybrid_ops = BoundFreeze {
+            hybrid_count: 1,
             ..freeze
         };
         for changed in [
@@ -873,6 +887,13 @@ mod tests {
                 WORKSPACE,
                 &[record.clone(), other.clone()],
                 &[later_freeze],
+                &pins,
+                &history,
+            ),
+            map_digest(
+                WORKSPACE,
+                &[record.clone(), other.clone()],
+                &[fewer_hybrid_ops],
                 &pins,
                 &history,
             ),

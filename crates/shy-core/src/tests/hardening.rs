@@ -302,11 +302,11 @@ async fn a_second_device_cannot_create_an_id_with_its_siblings_prefix() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn parked_junk_cannot_break_our_own_sequence() {
+async fn junk_in_our_own_name_cannot_break_our_own_sequence() {
     let (_root, _bucket, _admin, bob) = admin_and_bob().await;
     let general = channel_id(&bob, "general");
     let (epoch, _) = current_key(&bob);
-    let parked = |seq| Envelope {
+    let junk = |seq| Envelope {
         format: crate::crypto::OP_FORMAT,
         author: bob.me(),
         seq,
@@ -314,8 +314,8 @@ async fn parked_junk_cannot_break_our_own_sequence() {
         nonce: [0; 24],
         ciphertext: vec![0],
     };
-    bob.receive(parked(1 << 40)).unwrap();
-    assert!(bob.receive(parked(u64::MAX)).is_err());
+    assert!(bob.receive(junk(1 << 40)).is_err(), "this device never wrote it");
+    assert!(bob.receive(junk(u64::MAX)).is_err());
     bob.send_message(&general, "still works", None).unwrap();
     assert!(
         bob.messages(&general, None, 50)
@@ -712,7 +712,7 @@ async fn each_kind_must_carry_the_signature_it_needs() {
     });
 
     assert!(admin.receive(second).is_err());
-    assert!(!admin.state().store.is_forked(&bob.me(), first).unwrap());
+    assert!(!is_forked(&admin, &bob.me(), first));
     let deletes = [
         Forger::new(&bob)
             .signing_as(SignatureKind::Hybrid)
@@ -725,7 +725,7 @@ async fn each_kind_must_carry_the_signature_it_needs() {
     ];
     for member in [&admin, &bob] {
         for delete in &deletes {
-            member.receive(delete.clone()).unwrap();
+            take_in(member, delete);
         }
     }
     for member in [&admin, &bob] {
@@ -774,7 +774,7 @@ async fn a_removed_members_hybrid_op_verifies_for_a_newcomer_and_a_forged_one_do
         let copy = crypto::seal(keys, &epoch_key, real.epoch, grant_seq, hybrid_number, &body).unwrap();
         assert!(carol.receive(copy).is_err());
     }
-    assert!(!carol.state().store.is_forked(&bob.me(), grant_seq).unwrap());
+    assert!(!is_forked(&carol, &bob.me(), grant_seq));
 }
 
 /// A version that couldn't judge an op's kind (one added later) kept it in
@@ -1120,16 +1120,23 @@ async fn channel_names_from_others_must_be_plain_and_short() {
         text: "still delivered".into(),
         reply_to: None,
     });
+    let first_number = bob.state().store.next_hybrid_number(&bob.me()).unwrap();
     for (offset, op) in ops.into_iter().enumerate() {
+        let is_hybrid = op.signature_kind() == Some(SignatureKind::Hybrid);
         let body = OpBody {
             lamport: 9_000 + offset as u64,
             timestamp_ms: 0,
             op,
         };
         let seq = first_seq + offset as u64;
-        admin
-            .receive(seal_as(&bob.inner.identity, &key, epoch, seq, &body).unwrap())
-            .unwrap();
+        let envelope = match is_hybrid {
+            true => {
+                let number = first_number + offset as u64;
+                seal_numbered_as(&bob.inner.identity, &key, epoch, seq, number, &body)
+            }
+            false => seal_as(&bob.inner.identity, &key, epoch, seq, &body),
+        };
+        admin.receive(envelope.unwrap()).unwrap();
     }
 
     let names: Vec<_> = admin
@@ -1283,7 +1290,7 @@ async fn a_fake_op_in_a_newer_format_never_takes_a_place_or_makes_a_fork() {
     admin.sync().await;
 
     assert!(texts_in(&admin, &general).contains(&"the real one".to_string()));
-    assert!(!admin.state().store.is_forked(&bob.me(), real.seq).unwrap());
+    assert!(!is_forked(&admin, &bob.me(), real.seq));
     assert!(!admin.status().needs_update, "the hint went with its place");
     admin
         .receive(forger.seal(Op::Message {
@@ -1783,6 +1790,7 @@ async fn channels_created_with_names_that_break_the_rule_are_skipped() {
     let (_root, _bucket, admin, bob) = admin_and_bob().await;
     let (epoch, key) = current_key(&bob);
     let first_seq = bob.state().store.next_seq(&bob.me()).unwrap();
+    let first_number = bob.state().store.next_hybrid_number(&bob.me()).unwrap();
     let names = ["q&a", "\u{202e}evil\u{200b}name", "plain-name"];
     for (offset, name) in names.into_iter().enumerate() {
         let body = OpBody {
@@ -1794,8 +1802,9 @@ async fn channels_created_with_names_that_break_the_rule_are_skipped() {
             },
         };
         let seq = first_seq + offset as u64;
+        let number = first_number + offset as u64;
         admin
-            .receive(seal_as(&bob.inner.identity, &key, epoch, seq, &body).unwrap())
+            .receive(seal_numbered_as(&bob.inner.identity, &key, epoch, seq, number, &body).unwrap())
             .unwrap();
     }
 
@@ -2582,6 +2591,7 @@ async fn a_commit_freezing_a_log_past_any_stored_number_is_still_followed() {
     let frozen_past_any_number = vec![FrozenAuthor {
         member: bob.me(),
         last_seq: u64::MAX,
+        hybrid_count: u64::MAX,
     }];
     let from_epoch = carol.state().mls.epoch().unwrap();
     let binding = lists_binding(&admin, from_epoch, &frozen_past_any_number);
@@ -2969,16 +2979,24 @@ async fn claimed_times_cant_date_a_message_ahead_or_reorder_lists() {
     let general = channel_id(&admin, "general");
     let (epoch, key) = current_key(&bob);
     let mut seq = bob.state().store.next_seq(&bob.me()).unwrap();
+    let mut number = bob.state().store.next_hybrid_number(&bob.me()).unwrap();
     let a_year_ahead = now_ms().unwrap() + 365 * 24 * 60 * 60 * 1000;
     let mut seal = |lamport: u64, timestamp_ms: i64, op: Op| {
+        let is_hybrid = op.signature_kind() == Some(SignatureKind::Hybrid);
         let body = OpBody {
             lamport,
             timestamp_ms,
             op,
         };
-        let envelope = seal_as(&bob.inner.identity, &key, epoch, seq, &body).unwrap();
+        let envelope = match is_hybrid {
+            true => {
+                number += 1;
+                seal_numbered_as(&bob.inner.identity, &key, epoch, seq, number - 1, &body)
+            }
+            false => seal_as(&bob.inner.identity, &key, epoch, seq, &body),
+        };
         seq += 1;
-        envelope
+        envelope.unwrap()
     };
     let made_first = crate::ops::new_owned_id(&bob.me());
     let made_second = crate::ops::new_owned_id(&bob.me());
@@ -3950,7 +3968,7 @@ async fn a_shared_fork(admin: &Workspace, bob: &Workspace, store: &FlakyStore) -
     let other = Forger::new(bob).seal(message("another version"));
     admin.receive(one.clone()).unwrap();
     admin.receive(other).unwrap();
-    assert!(admin.state().store.is_forked(&bob.me(), one.seq).unwrap());
+    assert!(is_forked(admin, &bob.me(), one.seq));
     admin.sync().await;
     let proof = store
         .keys_under(&format!("ops/forks/{}/", bob.my_id()))
@@ -3978,7 +3996,7 @@ async fn an_unreadable_fork_proof_doesnt_stop_the_others() {
         .await;
 
     carol.sync().await;
-    assert!(carol.state().store.is_forked(&bob.me(), seq).unwrap());
+    assert!(is_forked(&carol, &bob.me(), seq));
     for _ in 0..4 {
         carol.sync().await;
     }
@@ -4660,11 +4678,66 @@ async fn ops_only_sent_live_are_relayed_so_a_restore_continues_after_them() {
         texts.contains(&"only sent live".to_string()) && texts.contains(&"after the restore".to_string())
     );
     for seq in [live_only.seq, live_only.seq + 1] {
-        assert!(!bob.state().store.is_forked(&admin_id, seq).unwrap(), "seq {seq}");
+        assert!(!is_forked(&bob, &admin_id, seq), "seq {seq}");
     }
     let dave = join(&restored, &root.path().join("dave"), &bucket, "Dave", false).await;
     dave.sync().await;
     assert!(texts_in(&dave, &general).contains(&"only sent live".to_string()));
+}
+
+/// The only member holding the admin's last op, sent live just before the
+/// device died, relays it only after the restore has caught up. The
+/// restored device takes in that op of its own, which it never wrote, as
+/// its lost device's, and writes after it: nothing forks or warns.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_live_only_op_relayed_after_a_restore_is_taken_in_and_written_after() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Arc::new(FlakyStore::default());
+    let bucket = Bucket::without_signing(store.clone());
+    let admin = create_admin(&root.path().join("ada"), &bucket).await;
+    let bob = join(&admin, &root.path().join("bob"), &bucket, "Bob", false).await;
+    sync_all(&[&admin, &bob]).await;
+    let kit = admin.recovery_kit().await.unwrap();
+    let admin_id = admin.me();
+    let general = channel_id(&admin, "general");
+    let live_only = send_live_then_die(&store, &admin, &[&bob], "only sent live").await;
+    drop(admin);
+
+    let restored = Workspace::restore_with(
+        &data_dir(&root.path().join("ada-new-laptop")),
+        &kit,
+        connector(&bucket),
+        Networking::Offline,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        restored.state().store.last_seq(&admin_id).unwrap(),
+        live_only.seq - 1
+    );
+    let_relays_happen(&[&bob]).await;
+    restored.sync().await;
+
+    assert_eq!(restored.status().error, None);
+    assert!(texts_in(&restored, &general).contains(&"only sent live".to_string()));
+    restored
+        .send_message(&general, "after the restore", None)
+        .unwrap();
+    assert_eq!(
+        restored.state().store.last_seq(&admin_id).unwrap(),
+        live_only.seq + 1
+    );
+    sync_all(&[&restored, &bob]).await;
+    for member in [&restored, &bob] {
+        for seq in [live_only.seq, live_only.seq + 1] {
+            assert!(!is_forked(member, &admin_id, seq), "seq {seq}");
+        }
+        let texts = texts_in(member, &general);
+        assert!(
+            texts.contains(&"only sent live".to_string()) && texts.contains(&"after the restore".to_string())
+        );
+    }
+    assert_eq!(restored.status().error, None);
 }
 
 /// Members online wait their turn by how close their key is to the
@@ -5524,6 +5597,51 @@ async fn a_look_kept_as_unreadable_applies_after_updating() {
     .unwrap();
 
     assert_eq!(updated.workspace_look().unwrap().theme.as_deref(), Some("dusk"));
+}
+
+/// A rebuild works out again what counts at each place, as it must when a
+/// later version's rules differ: an op kept with a number that isn't the
+/// next counts for nothing after it, however it was kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rebuild_works_out_again_which_ops_count() {
+    use crate::storage::VIEW_RULES_META;
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let general = channel_id(&admin, "general");
+    let next = admin.state().store.next_hybrid_number(&admin.me()).unwrap();
+    let skipping = Forger::new(&admin).numbered(next + 1).seal(Op::ChannelRename {
+        id: general.clone(),
+        name: "skipping".into(),
+    });
+    bob.state()
+        .store
+        .insert_applied(&skipping, Some(next + 1), true)
+        .unwrap();
+    bob.state().store.set_meta(VIEW_RULES_META, &[1]).unwrap();
+    bob.shutdown().await.unwrap();
+    drop(bob);
+
+    let updated = Workspace::open_with(
+        &data_dir(&root.path().join("bob")),
+        connector(&bucket),
+        Networking::Offline,
+    )
+    .await
+    .unwrap();
+
+    let names: Vec<String> = updated
+        .channels()
+        .unwrap()
+        .into_iter()
+        .map(|channel| channel.name)
+        .collect();
+    assert!(names.contains(&"general".to_string()), "{names:?}");
+    assert!(
+        updated
+            .state()
+            .store
+            .is_dropped(&admin.me(), skipping.seq)
+            .unwrap()
+    );
 }
 
 /// A member removed while on a page goes from it at once, and nothing they
@@ -6412,6 +6530,7 @@ async fn a_wrapper_with_a_changed_frozen_list_is_ignored() {
         FrozenAuthor {
             member: bob.me(),
             last_seq: 0,
+            hybrid_count: 0,
         },
     ];
     bucket
@@ -10107,6 +10226,7 @@ async fn a_newcomer_takes_no_freeze_the_device_map_doesnt_cover() {
         grant.bound_frozen.push(BoundFreeze {
             member: bobs_key,
             last_seq: bobs_last,
+            hybrid_count: 0,
             epoch,
         });
     });
@@ -11355,7 +11475,7 @@ mod fork_proof_names {
         admin.sync().await;
         carol.sync().await;
 
-        assert!(carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
+        assert!(is_forked(&carol, &bob.me(), one.seq));
     }
 
     /// Junk names, even empty ones, cost one download each, ever, also
@@ -11377,7 +11497,7 @@ mod fork_proof_names {
         store.downloads.lock().unwrap().clear();
 
         carol.sync().await;
-        assert!(carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
+        assert!(is_forked(&carol, &bob.me(), one.seq));
         let first = proof_downloads(&store, &bob);
         assert!(first <= junk + 1, "each once: {first}");
         carol.sync().await;
@@ -11445,7 +11565,7 @@ mod fork_proof_names {
                 "once, also across a restart: {path}"
             );
         }
-        assert!(!carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
+        assert!(!is_forked(&carol, &bob.me(), one.seq));
 
         // As if Carol's app were updated to read the formats they claimed.
         carol.state().store.execute_for_test(
@@ -11504,7 +11624,7 @@ mod fork_proof_names {
         admin.sync().await;
         carol.sync().await;
 
-        assert!(carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
+        assert!(is_forked(&carol, &bob.me(), one.seq));
     }
 
     /// A real proof whose downloads fail for a while (a slow link, or a
@@ -11529,7 +11649,7 @@ mod fork_proof_names {
         for _ in 0..4 {
             carol.sync().await;
         }
-        assert!(!carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
+        assert!(!is_forked(&carol, &bob.me(), one.seq));
         store.unreadable.lock().unwrap().clear();
         drop(carol);
         let carol = Workspace::open_with(
@@ -11550,7 +11670,7 @@ mod fork_proof_names {
         carol.state().store.make_fork_proof_retries_due().unwrap();
         carol.sync().await;
 
-        assert!(carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
+        assert!(is_forked(&carol, &bob.me(), one.seq));
     }
 
     /// Objects are fetched oldest first, by the bucket's clock, so junk put
@@ -11573,7 +11693,7 @@ mod fork_proof_names {
 
         carol.sync().await;
 
-        assert!(carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
+        assert!(is_forked(&carol, &bob.me(), one.seq));
     }
 
     /// Junk put before the proof that can't be downloaded costs each reader
@@ -11598,7 +11718,7 @@ mod fork_proof_names {
         store.downloads.lock().unwrap().clear();
 
         carol.sync().await;
-        assert!(!carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
+        assert!(!is_forked(&carol, &bob.me(), one.seq));
         drop(carol);
         let carol = Workspace::open_with(
             &data_dir(&root.path().join("carol")),
@@ -11609,7 +11729,7 @@ mod fork_proof_names {
         .unwrap();
         carol.sync().await;
 
-        assert!(carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
+        assert!(is_forked(&carol, &bob.me(), one.seq));
         assert_eq!(proof_downloads(&store, &bob), 1_001, "each junk name tried once");
     }
 
@@ -11625,7 +11745,7 @@ mod fork_proof_names {
             .iter()
             .enumerate()
         {
-            let hash = blake3::hash(&postcard::to_stdvec(proof).unwrap()).to_hex();
+            let hash = blake3::hash(&encode_fork_proof(&proof.0, &proof.1).unwrap()).to_hex();
             for index in 0..500 {
                 let name = format!(
                     "ops/forks/{}/{:020}/{hash}-junk-{order}-{index}",
@@ -11661,6 +11781,81 @@ mod fork_proof_names {
         assert_eq!(copies.len(), 1, "{copies:?}");
     }
 
+    /// Junk named after a proof the holder has takes none of a pass's
+    /// room, so a real proof put after it is still learned at once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn junk_named_after_a_held_proof_takes_no_room_in_a_pass() {
+        let root = tempfile::tempdir().unwrap();
+        let (_store, bucket, admin, bob, carol) = on_a_flaky_store(root.path()).await;
+        let (one, other) = two_versions(&admin, &bob);
+        carol.receive(one.clone()).unwrap();
+        carol.receive(other.clone()).unwrap();
+        let held = carol.state().store.fork_proofs().unwrap().pop().unwrap().proof;
+        let hash = blake3::hash(&held).to_hex();
+        for index in 0..1_000 {
+            let name = format!("ops/forks/{}/{:020}/{hash}-junk-{index}", bob.my_id(), one.seq);
+            bucket.put_raw(&name, b"junk".to_vec()).await.unwrap();
+        }
+        let mut forger = Forger::new(&bob);
+        forger.next_seq = one.seq + 1;
+        let general = channel_id(&admin, "general");
+        let later = |text: &str| Op::Message {
+            id: crate::ops::new_owned_id(&bob.me()),
+            channel: general.clone(),
+            text: text.into(),
+            reply_to: None,
+        };
+        let first = forger.seal(later("first"));
+        forger.next_seq = one.seq + 1;
+        let second = forger.seal(later("second"));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let proof = encode_fork_proof(&first, &second).unwrap();
+        bucket
+            .put_fork_proof(&bob.me(), one.seq + 1, proof)
+            .await
+            .unwrap();
+
+        carol.sync().await;
+
+        assert!(is_forked(&carol, &bob.me(), one.seq + 1));
+    }
+
+    /// A proof for a place more than 1,000 past what a reader holds of its
+    /// author's log isn't fetched until the log gets that close, so proofs
+    /// planted far ahead cost nothing until then.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_proof_far_ahead_of_a_log_waits_until_it_gets_close() {
+        let root = tempfile::tempdir().unwrap();
+        let (store, bucket, admin, bob, carol) = on_a_flaky_store(root.path()).await;
+        let general = channel_id(&admin, "general");
+        let held = carol.state().store.last_seq(&bob.me()).unwrap();
+        assert_eq!(held, bob.state().store.last_seq(&bob.me()).unwrap());
+        let far = held + 1_001;
+        let versions = ["one", "other"].map(|text| {
+            let mut forger = Forger::new(&bob);
+            forger.next_seq = far;
+            forger.seal(Op::Message {
+                id: crate::ops::new_owned_id(&bob.me()),
+                channel: general.clone(),
+                text: text.into(),
+                reply_to: None,
+            })
+        });
+        let proof = encode_fork_proof(&versions[0], &versions[1]).unwrap();
+        bucket.put_fork_proof(&bob.me(), far, proof).await.unwrap();
+
+        carol.sync().await;
+        assert_eq!(proof_downloads(&store, &bob), 0);
+        assert!(!is_forked(&carol, &bob.me(), far));
+
+        bob.send_message(&general, "closer", None).unwrap();
+        bob.push().await.unwrap();
+        // A pass looks at proofs before it reads the logs.
+        carol.sync().await;
+        carol.sync().await;
+        assert!(is_forked(&carol, &bob.me(), far));
+    }
+
     /// Several copies of one proof are listed; a reader downloads one.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_pass_downloads_one_copy_of_a_proof() {
@@ -11677,7 +11872,39 @@ mod fork_proof_names {
 
         carol.sync().await;
 
-        assert!(carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
+        assert!(is_forked(&carol, &bob.me(), one.seq));
+        assert_eq!(proof_downloads(&store, &bob), 1);
+    }
+
+    /// A place holding a pair is still searched, for a fork, but the
+    /// object the pair came from isn't fetched again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pair_is_downloaded_once() {
+        let root = tempfile::tempdir().unwrap();
+        let (store, _bucket, admin, bob, carol) = on_a_flaky_store(root.path()).await;
+        let general = channel_id(&admin, "general");
+        let forged = Forger::new(&bob).seal(Op::Message {
+            id: crate::ops::new_owned_id(&bob.me()),
+            channel: general.clone(),
+            text: "forged".into(),
+            reply_to: None,
+        });
+        bob.rename_channel(&general, "renamed").unwrap();
+        bob.push().await.unwrap();
+        admin.sync().await;
+        admin.receive(forged.clone()).unwrap();
+        admin.sync().await;
+        store.downloads.lock().unwrap().clear();
+
+        for _ in 0..3 {
+            carol.sync().await;
+        }
+
+        assert_eq!(
+            carol.state().store.rival(&bob.me(), forged.seq).unwrap(),
+            Some(forged),
+            "the pair was learned"
+        );
         assert_eq!(proof_downloads(&store, &bob), 1);
     }
 
@@ -11705,7 +11932,7 @@ mod fork_proof_names {
         }
         carol.sync().await;
 
-        assert!(carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
+        assert!(is_forked(&carol, &bob.me(), one.seq));
         let copies = store.keys_under(&format!("ops/forks/{}/", bob.my_id())).await;
         assert_eq!(copies.len(), 2, "{copies:?}");
     }
@@ -11754,7 +11981,7 @@ mod fork_proof_names {
         carol.sync().await;
         carol.sync().await;
 
-        assert!(carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
+        assert!(is_forked(&carol, &bob.me(), one.seq));
     }
 
     /// A pass fetches up to two of the largest segments' worth of bytes, so
@@ -11774,10 +12001,10 @@ mod fork_proof_names {
         admin.sync().await;
 
         carol.sync().await;
-        assert!(!carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
+        assert!(!is_forked(&carol, &bob.me(), one.seq));
         carol.sync().await;
 
-        assert!(carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
+        assert!(is_forked(&carol, &bob.me(), one.seq));
     }
 
     /// An object listed larger than any proof is never downloaded.
@@ -11855,14 +12082,14 @@ mod fork_proof_names {
         carol.sync().await;
         store.unreadable_once.lock().unwrap().insert(proof);
         carol.sync().await;
-        assert!(!carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
+        assert!(!is_forked(&carol, &bob.me(), one.seq));
 
         for _ in 0..2 {
             carol.state().store.make_fork_proof_retries_due().unwrap();
             carol.sync().await;
         }
 
-        assert!(carol.state().store.is_forked(&bob.me(), one.seq).unwrap());
+        assert!(is_forked(&carol, &bob.me(), one.seq));
     }
 
     /// A device keeps its proofs in the bucket even when learning from the
@@ -12828,4 +13055,992 @@ async fn a_notice_preview_keeps_what_honest_text_needs() {
     );
 
     assert_eq!(bob.open_notice(&wire).unwrap().preview, honest);
+}
+
+/// One version signed with Ed25519 alone and one signed hybrid at one place
+/// in an author's log (#315). The hybrid one counts when its number is in
+/// order, so someone who can forge Ed25519 can't block or replace a hybrid
+/// op; and numbers are dense and cut at a removal, so a removed member
+/// can't write a late op back into their log.
+mod versions_of_both_kinds {
+    use super::*;
+    use crate::{
+        membership::device_change::DeviceChange, ops::new_owned_id, storage::ProofKind,
+        sync::SIGNED_AS_THIS_DEVICE,
+    };
+
+    fn message(author: &Workspace, channel: &str, text: &str) -> Op {
+        Op::Message {
+            id: new_owned_id(&author.me()),
+            channel: channel.to_owned(),
+            text: text.into(),
+            reply_to: None,
+        }
+    }
+
+    fn rename(channel: &str, name: &str) -> Op {
+        Op::ChannelRename {
+            id: channel.to_owned(),
+            name: name.to_owned(),
+        }
+    }
+
+    fn name_of(member: &Workspace, channel: &str) -> String {
+        let channels = member.channels().unwrap();
+        channels
+            .into_iter()
+            .find(|shown| shown.id == channel)
+            .map(|shown| shown.name)
+            .unwrap()
+    }
+
+    fn texts(member: &Workspace, channel: &str) -> Vec<String> {
+        member
+            .messages(channel, None, 50)
+            .unwrap()
+            .into_iter()
+            .map(|message| message.text)
+            .collect()
+    }
+
+    async fn has_proof_in_bucket(bucket: &Bucket, author: &iroh::PublicKey, seq: u64) -> bool {
+        bucket
+            .fork_proofs()
+            .await
+            .unwrap()
+            .iter()
+            .any(|listed| listed.author == *author && listed.seq == seq)
+    }
+
+    /// Puts up a proof that `author` signed two Ed25519 versions of their op
+    /// `seq`, as someone who can forge their signature could.
+    async fn plant_fork(bucket: &Bucket, author: &Workspace, channel: &str, seq: u64) -> Vec<u8> {
+        let versions = ["one", "other"].map(|text| {
+            let mut forger = Forger::new(author);
+            forger.next_seq = seq;
+            forger.seal(message(author, channel, text))
+        });
+        let proof = encode_fork_proof(&versions[0], &versions[1]).unwrap();
+        bucket
+            .put_fork_proof(&author.me(), seq, proof.clone())
+            .await
+            .unwrap();
+        proof
+    }
+
+    /// `author`'s own envelope at `seq`.
+    fn stored(author: &Workspace, seq: u64) -> Envelope {
+        author
+            .state()
+            .store
+            .envelopes_between(&author.me(), seq, seq)
+            .unwrap()
+            .pop()
+            .unwrap()
+    }
+
+    /// Seals `op` as `author`'s at `seq` in `epoch`, numbered `number` if
+    /// it is hybrid: written back into their log.
+    fn written_back(author: &Workspace, epoch: u64, seq: u64, number: u64, op: Op) -> Envelope {
+        let mut forger = Forger::new(author).in_epoch(epoch).numbered(number);
+        forger.next_seq = seq;
+        forger.seal(op)
+    }
+
+    /// Whoever can forge Bob's Ed25519 signature gets a message to Carol
+    /// first, at the place of Bob's real rename. Every device ends with the
+    /// rename, whichever version it saw first, and the pair is shared. Bob
+    /// is told.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_forged_ed25519_op_cant_take_the_place_of_a_hybrid_one() {
+        let (_root, bucket, admin, bob, carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        let seq = bob.state().store.next_seq(&bob.me()).unwrap();
+        let forged = Forger::new(&bob).seal(message(&bob, &general, "forged"));
+        carol.receive(forged.clone()).unwrap();
+        assert_eq!(texts(&carol, &general), ["forged"]);
+
+        bob.rename_channel(&general, "renamed").unwrap();
+        bob.push().await.unwrap();
+        admin.sync().await;
+        admin.receive(forged).unwrap();
+        sync_all_with_one_warned(&[&admin, &carol], &bob).await;
+
+        for member in [&admin, &bob, &carol] {
+            assert_eq!(name_of(member, &general), "renamed");
+            assert!(texts(member, &general).is_empty());
+        }
+        assert!(has_proof_in_bucket(&bucket, &bob.me(), seq).await);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_forged_ed25519_op_cant_stop_a_device_removal() {
+        let (root, bucket, admin, bob) = admin_and_bob().await;
+        let carol = join(&admin, &root.path().join("carol"), &bucket, "Carol", false).await;
+        let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
+        sync_all(&[&admin, &bob, &carol, &phone]).await;
+        let general = channel_id(&admin, "general");
+        let removal = Forger::new(&bob).seal(Op::DeviceChange {
+            change: DeviceChange::Remove {
+                devices: vec![phone.me()],
+            },
+        });
+        let forged = Forger::new(&bob).seal(message(&bob, &general, "forged"));
+
+        carol.receive(forged.clone()).unwrap();
+        carol.receive(removal.clone()).unwrap();
+        admin.receive(removal.clone()).unwrap();
+        admin.receive(forged).unwrap();
+        sync_all(&[&admin, &carol]).await;
+
+        for member in [&admin, &carol] {
+            let kept = member.state().store.device_changes().unwrap();
+            assert!(
+                kept.iter()
+                    .any(|change| change.author == bob.me() && change.seq == removal.seq),
+                "the removal still counts"
+            );
+            assert!(texts(member, &general).is_empty());
+        }
+    }
+
+    /// A forged message too large for its kind is kept as a header alone,
+    /// with nothing to compare; the hybrid op still takes its place, and
+    /// the device that saw both whole shares the pair. Bob is told.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_forged_ed25519_op_too_large_to_keep_cant_block_a_hybrid_one() {
+        let (_root, bucket, admin, bob, carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        let seq = bob.state().store.next_seq(&bob.me()).unwrap();
+        let too_large = message(&bob, &general, &"x".repeat(300_000));
+        let forged = Forger::new(&bob).seal(too_large.clone());
+        assert!(!forged.fits_size_limit(&too_large));
+        carol.receive(forged.clone()).unwrap();
+
+        bob.rename_channel(&general, "renamed").unwrap();
+        bob.push().await.unwrap();
+        admin.sync().await;
+        admin.receive(forged).unwrap();
+        sync_all_with_one_warned(&[&admin, &carol], &bob).await;
+
+        for member in [&admin, &bob, &carol] {
+            assert_eq!(name_of(member, &general), "renamed");
+        }
+        assert!(has_proof_in_bucket(&bucket, &bob.me(), seq).await);
+    }
+
+    /// Two forged Ed25519 versions are a fork, as before, but a fork of
+    /// that kind alone: the hybrid op at their place still counts. Bob
+    /// signed neither, so he is told.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_forged_ed25519_versions_cant_block_a_hybrid_op() {
+        let (_root, _bucket, admin, bob, carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        let one = Forger::new(&bob).seal(message(&bob, &general, "one"));
+        let other = Forger::new(&bob).seal(message(&bob, &general, "other"));
+        carol.receive(one.clone()).unwrap();
+        carol.receive(other.clone()).unwrap();
+        assert!(texts(&carol, &general).is_empty());
+
+        bob.rename_channel(&general, "renamed").unwrap();
+        bob.push().await.unwrap();
+        admin.sync().await;
+        admin.receive(one).unwrap();
+        admin.receive(other).unwrap();
+        sync_all_with_one_warned(&[&admin, &carol], &bob).await;
+
+        for member in [&admin, &bob, &carol] {
+            assert_eq!(name_of(member, &general), "renamed");
+            assert!(texts(member, &general).is_empty());
+        }
+    }
+
+    /// Two Ed25519 versions at a place still leave it open to a hybrid
+    /// fork. Bob signs two at his rename's place, which Carol sees, and a
+    /// second hybrid version, which only Ada sees: Carol still fetches
+    /// Ada's proof, and the place drops everywhere.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_device_holding_an_ed25519_fork_still_learns_a_hybrid_fork_there() {
+        let (_root, _bucket, admin, bob, carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        let number = bob.state().store.next_hybrid_number(&bob.me()).unwrap();
+        bob.rename_channel(&general, "real").unwrap();
+        let seq = bob.state().store.last_seq(&bob.me()).unwrap();
+        sync_all(&[&admin, &bob, &carol]).await;
+        for text in ["one", "other"] {
+            let mut forger = Forger::new(&bob);
+            forger.next_seq = seq;
+            carol.receive(forger.seal(message(&bob, &general, text))).unwrap();
+        }
+        carol.sync().await;
+        assert_eq!(name_of(&carol, &general), "real");
+
+        let second = written_back(&bob, epoch_of(&bob), seq, number, rename(&general, "second"));
+        admin.receive(second).unwrap();
+        for _ in 0..2 {
+            sync_all(&[&admin, &carol]).await;
+        }
+
+        for member in [&admin, &carol] {
+            assert_eq!(name_of(member, &general), "general");
+        }
+    }
+
+    /// Someone who can forge Bob's Ed25519 signature puts two versions at
+    /// his next place, which Carol takes in. Bob's hybrid op there reaches
+    /// her only in the pair Ada shares; she still fetches it, so it counts,
+    /// and so does his next hybrid op.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_device_holding_an_ed25519_fork_still_learns_the_hybrid_op_there() {
+        let (_root, _bucket, admin, bob, carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        let one = Forger::new(&bob).seal(message(&bob, &general, "one"));
+        let other = Forger::new(&bob).seal(message(&bob, &general, "other"));
+        carol.receive(one.clone()).unwrap();
+        carol.receive(other).unwrap();
+        carol.sync().await;
+
+        bob.rename_channel(&general, "first").unwrap();
+        bob.rename_channel(&general, "second").unwrap();
+        admin.receive(stored(&bob, one.seq)).unwrap();
+        admin.receive(one.clone()).unwrap();
+        admin.sync().await;
+        carol.receive(stored(&bob, one.seq + 1)).unwrap();
+        for _ in 0..2 {
+            carol.sync().await;
+        }
+
+        assert_eq!(name_of(&carol, &general), "second");
+        assert!(texts(&carol, &general).is_empty());
+    }
+
+    /// Proofs of both kinds at one place: a pass that learns the Ed25519
+    /// fork first still fetches the hybrid one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn one_pass_learns_every_kind_of_fork_at_a_place() {
+        let (_root, bucket, admin, bob, carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        let number = bob.state().store.next_hybrid_number(&bob.me()).unwrap();
+        bob.rename_channel(&general, "real").unwrap();
+        let seq = bob.state().store.last_seq(&bob.me()).unwrap();
+        sync_all(&[&admin, &bob, &carol]).await;
+        let ed25519_versions = ["one", "other"].map(|text| {
+            let mut forger = Forger::new(&bob);
+            forger.next_seq = seq;
+            forger.seal(message(&bob, &general, text))
+        });
+        let second = written_back(&bob, epoch_of(&bob), seq, number, rename(&general, "second"));
+        for (first, other) in [
+            (&ed25519_versions[0], &ed25519_versions[1]),
+            (&stored(&bob, seq), &second),
+        ] {
+            let proof = encode_fork_proof(first, other).unwrap();
+            bucket.put_fork_proof(&bob.me(), seq, proof).await.unwrap();
+            // Fetched oldest first, by the time the bucket gives each.
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        carol.sync().await;
+
+        assert_eq!(name_of(&carol, &general), "general");
+    }
+
+    /// Someone who can forge Bob's Ed25519 signature plants forks at his
+    /// next places. His writes go on, public and private: what lands on a
+    /// forked place drops on every device, the next ones count.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_forged_fork_at_our_next_place_doesnt_stop_us_writing() {
+        let (_root, bucket, admin, bob, carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        let plans = bob.create_private_channel("plans", &[carol.my_id()]).unwrap();
+        sync_all(&[&admin, &bob, &carol]).await;
+
+        for (channel, texts) in [
+            (&general, ["dropped", "counted"]),
+            (&plans, ["dropped too", "counted too"]),
+        ] {
+            let next = bob.state().store.next_seq(&bob.me()).unwrap();
+            plant_fork(&bucket, &bob, &general, next).await;
+            bob.sync().await;
+            let [dropped, counted] = texts;
+            bob.set_draft(channel, dropped).unwrap();
+            bob.send_message(channel, dropped, None).unwrap();
+            let drafts: Vec<_> = bob
+                .drafts()
+                .unwrap()
+                .into_iter()
+                .map(|draft| draft.text)
+                .collect();
+            assert_eq!(drafts, [dropped], "the draft of what didn't count stays");
+            bob.send_message(channel, counted, None).unwrap();
+        }
+        bob.sync().await;
+        assert_eq!(bob.status().error.as_deref(), Some(SIGNED_AS_THIS_DEVICE));
+        sync_all(&[&admin, &carol]).await;
+
+        for member in [&admin, &bob, &carol] {
+            assert_eq!(texts(member, &general), ["counted"]);
+        }
+        for member in [&bob, &carol] {
+            assert_eq!(texts(member, &plans), ["counted too"]);
+        }
+    }
+
+    /// A hybrid op Bob writes on a forged fork at his next place counts,
+    /// on his own device at once too.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn our_hybrid_op_on_a_forged_fork_counts_at_once() {
+        let (_root, bucket, admin, bob, carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        let next = bob.state().store.next_seq(&bob.me()).unwrap();
+        plant_fork(&bucket, &bob, &general, next).await;
+        bob.sync().await;
+
+        bob.rename_channel(&general, "renamed").unwrap();
+
+        assert_eq!(name_of(&bob, &general), "renamed");
+        bob.push().await.unwrap();
+        sync_all(&[&admin, &carol]).await;
+        for member in [&admin, &carol] {
+            assert_eq!(name_of(member, &general), "renamed");
+        }
+    }
+
+    /// One pass learns a fork ahead of Bob's log, which changes nothing
+    /// yet, and then one at his message: the message still drops.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn forks_learned_in_one_pass_settle_from_the_earliest() {
+        let (_root, bucket, admin, bob, carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        bob.send_message(&general, "hello", None).unwrap();
+        let seq = bob.state().store.last_seq(&bob.me()).unwrap();
+        sync_all(&[&admin, &bob, &carol]).await;
+        assert_eq!(texts(&carol, &general), ["hello"]);
+
+        plant_fork(&bucket, &bob, &general, seq + 5).await;
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        plant_fork(&bucket, &bob, &general, seq).await;
+        carol.sync().await;
+
+        assert!(texts(&carol, &general).is_empty());
+    }
+
+    /// A fork at one of Bob's places shows someone signing as his device,
+    /// as it signs one version of each op: his app says so, also after a
+    /// restart.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_fork_at_a_members_own_place_warns_for_good() {
+        let (root, bucket, admin, bob, _carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        bob.send_message(&general, "mine", None).unwrap();
+        let mine = bob.state().store.last_seq(&bob.me()).unwrap();
+        let mut forger = Forger::new(&bob);
+        forger.next_seq = mine;
+        bob.receive(forger.seal(message(&bob, &general, "against mine")))
+            .unwrap();
+        bob.sync().await;
+        assert!(is_forked(&bob, &bob.me(), mine));
+        assert_eq!(bob.status().error.as_deref(), Some(SIGNED_AS_THIS_DEVICE));
+
+        drop(bob);
+        let bob = Workspace::open_with(
+            &data_dir(&root.path().join("bob")),
+            connector(&bucket),
+            Networking::Offline,
+        )
+        .await
+        .unwrap();
+        bob.sync().await;
+        assert_eq!(bob.status().error.as_deref(), Some(SIGNED_AS_THIS_DEVICE));
+    }
+
+    /// A forged Ed25519 version that reaches Bob beside his rename is kept
+    /// as its rival, and tells him someone signed as his device.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_forged_version_beside_a_members_hybrid_op_warns_them() {
+        let (_root, _bucket, admin, bob, _carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        bob.rename_channel(&general, "renamed").unwrap();
+        let place = bob.state().store.last_seq(&bob.me()).unwrap();
+        let mut forger = Forger::new(&bob);
+        forger.next_seq = place;
+
+        bob.receive(forger.seal(message(&bob, &general, "forged")))
+            .unwrap();
+        bob.sync().await;
+
+        let rival = bob.state().store.rival(&bob.me(), place);
+        assert!(rival.unwrap().is_some());
+        assert_eq!(name_of(&bob, &general), "renamed");
+        assert_eq!(bob.status().error.as_deref(), Some(SIGNED_AS_THIS_DEVICE));
+    }
+
+    /// A restore that lost ops can make the admin's device sign a second
+    /// version, so a fork against a version it holds doesn't warn it; one
+    /// at a place it hasn't written does.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_admin_is_warned_only_of_forks_without_its_version() {
+        let (_root, bucket, admin, _bob, _carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        admin.send_message(&general, "mine", None).unwrap();
+        let mine = admin.state().store.last_seq(&admin.me()).unwrap();
+        let mut forger = Forger::new(&admin);
+        forger.next_seq = mine;
+        admin
+            .receive(forger.seal(message(&admin, &general, "against mine")))
+            .unwrap();
+        admin.sync().await;
+        assert!(is_forked(&admin, &admin.me(), mine));
+        assert_eq!(admin.status().error, None);
+
+        plant_fork(&bucket, &admin, &general, mine + 1).await;
+        admin.sync().await;
+
+        assert_eq!(admin.status().error.as_deref(), Some(SIGNED_AS_THIS_DEVICE));
+    }
+
+    /// An op signed as Bob at a place he hasn't written was signed by
+    /// someone else: his device refuses it and says so. Junk under his name
+    /// proves nothing, so it is refused quietly.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_op_signed_as_this_device_that_it_never_wrote_is_refused() {
+        let (_root, _bucket, admin, bob, _carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        let next = bob.state().store.next_seq(&bob.me()).unwrap();
+        let forged = Forger::new(&bob).seal(message(&bob, &general, "forged"));
+        assert_eq!(forged.seq, next);
+        let mut junk = forged.clone();
+        junk.ciphertext[0] ^= 1;
+
+        assert!(bob.receive(junk).is_err());
+        bob.sync().await;
+        assert_eq!(bob.status().error, None, "junk proves nothing");
+        assert!(bob.receive(forged).is_err());
+        bob.sync().await;
+
+        assert_eq!(bob.status().error.as_deref(), Some(SIGNED_AS_THIS_DEVICE));
+        assert!(texts(&bob, &general).is_empty());
+        bob.send_message(&general, "real", None).unwrap();
+        assert_eq!(bob.state().store.last_seq(&bob.me()).unwrap(), next);
+    }
+
+    /// Only a restored admin takes in ops of its own it never wrote: one
+    /// never restored wrote every op of its own, like any other device.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_admin_never_restored_refuses_an_op_of_its_own_it_never_wrote() {
+        let (_root, _bucket, admin, _bob, _carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        let forged = Forger::new(&admin).seal(message(&admin, &general, "forged"));
+
+        assert!(admin.receive(forged).is_err());
+        admin.sync().await;
+
+        assert_eq!(admin.status().error.as_deref(), Some(SIGNED_AS_THIS_DEVICE));
+        assert!(!texts(&admin, &general).contains(&"forged".to_string()));
+    }
+
+    /// A restored admin takes in only validly signed ops of its own that it
+    /// never wrote: junk under its name is still refused quietly, and its
+    /// next op takes that place.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn junk_under_a_restored_admins_name_is_still_refused() {
+        let (root, bucket, admin, _bob) = admin_and_bob().await;
+        let kit = admin.recovery_kit().await.unwrap();
+        let general = channel_id(&admin, "general");
+        drop(admin);
+        let restored = Workspace::restore_with(
+            &data_dir(&root.path().join("ada-new-laptop")),
+            &kit,
+            connector(&bucket),
+            Networking::Offline,
+        )
+        .await
+        .unwrap();
+        let next = restored.state().store.next_seq(&restored.me()).unwrap();
+        let mut junk = Forger::new(&restored).seal(message(&restored, &general, "junk"));
+        junk.ciphertext[0] ^= 1;
+
+        assert!(restored.receive(junk).is_err());
+        restored.sync().await;
+
+        assert_eq!(restored.status().error, None);
+        restored.send_message(&general, "real", None).unwrap();
+        assert_eq!(restored.state().store.last_seq(&restored.me()).unwrap(), next);
+    }
+
+    /// Someone puts a real proof of a fork at Bob's rename's place under a
+    /// name taken from a proof at another place, which every device holds.
+    /// A name counts only at its own place, so every device still learns
+    /// the fork.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_real_proof_named_after_a_held_one_still_reaches_every_device() {
+        let (_root, bucket, admin, bob, carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        bob.send_message(&general, "hello", None).unwrap();
+        let held_at = bob.state().store.last_seq(&bob.me()).unwrap();
+        let number = bob.state().store.next_hybrid_number(&bob.me()).unwrap();
+        bob.rename_channel(&general, "renamed").unwrap();
+        let place = bob.state().store.last_seq(&bob.me()).unwrap();
+        bob.push().await.unwrap();
+        let held = plant_fork(&bucket, &bob, &general, held_at).await;
+        sync_all(&[&admin, &carol]).await;
+        for member in [&admin, &carol] {
+            assert!(is_forked(member, &bob.me(), held_at));
+            assert_eq!(name_of(member, &general), "renamed");
+        }
+
+        let other = written_back(&bob, epoch_of(&bob), place, number, rename(&general, "other"));
+        let proof = encode_fork_proof(&stored(&bob, place), &other).unwrap();
+        let name = format!(
+            "ops/forks/{}/{place:020}/{}-chosen",
+            bob.my_id(),
+            blake3::hash(&held).to_hex()
+        );
+        bucket.put_raw(&name, proof).await.unwrap();
+        sync_all(&[&admin, &carol]).await;
+
+        for member in [&admin, &carol] {
+            let is_forked_there = member
+                .state()
+                .store
+                .has_proof(&bob.me(), place, ProofKind::Hybrid);
+            assert!(is_forked_there.unwrap());
+            assert_eq!(name_of(member, &general), "general");
+        }
+    }
+
+    /// Ada holds proofs at Bob's rename's place when a real proof of a fork
+    /// there goes up named after one of them, so she passes it over. Carol,
+    /// who holds none there, learns the fork from it and, as it isn't named
+    /// after what it holds, puts up a copy of her own: Ada learns it too.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_device_learning_from_a_misnamed_proof_puts_up_its_own_copy() {
+        let (_root, bucket, admin, bob, carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        let number = bob.state().store.next_hybrid_number(&bob.me()).unwrap();
+        bob.rename_channel(&general, "renamed").unwrap();
+        let place = bob.state().store.last_seq(&bob.me()).unwrap();
+        sync_all(&[&admin, &bob, &carol]).await;
+        for text in ["one", "other"] {
+            let mut forger = Forger::new(&bob);
+            forger.next_seq = place;
+            admin.receive(forger.seal(message(&bob, &general, text))).unwrap();
+        }
+        let held = admin
+            .state()
+            .store
+            .fork_proofs()
+            .unwrap()
+            .into_iter()
+            .find(|fork| fork.kind == ProofKind::Ed25519)
+            .unwrap();
+
+        let other = written_back(&bob, epoch_of(&bob), place, number, rename(&general, "other"));
+        let proof = encode_fork_proof(&stored(&bob, place), &other).unwrap();
+        let name = format!(
+            "ops/forks/{}/{place:020}/{}-chosen",
+            bob.my_id(),
+            held.name_hashes[0]
+        );
+        bucket.put_raw(&name, proof).await.unwrap();
+        sync_all(&[&carol, &admin]).await;
+
+        for member in [&admin, &carol] {
+            let is_forked_there = member
+                .state()
+                .store
+                .has_proof(&bob.me(), place, ProofKind::Hybrid);
+            assert!(is_forked_there.unwrap());
+            assert_eq!(name_of(member, &general), "general");
+        }
+    }
+
+    /// Someone writes another proof of the same fork, of the same size,
+    /// over Carol's copy. Named after her proof, it no longer holds it, so
+    /// she puts up a new copy.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_copy_rewritten_with_another_proof_goes_up_again() {
+        let (_root, bucket, admin, bob, carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        bob.send_message(&general, "hello", None).unwrap();
+        let seq = bob.state().store.last_seq(&bob.me()).unwrap();
+        sync_all(&[&admin, &bob, &carol]).await;
+        let held = plant_fork(&bucket, &bob, &general, seq).await;
+        carol.sync().await;
+        let copy = carol
+            .state()
+            .store
+            .fork_proof_copy(&bob.me(), seq, ProofKind::Ed25519);
+        let (path, _) = copy.unwrap().unwrap();
+
+        let versions = ["two", "fifth"].map(|text| {
+            let mut forger = Forger::new(&bob);
+            forger.next_seq = seq;
+            forger.seal(message(&bob, &general, text))
+        });
+        let another = encode_fork_proof(&versions[0], &versions[1]).unwrap();
+        assert_eq!(another.len(), held.len());
+        bucket.put_raw(&path, another).await.unwrap();
+        carol.sync().await;
+
+        let copy = carol
+            .state()
+            .store
+            .fork_proof_copy(&bob.me(), seq, ProofKind::Ed25519);
+        let (new_path, _) = copy.unwrap().unwrap();
+        assert_ne!(new_path, path);
+        let named_after = blake3::hash(&held).to_hex().to_string();
+        assert!(new_path.rsplit('/').next().unwrap().starts_with(&named_after));
+    }
+
+    /// Carol learns two pairs in one pass, and keeping the first's version
+    /// fails: the second's version is still kept, and the failure shows.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pair_that_fails_doesnt_lose_the_next_ones_version() {
+        let (_root, bucket, admin, bob, carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        let mut places = Vec::new();
+        for name in ["one", "two"] {
+            bob.rename_channel(&general, name).unwrap();
+            places.push(bob.state().store.last_seq(&bob.me()).unwrap());
+        }
+        sync_all(&[&admin, &bob, &carol]).await;
+        for &place in &places {
+            let mut forger = Forger::new(&bob);
+            forger.next_seq = place;
+            let forged = forger.seal(message(&bob, &general, "forged"));
+            let proof = encode_fork_proof(&forged, &stored(&bob, place)).unwrap();
+            bucket.put_fork_proof(&bob.me(), place, proof).await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        carol.state().store.execute_for_test(&format!(
+            "CREATE TRIGGER fail_keeping_a_rival BEFORE UPDATE OF rival ON ops WHEN NEW.seq = {}
+             BEGIN SELECT RAISE(ABORT, 'a simulated full disk'); END;",
+            places[0]
+        ));
+
+        carol.sync().await;
+
+        assert!(carol.status().error.is_some());
+        let rival = carol.state().store.rival(&bob.me(), places[1]);
+        assert!(rival.unwrap().is_some());
+    }
+
+    /// Keeping a pair's version fails once: the next pass fetches the pair
+    /// again and keeps it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pair_that_fails_is_taken_in_at_the_next_pass() {
+        let (_root, bucket, admin, bob, carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        bob.rename_channel(&general, "renamed").unwrap();
+        let place = bob.state().store.last_seq(&bob.me()).unwrap();
+        sync_all(&[&admin, &bob, &carol]).await;
+        let mut forger = Forger::new(&bob);
+        forger.next_seq = place;
+        let forged = forger.seal(message(&bob, &general, "forged"));
+        let proof = encode_fork_proof(&forged, &stored(&bob, place)).unwrap();
+        bucket.put_fork_proof(&bob.me(), place, proof).await.unwrap();
+        carol.state().store.execute_for_test(
+            "CREATE TRIGGER fail_keeping_a_rival BEFORE UPDATE OF rival ON ops
+             BEGIN SELECT RAISE(ABORT, 'a simulated full disk'); END;",
+        );
+        carol.sync().await;
+        assert!(carol.status().error.is_some());
+        assert!(carol.state().store.rival(&bob.me(), place).unwrap().is_none());
+
+        carol
+            .state()
+            .store
+            .execute_for_test("DROP TRIGGER fail_keeping_a_rival");
+        carol.sync().await;
+
+        assert_eq!(carol.status().error, None);
+        assert!(carol.state().store.rival(&bob.me(), place).unwrap().is_some());
+    }
+
+    /// Carol's pass fails after fetching a proof, before recording it: the
+    /// object isn't taken as settled, so the next pass learns the fork.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pass_cut_short_after_fetching_a_proof_fetches_it_again() {
+        let (_root, bucket, admin, bob, carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        bob.send_message(&general, "hello", None).unwrap();
+        let seq = bob.state().store.last_seq(&bob.me()).unwrap();
+        sync_all(&[&admin, &bob, &carol]).await;
+        plant_fork(&bucket, &bob, &general, seq).await;
+        carol.state().store.execute_for_test(
+            "CREATE TRIGGER fail_recording_a_fork BEFORE INSERT ON forks
+             BEGIN SELECT RAISE(ABORT, 'a simulated full disk'); END;",
+        );
+        carol.sync().await;
+        assert!(carol.status().error.is_some());
+        assert!(!is_forked(&carol, &bob.me(), seq));
+
+        carol
+            .state()
+            .store
+            .execute_for_test("DROP TRIGGER fail_recording_a_fork");
+        carol.sync().await;
+
+        assert!(is_forked(&carol, &bob.me(), seq));
+        assert!(texts(&carol, &general).is_empty());
+    }
+
+    /// Rows Carol writes taking in `renames` renames of Bob's, each with a
+    /// forged Ed25519 version beside it that she learns of first.
+    async fn row_writes_taking_in_paired_renames(renames: u64) -> usize {
+        let (_root, bucket, admin, bob, carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        let first = bob.state().store.last_seq(&bob.me()).unwrap() + 1;
+        for index in 0..renames {
+            bob.rename_channel(&general, &format!("name-{index}")).unwrap();
+        }
+        bob.sync().await;
+        for seq in first..first + renames {
+            let mut forger = Forger::new(&bob);
+            forger.next_seq = seq;
+            let forged = forger.seal(message(&bob, &general, "forged"));
+            let proof = encode_fork_proof(&forged, &stored(&bob, seq)).unwrap();
+            bucket.put_fork_proof(&bob.me(), seq, proof).await.unwrap();
+        }
+
+        let writes = carol.state().store.count_row_writes();
+        carol.sync().await;
+
+        assert_eq!(name_of(&carol, &general), format!("name-{}", renames - 1));
+        assert!(carol.state().store.rival(&bob.me(), first).unwrap().is_some());
+        writes.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Each op settles from its own place, so a log twice as long takes
+    /// about twice the work, however many pairs arrived before their ops.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn taking_in_ops_after_their_pairs_stays_linear() {
+        let shorter = row_writes_taking_in_paired_renames(30).await;
+        let longer = row_writes_taking_in_paired_renames(60).await;
+
+        assert!(
+            longer <= 2 * shorter + shorter / 10,
+            "{shorter} row writes for 30 ops, {longer} for 60"
+        );
+    }
+
+    /// Two pairs at one place, each with another forged Ed25519 version: a
+    /// device that took in the first still takes in the second's version,
+    /// so it learns that Ed25519 fork too.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_second_pair_at_a_place_still_brings_its_version() {
+        let (_root, bucket, admin, bob, carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        bob.rename_channel(&general, "renamed").unwrap();
+        let seq = bob.state().store.last_seq(&bob.me()).unwrap();
+        sync_all(&[&admin, &bob, &carol]).await;
+        let real = stored(&bob, seq);
+        for text in ["one", "other"] {
+            let mut forger = Forger::new(&bob);
+            forger.next_seq = seq;
+            let forged = forger.seal(message(&bob, &general, text));
+            let proof = encode_fork_proof(&forged, &real).unwrap();
+            bucket.put_fork_proof(&bob.me(), seq, proof).await.unwrap();
+            carol.sync().await;
+        }
+
+        assert!(is_forked(&carol, &bob.me(), seq));
+        assert_eq!(name_of(&carol, &general), "renamed");
+    }
+
+    /// Ada's lost device renamed twice, seen by Bob alone. Her restored
+    /// device, reading her log back, found a forged Ed25519 op at the first
+    /// rename's place, and another that beat the second, which waits beside
+    /// it. It numbers past the second, so its own rename takes no number
+    /// twice: it counts for Bob at once, and for itself once the pairs Bob
+    /// shares arrive.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_restored_device_whose_op_is_hidden_doesnt_reuse_its_number() {
+        let (root, bucket, admin, bob) = admin_and_bob().await;
+        let kit = admin.recovery_kit().await.unwrap();
+        let general = channel_id(&admin, "general");
+        sync_all(&[&admin, &bob]).await;
+        let mut forger = Forger::new(&admin);
+        let forged = forger.seal(message(&admin, &general, "forged"));
+        let forged_later = forger.seal(message(&admin, &general, "forged later"));
+        admin.rename_channel(&general, "real").unwrap();
+        admin.rename_channel(&general, "later").unwrap();
+        let later = stored(&admin, forged.seq + 1);
+        bob.receive(stored(&admin, forged.seq)).unwrap();
+        bob.receive(later.clone()).unwrap();
+        bob.receive(forged.clone()).unwrap();
+        drop(admin);
+
+        let restored = Workspace::restore_without_catching_up(
+            &data_dir(&root.path().join("ada-new-laptop")),
+            &kit,
+            connector(&bucket),
+            Networking::Offline,
+        )
+        .await
+        .unwrap();
+        restored.receive(forged).unwrap();
+        restored.receive(forged_later).unwrap();
+        restored.receive(later).unwrap();
+        // The first pass reads its log back, applying what waited after it;
+        // the next finishes catching up.
+        for _ in 0..2 {
+            restored.sync().await;
+        }
+        assert!(!restored.state().store.is_catching_up().unwrap());
+        restored.rename_channel(&general, "after").unwrap();
+        assert_eq!(name_of(&restored, &general), "general", "not yet counted here");
+        for _ in 0..2 {
+            sync_all(&[&restored, &bob]).await;
+        }
+
+        for member in [&restored, &bob] {
+            assert_eq!(name_of(member, &general), "after");
+        }
+    }
+
+    /// Hybrid numbers count only in order: one past the next is void, and
+    /// the author's later ops aren't held up.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hybrid_op_numbered_past_the_next_counts_for_nothing() {
+        let (_root, _bucket, admin, bob, carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        let next = bob.state().store.next_hybrid_number(&bob.me()).unwrap();
+        let mut forger = Forger::new(&bob).numbered(next + 1);
+        let skipping = forger.seal(rename(&general, "skipping"));
+        let after = forger.seal(message(&bob, &general, "after"));
+
+        carol.receive(skipping).unwrap();
+        carol.receive(after).unwrap();
+
+        assert_eq!(name_of(&carol, &general), "general");
+        assert_eq!(texts(&carol, &general), ["after"]);
+    }
+
+    /// Bob, removed, writes a rename back into the place of his last
+    /// message, numbered next. Carol counts it until she follows the
+    /// removal, whose count it is past; then the message counts again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_late_hybrid_op_stops_counting_once_the_removal_is_followed() {
+        let (_root, _bucket, admin, bob, carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        bob.send_message(&general, "before the removal", None).unwrap();
+        let seq = bob.state().store.last_seq(&bob.me()).unwrap();
+        let next = bob.state().store.next_hybrid_number(&bob.me()).unwrap();
+        let epoch = epoch_of(&bob);
+        sync_all(&[&admin, &bob, &carol]).await;
+        admin.remove_member(&bob.my_id()).await.unwrap();
+        let late = written_back(&bob, epoch, seq, next, rename(&general, "late"));
+
+        carol.receive(late.clone()).unwrap();
+        assert_eq!(name_of(&carol, &general), "late");
+        assert!(texts(&carol, &general).is_empty());
+
+        carol.sync().await;
+        assert_eq!(name_of(&carol, &general), "general");
+        assert_eq!(texts(&carol, &general), ["before the removal"]);
+        admin.receive(late).unwrap();
+        sync_all(&[&admin, &carol]).await;
+        for member in [&admin, &carol] {
+            assert_eq!(name_of(member, &general), "general");
+            assert_eq!(texts(member, &general), ["before the removal"]);
+        }
+    }
+
+    /// Bob, removed, writes a rename back into his message's place with the
+    /// number of his real rename after it, and shares the pair: a number
+    /// taken twice, so neither place counts on any device.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_removed_member_reusing_a_number_drops_both_places() {
+        let (_root, bucket, admin, bob, carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        bob.send_message(&general, "message", None).unwrap();
+        let message_seq = bob.state().store.last_seq(&bob.me()).unwrap();
+        let number = bob.state().store.next_hybrid_number(&bob.me()).unwrap();
+        bob.rename_channel(&general, "real").unwrap();
+        let epoch = epoch_of(&bob);
+        sync_all(&[&admin, &bob, &carol]).await;
+        admin.remove_member(&bob.my_id()).await.unwrap();
+        sync_all(&[&admin, &carol]).await;
+        let late = written_back(&bob, epoch, message_seq, number, rename(&general, "late"));
+
+        let proof = encode_fork_proof(&late, &stored(&bob, message_seq)).unwrap();
+        bucket
+            .put_fork_proof(&bob.me(), message_seq, proof)
+            .await
+            .unwrap();
+        carol.receive(late).unwrap();
+        sync_all(&[&admin, &carol]).await;
+
+        for member in [&admin, &carol] {
+            assert_eq!(name_of(member, &general), "general");
+            assert!(texts(member, &general).is_empty());
+        }
+    }
+
+    /// A member still in the workspace gains nothing by writing an op back
+    /// either: its number is taken by the op after it, so both drop, and
+    /// their later ops count. Their device, which never signed it, says so.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_member_writing_back_a_hybrid_op_forks_their_log() {
+        let (_root, _bucket, admin, bob, carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        bob.send_message(&general, "message", None).unwrap();
+        let message_seq = bob.state().store.last_seq(&bob.me()).unwrap();
+        let number = bob.state().store.next_hybrid_number(&bob.me()).unwrap();
+        bob.rename_channel(&general, "real").unwrap();
+        sync_all(&[&admin, &bob, &carol]).await;
+        let late = written_back(
+            &bob,
+            epoch_of(&bob),
+            message_seq,
+            number,
+            rename(&general, "late"),
+        );
+
+        carol.receive(late).unwrap();
+        sync_all_with_one_warned(&[&admin, &carol], &bob).await;
+        bob.rename_channel(&general, "next").unwrap();
+        bob.send_message(&general, "after", None).unwrap();
+        sync_all_with_one_warned(&[&admin, &carol], &bob).await;
+
+        for member in [&admin, &bob, &carol] {
+            assert_eq!(name_of(member, &general), "next");
+            assert_eq!(texts(member, &general), ["after"]);
+        }
+    }
+
+    /// Bob, removed, signs a second version of his real rename, so that
+    /// place is forked and no single version there holds its number, then
+    /// writes a rename back into his message's place with that number. In
+    /// a frozen log with such a fork, a place holding versions of both
+    /// kinds drops both.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_removed_member_cant_hide_a_number_by_forking_its_place() {
+        let (_root, bucket, admin, bob, carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        bob.send_message(&general, "message", None).unwrap();
+        let message_seq = bob.state().store.last_seq(&bob.me()).unwrap();
+        let number = bob.state().store.next_hybrid_number(&bob.me()).unwrap();
+        bob.rename_channel(&general, "real").unwrap();
+        let rename_seq = bob.state().store.last_seq(&bob.me()).unwrap();
+        let epoch = epoch_of(&bob);
+        sync_all(&[&admin, &bob, &carol]).await;
+        admin.remove_member(&bob.my_id()).await.unwrap();
+        sync_all(&[&admin, &carol]).await;
+        let second = written_back(&bob, epoch, rename_seq, number, rename(&general, "second"));
+        let late = written_back(&bob, epoch, message_seq, number, rename(&general, "late"));
+
+        for (version, seq) in [(&second, rename_seq), (&late, message_seq)] {
+            let proof = encode_fork_proof(version, &stored(&bob, seq)).unwrap();
+            bucket.put_fork_proof(&bob.me(), seq, proof).await.unwrap();
+        }
+        sync_all(&[&admin, &carol]).await;
+
+        for member in [&admin, &carol] {
+            assert_eq!(name_of(member, &general), "general");
+            assert!(texts(member, &general).is_empty());
+        }
+    }
 }

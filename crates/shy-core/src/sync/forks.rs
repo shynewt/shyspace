@@ -1,26 +1,29 @@
 //! Forked logs (#109): an author who signs two different versions of one op
 //! could show each to different people. When both versions reach a device,
-//! it records the fork, and neither version counts there; each sync pass
-//! shares the proof through the bucket, so every device ends up the same.
-//! Only the author's key can make a proof: the versions must differ in what
-//! the author signed, not just in their encryption, which anyone holding the
+//! it records the proof; each sync pass shares it through the bucket, so
+//! every device ends up the same. Two versions of one signature kind are a
+//! fork. One signed with Ed25519 alone and one signed hybrid are kept side
+//! by side, and `storage::slots` chooses which counts: someone who can forge
+//! Ed25519 must not be able to block a hybrid op by forking it. Only the
+//! author's keys can make a proof: the versions must differ in what the
+//! author signed, not just in their encryption, which anyone holding the
 //! epoch key could redo.
 
 use std::collections::{HashMap, HashSet};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use bytes::Bytes;
 use iroh::PublicKey;
 use tracing::warn;
 
 pub(crate) use self::proof::encode_fork_proof;
 use self::proof::{ForkProof, Read};
-use super::receive::{AuthorKey, MAX_PENDING_EPOCHS_AHEAD, author_epoch_key};
+use super::receive::{AuthorKey, MAX_PENDING_EPOCHS_AHEAD, author_epoch_key, park, verify};
 use crate::{
-    crypto,
-    ops::{Envelope, now_ms},
-    storage::{CheckedFork, NewerClaim},
-    transport::bucket::{ListedProof, MAX_FORK_PROOF_BYTES},
+    crypto::{self, SignedContent, Unreadable},
+    ops::{Envelope, MAX_PAGE_UPDATE_BYTES, SignatureKind, now_ms},
+    storage::{CheckedFork, NewerClaim, ProofKind, Store, Version},
+    transport::bucket::{ListedProof, MAX_FORK_PROOF_BYTES, fork_proof_name_hash},
     views::Change,
     workspace::{State, Workspace},
 };
@@ -37,6 +40,14 @@ mod proof;
 const PROOF_FETCHES_PER_PASS: usize = 1_000;
 const PROOF_BYTES_PER_PASS: u64 = MAX_FORK_PROOF_BYTES;
 
+/// Proof objects for a place further than this past the highest seq we
+/// hold of its author wait, unfetched, until our copy of that log gets
+/// this close: anyone who can forge Ed25519 could plant proofs at every
+/// place ahead.
+const PROOF_LEAD: u64 = 1_000;
+
+pub(crate) const SIGNED_AS_THIS_DEVICE: &str = "Someone signed a change as this device that it never made. Messages you sent may not have arrived: check, and send again any that are missing. Membership and key changes are still safe.";
+
 enum Fetched {
     Bytes(Bytes),
     Gone,
@@ -44,12 +55,21 @@ enum Fetched {
 }
 
 enum Verdict {
-    Forked,
+    /// Two different versions, both signed by the author.
+    Proved(ProofKind),
     /// The same op twice, or not a proof at all.
     Refused(String),
     /// It needs this epoch's key, which hasn't arrived yet.
     NotYet(u64),
     /// A newer version wrote it, or an op in it: nothing can be checked.
+    Newer(NewerClaim),
+}
+
+/// What one version of an op shows once looked at.
+enum Look {
+    Signed(SignedContent),
+    Refused(String),
+    NotYet(u64),
     Newer(NewerClaim),
 }
 
@@ -64,36 +84,174 @@ pub(super) enum SecondLook {
 
 impl Workspace {
     /// Looks at another copy of an op whose place in its author's log is
-    /// already filled.
+    /// already filled: the same op again, a fork, or a version of the other
+    /// signature kind, kept beside the one there.
     pub(super) fn check_for_fork(&self, state: &State, envelope: &Envelope) -> Result<SecondLook> {
         let (author, seq) = (envelope.author, envelope.seq);
-        if state.store.is_forked(&author, seq)? {
+        // Nothing counts there any more, whatever else comes.
+        if state.store.has_proof(&author, seq, ProofKind::Hybrid)? {
             return Ok(SecondLook::Settled(Vec::new()));
         }
-        let Some(stored) = state.store.applied_envelope(&author, seq)? else {
+        let versions = state.store.versions_at(&author, seq)?;
+        // The usual case is the same op again.
+        if versions.is_empty() || versions.iter().any(|version| version.envelope == *envelope) {
             return Ok(SecondLook::Settled(Vec::new()));
+        }
+        let refused = |reason: String| {
+            Ok(SecondLook::Refused(format!(
+                "another copy of {author}'s op {seq}: {reason}"
+            )))
         };
-        // The usual case is the same op again. One refused for its size (or
-        // junk too big to keep) has only its header: nothing to compare.
-        if stored == *envelope || stored.ciphertext.is_empty() {
+        // The new copy is looked at first, so junk fails before a stored op
+        // (as large as an op gets, and signed hybrid maybe) is opened.
+        let kind = match look_at(state, envelope)? {
+            Look::Signed(content) => content.signature_kind(),
+            Look::Refused(reason) => return refused(reason),
+            Look::NotYet(_) => return Ok(SecondLook::NotYet),
+            Look::Newer(_) => return refused("in a newer format: only a hint".into()),
+        };
+        let Some(same_kind) = versions.iter().find(|version| version.signature_kind() == kind) else {
+            return self.keep_rival(state, envelope, &versions[0]);
+        };
+        // One refused for its size (or junk too big to keep) has only its
+        // header: nothing to compare.
+        if same_kind.envelope.ciphertext.is_empty() || state.store.has_proof(&author, seq, fork_of(kind))? {
             return Ok(SecondLook::Settled(Vec::new()));
         }
-        // The new copy is judged first, so junk fails before the stored op
-        // (as large as an op gets, and signed hybrid maybe) is opened.
-        let proof = encode_fork_proof(envelope, &stored)?;
+        let proof = encode_fork_proof(envelope, &same_kind.envelope)?;
         match judge(state, &author, seq, &proof)? {
-            Verdict::Forked => {
-                let fork = CheckedFork { author, seq, proof };
+            Verdict::Proved(kind) => {
+                let fork = checked_fork(author, seq, kind, proof)?;
                 Ok(SecondLook::Settled(self.record_forks(state, &[fork])?))
             }
-            Verdict::Refused(reason) => Ok(SecondLook::Refused(format!(
-                "another copy of {author}'s op {seq}: {reason}"
-            ))),
+            Verdict::Refused(reason) => refused(reason),
             Verdict::NotYet(_) => Ok(SecondLook::NotYet),
-            Verdict::Newer(_) => Ok(SecondLook::Refused(format!(
-                "another copy of {author}'s op {seq}, in a newer format: only a hint"
-            ))),
+            Verdict::Newer(_) => refused("in a newer format: only a hint".into()),
         }
+    }
+
+    /// Whether a copy of an op at a filled place adds nothing to what we
+    /// hold there: a version we keep, in the same bytes or signing the same
+    /// thing (anyone with the epoch key can encrypt an op again), or one of
+    /// a kind there's nothing left to compare with: only a header kept, or
+    /// already proved forked.
+    pub(super) fn is_known_copy(&self, state: &State, envelope: &Envelope) -> Result<bool> {
+        let (author, seq) = (envelope.author, envelope.seq);
+        if state.store.has_proof(&author, seq, ProofKind::Hybrid)? {
+            return Ok(true);
+        }
+        let versions = state.store.versions_at(&author, seq)?;
+        if versions.iter().any(|version| version.envelope == *envelope) {
+            return Ok(true);
+        }
+        let Look::Signed(content) = look_at(state, envelope)? else {
+            return Ok(false);
+        };
+        let kind = content.signature_kind();
+        let Some(same_kind) = versions.iter().find(|version| version.signature_kind() == kind) else {
+            return Ok(false);
+        };
+        if same_kind.envelope.ciphertext.is_empty() || state.store.has_proof(&author, seq, fork_of(kind))? {
+            return Ok(true);
+        }
+        Ok(matches!(look_at(state, &same_kind.envelope)?, Look::Signed(held) if held == content))
+    }
+
+    /// Keeps `envelope`, of the other signature kind than `other`, beside
+    /// it, and shares the pair. Only its exact encoding is kept, as for any
+    /// op stored; one too large for its kind keeps only its header.
+    fn keep_rival(&self, state: &State, envelope: &Envelope, other: &Version) -> Result<SecondLook> {
+        let (number, is_kept_whole) = match verify(state, envelope) {
+            Ok(Some(verified)) => (
+                verified.hybrid_number,
+                envelope.fits_size_limit(&verified.body.op),
+            ),
+            Ok(None) => return Ok(SecondLook::NotYet),
+            Err(error) => match error.downcast_ref::<Unreadable>() {
+                Some(unreadable) => (
+                    unreadable.hybrid_number,
+                    envelope.ciphertext.len() <= MAX_PAGE_UPDATE_BYTES,
+                ),
+                None => {
+                    return Ok(SecondLook::Refused(format!(
+                        "another version of {}'s op {}: {error:#}",
+                        envelope.author, envelope.seq
+                    )));
+                }
+            },
+        };
+        let kept = match is_kept_whole {
+            true => envelope.clone(),
+            false => envelope.header_only(),
+        };
+        let mut pair = Vec::new();
+        if !other.envelope.ciphertext.is_empty() {
+            let proof = encode_fork_proof(envelope, &other.envelope)?;
+            pair.push(checked_fork(
+                envelope.author,
+                envelope.seq,
+                ProofKind::Pair,
+                proof,
+            )?);
+        }
+        // What this device keeps at its own place is its own, so a version
+        // beside it is someone else's, unless a restore can explain it.
+        if envelope.author == self.me() && !self.is_admin() {
+            note_signed_as_us(state, envelope.seq)?;
+        }
+        warn!(
+            "{}'s op {} has a version signed with Ed25519 alone and a hybrid one; the rules choose",
+            envelope.author, envelope.seq
+        );
+        let changed = state.store.atomically(|store| {
+            store.put_rival(&kept, number)?;
+            store.record_proofs(&pair)?;
+            store.settle_and_rebuild(
+                &HashMap::from([(envelope.author, envelope.seq)]),
+                self.apply_context(),
+            )
+        })?;
+        Ok(SecondLook::Settled(match changed {
+            true => state.store.all_view_changes()?,
+            false => Vec::new(),
+        }))
+    }
+
+    /// Takes in the versions of a pair learned before the op at its place
+    /// arrived, now that one has.
+    pub(super) fn take_in_known_pair(
+        &self,
+        state: &State,
+        author: &PublicKey,
+        seq: u64,
+    ) -> Result<Vec<Change>> {
+        let Some(proof) = state.store.pair_proof(author, seq)? else {
+            return Ok(Vec::new());
+        };
+        let mut changes = Vec::new();
+        self.take_in_versions(state, &proof, &mut changes)?;
+        Ok(changes)
+    }
+
+    /// Looks at each version in a proof as a copy arriving, so one of a
+    /// kind the place lacks is kept, adding what that changes to `changes`.
+    /// Before the op at its place arrives, the pair is taken in again then;
+    /// one waiting for an epoch key is parked like any copy.
+    fn take_in_versions(&self, state: &State, proof: &[u8], changes: &mut Vec<Change>) -> Result<()> {
+        let Read::Proof(proof) = proof::read(proof) else {
+            return Ok(());
+        };
+        for version in [&proof.first, &proof.second] {
+            if !state.store.is_applied(&version.author, version.seq)? {
+                continue;
+            }
+            match self.check_for_fork(state, version)? {
+                SecondLook::Settled(more) => changes.extend(more),
+                SecondLook::NotYet => park(state, version)?,
+                SecondLook::Refused(reason) => warn!("passing over a version in a proof: {reason}"),
+            }
+        }
+        Ok(())
     }
 
     /// Learns the forks proved in the bucket, and makes sure each fork we
@@ -105,16 +263,24 @@ impl Workspace {
         learned.and(put_up)
     }
 
-    /// Objects of forks we already know are never fetched, so junk named
-    /// after a proof we hold costs us nothing.
+    /// Copies of a proof we hold, named after it at its place, aren't
+    /// fetched, nor any object at a place two hybrid versions forked, where
+    /// nothing more can count. Each other object is fetched once, ever,
+    /// unless the pass fails before recording what it proved, or keeping a
+    /// pair's versions fails. One named after anything but what it holds is
+    /// never kept as our copy, so a correctly named one goes up for devices
+    /// that pass it over.
     async fn learn_forks(&self, listed: &[ListedProof]) -> Result<()> {
-        let mut proved = Vec::new();
-        let mut proved_slots = HashSet::new();
-        for listing in self.proof_objects_to_fetch(listed)? {
+        let (to_fetch, mut held_names) = self.proof_objects_to_fetch(listed)?;
+        let mut proved: Vec<CheckedFork> = Vec::new();
+        let mut proving_objects = Vec::new();
+        let mut pairs = Vec::new();
+        let mut hybrid_forked = HashSet::new();
+        for listing in to_fetch {
             let ListedProof {
                 author, seq, path, ..
             } = listing;
-            if proved_slots.contains(&(*author, *seq)) {
+            if hybrid_forked.contains(&(*author, *seq)) || is_named_after_one_held(&held_names, listing) {
                 continue;
             }
             let Fetched::Bytes(proof) = self.fetch_fork_proof(listing).await? else {
@@ -122,16 +288,35 @@ impl Workspace {
             };
             let state = self.state();
             match judge(&state, author, *seq, &proof)? {
-                Verdict::Forked => {
-                    proved_slots.insert((*author, *seq));
-                    state
-                        .store
-                        .put_fork_proof_copy(author, *seq, path, Some(&listing.version))?;
-                    proved.push(CheckedFork {
-                        author: *author,
-                        seq: *seq,
-                        proof: proof.to_vec(),
+                Verdict::Proved(kind) => {
+                    let fork = checked_fork(*author, *seq, kind, proof.to_vec())?;
+                    held_names
+                        .entry((*author, *seq))
+                        .or_default()
+                        .extend(fork.name_hashes.iter().cloned());
+                    if kind == ProofKind::Pair {
+                        pairs.push((fork.proof.clone(), path.as_str()));
+                    }
+                    let is_known = state.store.has_proof(author, *seq, kind)?
+                        || proved
+                            .iter()
+                            .any(|fork| (fork.author, fork.seq, fork.kind) == (*author, *seq, kind));
+                    if is_known {
+                        proving_objects.push(ProvingObject {
+                            listing,
+                            copy_of: None,
+                        });
+                        continue;
+                    }
+                    if kind == ProofKind::Hybrid {
+                        hybrid_forked.insert((*author, *seq));
+                    }
+                    let is_our_copy = fork.name_hashes.contains(&listing.named_hash);
+                    proving_objects.push(ProvingObject {
+                        listing,
+                        copy_of: is_our_copy.then_some(kind),
                     });
+                    proved.push(fork);
                 }
                 Verdict::Refused(reason) => {
                     warn!("ignoring the fork proof {path}: {reason}");
@@ -141,35 +326,77 @@ impl Workspace {
                 Verdict::Newer(claim) => state.store.mark_fork_proof_newer(path, claim)?,
             }
         }
-        if !proved.is_empty() {
-            let changes = self.record_forks(&self.state(), &proved)?;
-            for change in changes {
-                self.emit(change);
-            }
+        if proving_objects.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        let state = self.state();
+        let mut changes = Vec::new();
+        let mut first_failure = None;
+        state.store.atomically(|store| {
+            let mut failed_pairs = Vec::new();
+            for (pair, path) in &pairs {
+                let taken_in = store.atomically(|_| {
+                    let mut more = Vec::new();
+                    self.take_in_versions(&state, pair, &mut more)?;
+                    Ok(more)
+                });
+                match taken_in {
+                    Ok(more) => changes.extend(more),
+                    Err(error) => {
+                        failed_pairs.push((pair.as_slice(), *path));
+                        first_failure.get_or_insert(error);
+                    }
+                }
+            }
+            proved.retain(|fork| !failed_pairs.iter().any(|(pair, _)| *pair == fork.proof));
+            proving_objects
+                .retain(|object| !failed_pairs.iter().any(|(_, path)| *path == object.listing.path));
+            changes.extend(self.record_forks(&state, &proved)?);
+            for object in &proving_objects {
+                object.mark_settled(store)?;
+            }
+            Ok(())
+        })?;
+        drop(state);
+        for change in changes {
+            self.emit(change);
+        }
+        first_failure.map_or(Ok(()), Err)
     }
 
     /// This pass's share of the objects that might prove a fork we don't
-    /// know yet. What the store knows is read once, so the state lock isn't
+    /// know yet, and what copies of proofs we hold are named after, by
+    /// place. What the store knows is read once, so the state lock isn't
     /// held across a long listing.
-    fn proof_objects_to_fetch<'a>(&self, listed: &'a [ListedProof]) -> Result<Vec<&'a ListedProof>> {
+    fn proof_objects_to_fetch<'a>(
+        &self,
+        listed: &'a [ListedProof],
+    ) -> Result<(Vec<&'a ListedProof>, HeldNames)> {
         let now = now_ms()?;
         let listed_paths: HashSet<&str> = listed.iter().map(|listing| listing.path.as_str()).collect();
-        let (forked, settled, failures) = {
+        let (heads, hybrid_forked, settled, failures, held_names) = {
             let store = &self.state().store;
             store.forget_fork_proofs_not_listed(&listed_paths)?;
             (
-                store.forked_slots()?,
+                store.last_seqs()?,
+                store.hybrid_forked_slots()?,
                 store.settled_fork_proofs()?,
                 store.fork_proof_failures()?,
+                store.fork_proof_names()?,
             )
         };
         let mut oversized = Vec::new();
         let mut untried = Vec::new();
         let mut retries = Vec::new();
         for listing in listed {
-            if forked.contains(&(listing.author, listing.seq)) || settled.contains(&listing.path) {
+            let head = heads.get(&listing.author).copied().unwrap_or(0);
+            if listing.seq > head.saturating_add(PROOF_LEAD) {
+                continue;
+            }
+            if hybrid_forked.contains(&(listing.author, listing.seq))
+                || settled.contains(&listing.path)
+                || is_named_after_one_held(&held_names, listing)
+            {
                 continue;
             }
             if listing.size > MAX_FORK_PROOF_BYTES {
@@ -196,12 +423,12 @@ impl Workspace {
         picked.extend(within_a_pass(
             retries.into_iter().map(|(_, listing)| listing).collect(),
         ));
-        Ok(picked)
+        Ok((picked, held_names))
     }
 
     /// Puts up a new copy of each fork's proof unless the object last known
     /// to hold one still does: listed at the version we knew, or, listed at
-    /// another, found holding a proof when fetched. One that can't be put
+    /// another, found holding our proof when fetched. One that can't be put
     /// doesn't stop the others; the first error is returned at the end.
     async fn put_up_missing_fork_proofs(&self, listed: &[ListedProof]) -> Result<()> {
         let listed: HashMap<&str, &ListedProof> = listed
@@ -210,8 +437,8 @@ impl Workspace {
             .collect();
         let known = self.state().store.fork_proofs()?;
         let mut first_failure = None;
-        for (author, seq, proof) in known {
-            let is_up = match self.is_fork_proof_up(&listed, &author, seq, &proof).await {
+        for known in known {
+            let is_up = match self.is_fork_proof_up(&listed, &known).await {
                 Ok(is_up) => is_up,
                 Err(error) => {
                     first_failure.get_or_insert(error);
@@ -221,11 +448,18 @@ impl Workspace {
             if is_up {
                 continue;
             }
+            let CheckedFork {
+                author,
+                seq,
+                kind,
+                proof,
+                ..
+            } = known;
             match self.bucket().put_fork_proof(&author, seq, proof).await {
                 Ok((path, version)) => {
                     self.state()
                         .store
-                        .put_fork_proof_copy(&author, seq, &path, version.as_deref())?;
+                        .put_fork_proof_copy(&author, seq, kind, &path, version.as_deref())?;
                 }
                 Err(error) => {
                     first_failure.get_or_insert(error);
@@ -238,11 +472,16 @@ impl Workspace {
     async fn is_fork_proof_up(
         &self,
         listed: &HashMap<&str, &ListedProof>,
-        author: &PublicKey,
-        seq: u64,
-        proof: &[u8],
+        known: &CheckedFork,
     ) -> Result<bool> {
-        let Some((path, version)) = self.state().store.fork_proof_copy(author, seq)? else {
+        let CheckedFork {
+            author,
+            seq,
+            kind,
+            proof,
+            name_hashes,
+        } = known;
+        let Some((path, version)) = self.state().store.fork_proof_copy(author, *seq, *kind)? else {
             return Ok(false);
         };
         let Some(listing) = listed.get(path.as_str()) else {
@@ -253,22 +492,22 @@ impl Workspace {
         }
         // Written again since (never by us: each copy we put has a new
         // name), or the bucket names versions differently when listing than
-        // when putting: what it holds now decides, and if that can't be
-        // read, a new copy goes up. A copy of another size isn't ours.
+        // when putting: it stays our copy only if it still holds our proof,
+        // either way round, as its name says, and if it can't be read, a
+        // new copy goes up. A copy of another size isn't ours.
         if usize::try_from(listing.size).ok() != Some(proof.len()) {
             return Ok(false);
         }
         let Fetched::Bytes(stored) = self.fetch_fork_proof(listing).await? else {
             return Ok(false);
         };
-        let state = self.state();
-        let holds_a_proof = matches!(judge(&state, author, seq, &stored)?, Verdict::Forked);
-        if holds_a_proof {
-            state
+        let holds_our_proof = name_hashes.contains(&fork_proof_name_hash(&stored));
+        if holds_our_proof {
+            self.state()
                 .store
-                .put_fork_proof_copy(author, seq, &path, Some(&listing.version))?;
+                .put_fork_proof_copy(author, *seq, *kind, &path, Some(&listing.version))?;
         }
-        Ok(holds_a_proof)
+        Ok(holds_our_proof)
     }
 
     /// Downloads a proof object. One that's gone is remembered for good, as
@@ -301,17 +540,106 @@ impl Workspace {
         }
     }
 
+    /// Records checked proofs, or settles again the place a rival was kept
+    /// at when there is none to share.
     fn record_forks(&self, state: &State, forks: &[CheckedFork]) -> Result<Vec<Change>> {
         for fork in forks {
-            warn!(
-                "{} signed two versions of their op {}; neither counts",
-                fork.author, fork.seq
-            );
+            if self.is_signed_as_us_by_someone_else(state, fork)? {
+                note_signed_as_us(state, fork.seq)?;
+            }
+        }
+        for fork in forks {
+            match fork.kind {
+                ProofKind::Pair => warn!(
+                    "{}'s op {} has a version signed with Ed25519 alone and a hybrid one; the rules choose",
+                    fork.author, fork.seq
+                ),
+                ProofKind::Ed25519 | ProofKind::Hybrid => warn!(
+                    "{} signed two versions of their op {}; neither counts",
+                    fork.author, fork.seq
+                ),
+            }
         }
         if !state.store.record_forks(forks, self.apply_context())? {
             return Ok(Vec::new());
         }
         state.store.all_view_changes()
+    }
+}
+
+impl Workspace {
+    /// Refuses an op signed as this device at a place it hasn't written:
+    /// it keeps every op it writes, so someone else signed this one. A
+    /// restored admin takes in its own ops like anyone's, while it reads its
+    /// log back and after, as its lost device may have sent some only live.
+    /// A refused one is noted only if validly signed, as anyone with the
+    /// bucket keys can put junk under any name.
+    pub(super) fn refuse_unwritten_op_of_ours(&self, state: &State, envelope: &Envelope) -> Result<()> {
+        if envelope.author != self.me() || state.store.is_catching_up()? || state.store.is_restored()? {
+            return Ok(());
+        }
+        if matches!(look_at(state, envelope)?, Look::Signed(_)) {
+            note_signed_as_us(state, envelope.seq)?;
+        }
+        bail!(
+            "refusing op {} signed as this device, which never wrote it",
+            envelope.seq
+        )
+    }
+
+    /// Whether a proof about one of our own places shows someone else
+    /// signing as this device. This device signs one version of each op,
+    /// so any proof does, except on the admin's device, which a restore
+    /// that lost ops can make sign a second: there, only one neither of
+    /// whose versions we keep.
+    fn is_signed_as_us_by_someone_else(&self, state: &State, fork: &CheckedFork) -> Result<bool> {
+        if fork.author != self.me() {
+            return Ok(false);
+        }
+        if !self.is_admin() {
+            return Ok(true);
+        }
+        let Read::Proof(proof) = proof::read(&fork.proof) else {
+            return Ok(false);
+        };
+        let mut kept = Vec::new();
+        for version in state.store.versions_at(&fork.author, fork.seq)? {
+            if let Look::Signed(content) = look_at(state, &version.envelope)? {
+                kept.push(content);
+            }
+        }
+        for version in [&proof.first, &proof.second] {
+            if let Look::Signed(content) = look_at(state, version)?
+                && kept.contains(&content)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// An object that proved a fork in this pass. Settled only together with
+/// the proofs recorded, so a pass cut short fetches it again.
+struct ProvingObject<'a> {
+    listing: &'a ListedProof,
+    /// The kind of proof it is our copy of, when named after what it holds.
+    copy_of: Option<ProofKind>,
+}
+
+impl ProvingObject<'_> {
+    fn mark_settled(&self, store: &Store) -> Result<()> {
+        let ListedProof {
+            author,
+            seq,
+            path,
+            version,
+            ..
+        } = self.listing;
+        match self.copy_of {
+            Some(kind) => store.put_fork_proof_copy(author, *seq, kind, path, Some(version)),
+            None => store.mark_fork_proof_checked(path, None),
+        }
     }
 }
 
@@ -332,8 +660,8 @@ fn within_a_pass(listings: Vec<&ListedProof>) -> Vec<&ListedProof> {
         .collect()
 }
 
-/// Whether `proof` shows `author` signed two different versions of op `seq`,
-/// each when they could write it.
+/// Whether `proof` shows `author` signed two different versions of op
+/// `seq`, each when they could write it, and of which kinds.
 fn judge(state: &State, author: &PublicKey, seq: u64, proof: &[u8]) -> Result<Verdict> {
     let refused = |reason: &str| Ok(Verdict::Refused(reason.to_owned()));
     if u64::try_from(proof.len())? > MAX_FORK_PROOF_BYTES {
@@ -344,38 +672,94 @@ fn judge(state: &State, author: &PublicKey, seq: u64, proof: &[u8]) -> Result<Ve
         Read::Newer(format) => return Ok(Verdict::Newer(NewerClaim::Proof(format))),
         Read::Unreadable => return refused("unreadable"),
     };
-    let newest_epoch = state.mls.epoch()? + MAX_PENDING_EPOCHS_AHEAD;
     let mut signed = Vec::new();
     let mut missing_epoch = None;
     for version in [&first, &second] {
         if version.author != *author || version.seq != seq {
             return refused("about another op");
         }
-        // No workspace reaches an epoch the store can't hold.
-        if i64::try_from(version.epoch).is_err() {
-            return refused("an epoch out of range");
-        }
-        // Maybe we're far behind: wait for that epoch rather than refuse.
-        if version.epoch > newest_epoch {
-            return Ok(Verdict::NotYet(version.epoch));
-        }
-        match author_epoch_key(state, version)? {
-            AuthorKey::Refused(reason) => return Ok(Verdict::Refused(reason)),
-            AuthorKey::NotYet => missing_epoch = Some(version.epoch),
-            AuthorKey::Ready(key) => match crypto::signed_body(version, &key, state.store.pins()) {
-                // The header the author signed holds the epoch, so a
-                // different epoch is a different version too.
-                Ok(body) => signed.push((version.epoch, body)),
-                Err(error) if error.downcast_ref::<crypto::NewerFormat>().is_some() => {
-                    return Ok(Verdict::Newer(NewerClaim::Op(version.format)));
-                }
-                Err(error) => return Ok(Verdict::Refused(format!("{error:#}"))),
-            },
+        match look_at(state, version)? {
+            Look::Signed(content) => signed.push(content),
+            Look::NotYet(epoch) => missing_epoch = Some(epoch),
+            Look::Refused(reason) => return Ok(Verdict::Refused(reason)),
+            Look::Newer(claim) => return Ok(Verdict::Newer(claim)),
         }
     }
     Ok(match (missing_epoch, signed.as_slice()) {
         (Some(epoch), _) => Verdict::NotYet(epoch),
-        (None, [first, second]) if first != second => Verdict::Forked,
+        (None, [first, second]) if first != second => {
+            Verdict::Proved(match (first.signature_kind(), second.signature_kind()) {
+                (SignatureKind::Ed25519, SignatureKind::Ed25519) => ProofKind::Ed25519,
+                (SignatureKind::Hybrid, SignatureKind::Hybrid) => ProofKind::Hybrid,
+                _ => ProofKind::Pair,
+            })
+        }
         _ => Verdict::Refused("the same op twice".into()),
     })
+}
+
+/// What `version`'s author signed, once we know they could write it.
+fn look_at(state: &State, version: &Envelope) -> Result<Look> {
+    // No workspace reaches an epoch the store can't hold.
+    if i64::try_from(version.epoch).is_err() {
+        return Ok(Look::Refused("an epoch out of range".into()));
+    }
+    // Maybe we're far behind: wait for that epoch rather than refuse.
+    if version.epoch > state.mls.epoch()? + MAX_PENDING_EPOCHS_AHEAD {
+        return Ok(Look::NotYet(version.epoch));
+    }
+    Ok(match author_epoch_key(state, version)? {
+        AuthorKey::Refused(reason) => Look::Refused(reason),
+        AuthorKey::NotYet => Look::NotYet(version.epoch),
+        AuthorKey::Ready(key) => match crypto::signed_content(version, &key, state.store.pins()) {
+            Ok(content) => Look::Signed(content),
+            Err(error) if error.downcast_ref::<crypto::NewerFormat>().is_some() => {
+                Look::Newer(NewerClaim::Op(version.format))
+            }
+            Err(error) => Look::Refused(format!("{error:#}")),
+        },
+    })
+}
+
+/// A proof that checked out, with what its copies are named after: its own
+/// hash, and that of the proof with its versions the other way round, which
+/// anyone can write.
+fn checked_fork(author: PublicKey, seq: u64, kind: ProofKind, proof: Vec<u8>) -> Result<CheckedFork> {
+    let Read::Proof(read) = proof::read(&proof) else {
+        bail!("naming copies of something that isn't a fork proof");
+    };
+    let other_order = encode_fork_proof(&read.second, &read.first)?;
+    let name_hashes = [fork_proof_name_hash(&proof), fork_proof_name_hash(&other_order)];
+    Ok(CheckedFork {
+        author,
+        seq,
+        kind,
+        proof,
+        name_hashes,
+    })
+}
+
+/// What copies of the proofs we hold are named after, by place.
+type HeldNames = HashMap<(PublicKey, u64), HashSet<String>>;
+
+/// Whether `listing` is named after a proof we hold at its place. A name
+/// counts only there: anyone can name an object after any proof.
+fn is_named_after_one_held(held_names: &HeldNames, listing: &ListedProof) -> bool {
+    held_names
+        .get(&(listing.author, listing.seq))
+        .is_some_and(|names| names.contains(&listing.named_hash))
+}
+
+/// Notes, for good, that someone signed our op at `seq`.
+fn note_signed_as_us(state: &State, seq: u64) -> Result<()> {
+    warn!("someone signed op {seq} as this device, which never made it");
+    state.store.note_signed_as_this_device()
+}
+
+/// The proof that two versions of this signature kind make.
+fn fork_of(kind: SignatureKind) -> ProofKind {
+    match kind {
+        SignatureKind::Ed25519 => ProofKind::Ed25519,
+        SignatureKind::Hybrid => ProofKind::Hybrid,
+    }
 }

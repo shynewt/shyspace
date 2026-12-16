@@ -35,6 +35,7 @@ mod sections;
 mod sent;
 mod shown_link_codes;
 mod signing_keys;
+mod slots;
 mod snapshot;
 #[cfg(test)]
 mod test_channel;
@@ -47,7 +48,7 @@ pub use device_notices::{DEVICE_NOTICE_LIFETIME_MS, DeviceNoticeKind, KeptDevice
 pub use devices::DeviceSource;
 pub(crate) use devices::{CERTIFICATE_LIFETIME_EPOCHS, MAX_DEVICES_PER_PERSON};
 pub use files::{BlobRemoval, StoredFile};
-pub(crate) use forks::{CheckedFork, FORK_PROOF_FORMAT, NewerClaim};
+pub(crate) use forks::{CheckedFork, FORK_PROOF_FORMAT, NewerClaim, ProofKind};
 pub use invites::PendingRequest;
 pub(crate) use notice_registration::PushEndpoint;
 pub use page_mentions::PageMentionSpot;
@@ -64,6 +65,7 @@ pub use sealed::WaitingSealed;
 pub use sealing::{CountedKey, SecretKind};
 pub use sections::BUILTIN_SECTION;
 pub(crate) use shown_link_codes::MAX_SHOWN_LINK_CODES;
+pub(crate) use slots::Version;
 pub use snapshot::{snapshot_database, snapshot_store_without_content};
 pub use threads::Reply;
 
@@ -91,6 +93,17 @@ impl Store {
             if table == "pages" && action == rusqlite::hooks::Action::SQLITE_UPDATE {
                 counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
+        }));
+        count
+    }
+
+    /// Counts the rows inserted, changed or deleted from now on, in any
+    /// table.
+    pub(crate) fn count_row_writes(&self) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = count.clone();
+        self.db.update_hook(Some(move |_, _: &str, _: &str, _| {
+            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }));
         count
     }
@@ -151,6 +164,9 @@ pub(crate) enum Settling {
 
 /// Set in every recovery snapshot's store; see [`Store::is_catching_up`].
 pub(crate) const CATCHING_UP_META: &str = "catching_up_after_restore";
+
+/// Set for good once a restored store has caught up; see [`Store::is_restored`].
+const RESTORED_META: &str = "restored_from_kit";
 
 pub struct Store {
     db: Connection,
@@ -270,7 +286,17 @@ impl Store {
     }
 
     pub fn mark_caught_up(&self) -> Result<()> {
-        self.delete_meta(CATCHING_UP_META)
+        self.atomically(|store| {
+            store.set_meta(RESTORED_META, &[1])?;
+            store.delete_meta(CATCHING_UP_META)
+        })
+    }
+
+    /// Restored from a recovery kit, and caught up since. Ops of its own it
+    /// never wrote can still turn up: its lost device's, sent only live and
+    /// relayed late.
+    pub fn is_restored(&self) -> Result<bool> {
+        Ok(self.meta(RESTORED_META)?.is_some())
     }
 
     fn exists(&self, sql: &str, args: impl Params) -> Result<bool> {

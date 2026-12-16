@@ -229,7 +229,12 @@ impl State {
         self.store.atomically(|store| {
             let mut frozen = Vec::new();
             for author in &verified.frozen {
-                let was_dropped = store.freeze_log(&author.member, author.last_seq, to_epoch)?;
+                let was_dropped = store.freeze_log(&BoundFreeze {
+                    member: author.member,
+                    last_seq: author.last_seq,
+                    hybrid_count: author.hybrid_count,
+                    epoch: to_epoch,
+                })?;
                 frozen.push((author.member, was_dropped));
             }
             store.add_view_work(&frozen)?;
@@ -285,6 +290,7 @@ impl State {
                 freezes.push(BoundFreeze {
                     member: author.member,
                     last_seq: author.last_seq.min(MAX_STORED_NUMBER),
+                    hybrid_count: author.hybrid_count.min(MAX_STORED_NUMBER),
                     epoch: to_epoch,
                 });
             }

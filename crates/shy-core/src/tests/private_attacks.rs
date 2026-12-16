@@ -8,6 +8,7 @@ use super::{
 };
 use crate::{
     Workspace,
+    membership::device::BoundFreeze,
     ops::{Envelope, MAX_STORED_NUMBER, Op, SignatureKind},
     private::{
         crypto::{ChannelKey, Granting, commitment, new_channel_key, new_sealing_key_pair, seal_grant},
@@ -423,7 +424,7 @@ async fn what_someone_wrote_while_removed_never_counts_after_they_rejoin() {
         &old_key,
         PrivateOp::Content(message(&carol, &channel, "WHILE-REMOVED")),
     );
-    carol.receive(written_while_removed.clone()).unwrap();
+    take_in(&carol, &written_while_removed);
     bob.receive(written_while_removed).unwrap();
     bob.add_to_private_channel(&channel, &carol.my_id()).unwrap();
     sync_all(&[&admin, &bob, &carol]).await;
@@ -762,7 +763,8 @@ async fn two_owner_ops_for_one_position_end_the_same_everywhere() {
 /// key of his, his own re-add, a hand-over to himself, and a new channel in
 /// Bob's name sealed with a key he granted. None carries Bob's hybrid
 /// signature, so none counts or takes a place in the owner log, and Bob's
-/// next owner op still counts.
+/// next owner op still counts. Bob's device, which never wrote them,
+/// refuses them and shows the warning.
 #[tokio::test(flavor = "multi_thread")]
 async fn owner_ops_forged_with_ed25519_alone_count_nowhere() {
     let (_root, _bucket, admin, bob, carol, dave) = four_members().await;
@@ -810,10 +812,14 @@ async fn owner_ops_forged_with_ed25519_alone_count_nowhere() {
         ),
     ];
     forged.push(Forger::new(&dave).seal(forged_grant(&dave, &carol, &new_channel, 1, new_key)));
-    for member in [&bob, &carol] {
-        for envelope in &forged {
-            member.receive(envelope.clone()).unwrap();
-        }
+    for envelope in &forged {
+        carol.receive(envelope.clone()).unwrap();
+        let is_refused = bob.receive(envelope.clone()).is_err();
+        assert_eq!(
+            is_refused,
+            envelope.author == bob.me(),
+            "Bob's device never wrote it"
+        );
     }
 
     for member in [&bob, &carol] {
@@ -830,7 +836,7 @@ async fn owner_ops_forged_with_ed25519_alone_count_nowhere() {
         assert!(listed(member, &new_channel).is_none());
     }
     bob.add_to_private_channel(&channel, &admin.my_id()).unwrap();
-    sync_all(&[&bob, &carol]).await;
+    sync_all_with_one_warned(&[&carol], &bob).await;
     assert!(members_of(&carol, &channel).contains(&admin.my_id()));
     assert_eq!(carol.state().store.next_position(&channel).unwrap(), position + 1);
 }
@@ -860,7 +866,7 @@ async fn a_private_op_signed_with_the_wrong_kind_counts_for_nothing() {
     ];
     for member in [&bob, &carol, &dave] {
         for envelope in &wrong {
-            member.receive(envelope.clone()).unwrap();
+            take_in(member, envelope);
         }
     }
     carol
@@ -1590,7 +1596,7 @@ async fn channel_naming_a_device_before_its_link(
     // next comes after them.
     for envelope in &envelopes {
         admin.receive(envelope.clone()).unwrap();
-        bob.receive(envelope.clone()).unwrap();
+        take_in(bob, envelope);
     }
     let phone = link_device(admin, bob, &phone_dir, bucket).await;
     assert_eq!(phone.me(), phone_key.public());
@@ -1808,7 +1814,7 @@ async fn a_channel_naming_a_key_before_it_belonged_leaves_it_out_and_rotates() {
     ];
     for envelope in &envelopes {
         admin.receive(envelope.clone()).unwrap();
-        bob.receive(envelope.clone()).unwrap();
+        take_in(&bob, envelope);
     }
     let phone = link_device(&admin, &bob, &phone_dir, &bucket).await;
     sync_all(&[&admin, &bob, &phone]).await;
@@ -2163,6 +2169,7 @@ async fn a_key_from_a_grant_taken_out_of_the_log_goes() {
         .unwrap();
     sync_all(&[&admin, &bob, &carol, &dave]).await;
     let cut = carol.state().store.last_seq(&dave.me()).unwrap();
+    let hybrid_count = carol.state().store.highest_hybrid_number(&dave.me()).unwrap();
     carol
         .receive(Forger::new(&dave).seal(forged_grant(&dave, &carol, &channel, 2, new_channel_key())))
         .unwrap();
@@ -2174,7 +2181,12 @@ async fn a_key_from_a_grant_taken_out_of_the_log_goes() {
         .store
         .atomically(|store| {
             assert!(
-                store.freeze_log(&dave.me(), cut, epoch)?,
+                store.freeze_log(&BoundFreeze {
+                    member: dave.me(),
+                    last_seq: cut,
+                    hybrid_count,
+                    epoch,
+                })?,
                 "the forged grant is taken out"
             );
             store.rebuild_views(carol.apply_context())
@@ -2488,7 +2500,7 @@ async fn a_dm_key_from_a_device_asked_to_remove_is_not_reused_by_its_siblings() 
     let for_bob_only = forged_dm_grant(&phone, &bob, &[&admin, &bob], new_channel_key());
     let envelope = Forger::new(&phone).seal(for_bob_only);
     bob.receive(envelope.clone()).unwrap();
-    phone.receive(envelope).unwrap();
+    take_in(&phone, &envelope);
 
     let dm = bob.open_dm(&[admin.my_id()]).unwrap();
     bob.send_message(&dm, "from the laptop", None).unwrap();

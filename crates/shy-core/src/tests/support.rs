@@ -23,7 +23,8 @@ use crate::{
         ops::{PrivateBody, PrivateOp},
     },
     signing::SigningKeys,
-    storage::{StoredKey, TEST_DB_KEY},
+    storage::{ProofKind, StoredKey, TEST_DB_KEY},
+    sync::SIGNED_AS_THIS_DEVICE,
     transport::bucket::{Bucket, Connector},
     views::InviteState,
 };
@@ -359,6 +360,16 @@ pub async fn sync_all(members: &[&Workspace]) {
     panic!("devices were still writing after five rounds of syncing: {still_writing:?}");
 }
 
+/// Syncs everyone, `signed_as` on its own: someone signed as its device,
+/// which it is warned of.
+pub async fn sync_all_with_one_warned(others: &[&Workspace], signed_as: &Workspace) {
+    for _ in 0..2 {
+        sync_all(others).await;
+        signed_as.sync().await;
+    }
+    assert_eq!(signed_as.status().error.as_deref(), Some(SIGNED_AS_THIS_DEVICE));
+}
+
 pub fn channel_id(workspace: &Workspace, name: &str) -> String {
     workspace
         .channels()
@@ -439,6 +450,13 @@ impl<'a> Forger<'a> {
     /// epoch's key could, even before their own device has caught up.
     pub fn in_epoch_with(mut self, epoch: u64, key: crypto::EpochKey) -> Self {
         self.epoch = Some((epoch, key));
+        self
+    }
+
+    /// Numbers the next hybrid op `number`, as one written back into the
+    /// log or out of order would be.
+    pub fn numbered(mut self, number: u64) -> Self {
+        self.next_hybrid_number = number;
         self
     }
 
@@ -523,8 +541,20 @@ impl Forger<'_> {
     }
 }
 
-/// Seals `body` as `identity`'s device would: with the signature its kind
-/// needs, numbering a hybrid op by its seq.
+/// Gives `member` an op sealed outside its author's log, as the author's
+/// own modified app would have written it: the author's device takes it in
+/// as one it wrote, anyone else's receives it.
+pub fn take_in(member: &Workspace, envelope: &Envelope) {
+    let taken = if envelope.author == member.me() {
+        member.take_in_as_written(envelope.clone())
+    } else {
+        member.receive(envelope.clone())
+    };
+    taken.unwrap();
+}
+
+/// Seals `body`, of a kind signed with Ed25519 alone, as `identity`'s device
+/// would.
 pub fn seal_as(
     identity: &iroh::SecretKey,
     epoch_key: &crypto::EpochKey,
@@ -536,13 +566,31 @@ pub fn seal_as(
         .op
         .signature_kind()
         .expect("seal a sealed op or a delete with crypto::seal, saying how it is signed");
-    let hybrid_number = (kind == SignatureKind::Hybrid).then_some(seq);
+    assert_eq!(
+        kind,
+        SignatureKind::Ed25519,
+        "a hybrid op needs its number: use seal_numbered_as"
+    );
+    crypto::seal(&SigningKeys::derive(identity)?, epoch_key, epoch, seq, None, body)
+}
+
+/// Seals `body`, of a hybrid kind, as `identity`'s device would, as its
+/// author's hybrid op number `number`.
+pub fn seal_numbered_as(
+    identity: &iroh::SecretKey,
+    epoch_key: &crypto::EpochKey,
+    epoch: u64,
+    seq: u64,
+    number: u64,
+    body: &OpBody,
+) -> Result<Envelope> {
+    assert_eq!(body.op.signature_kind(), Some(SignatureKind::Hybrid));
     crypto::seal(
         &SigningKeys::derive(identity)?,
         epoch_key,
         epoch,
         seq,
-        hybrid_number,
+        Some(number),
         body,
     )
 }
@@ -672,9 +720,11 @@ pub fn wrap_as_admin(
 }
 
 pub fn frozen_at_last_seq(admin: &Workspace, member: &iroh::PublicKey) -> FrozenAuthor {
+    let state = admin.state();
     FrozenAuthor {
         member: *member,
-        last_seq: admin.state().store.last_seq(member).unwrap(),
+        last_seq: state.store.last_seq(member).unwrap(),
+        hybrid_count: state.store.highest_hybrid_number(member).unwrap(),
     }
 }
 
@@ -1050,6 +1100,15 @@ pub fn stage_devices_change_unchecked_unfrozen(
     state.mls.merge_pending_commit().unwrap();
     state.record_epoch(&admin.inner.config).unwrap();
     (from_epoch, signed)
+}
+
+/// Whether `member` holds a proof that `author` signed two versions of one
+/// kind at `seq`.
+pub fn is_forked(member: &Workspace, author: &iroh::PublicKey, seq: u64) -> bool {
+    let store = &member.state().store;
+    [ProofKind::Ed25519, ProofKind::Hybrid]
+        .into_iter()
+        .any(|kind| store.has_proof(author, seq, kind).unwrap())
 }
 
 pub fn epoch_of(member: &Workspace) -> u64 {

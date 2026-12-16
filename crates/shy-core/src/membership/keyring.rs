@@ -106,7 +106,7 @@ impl KeyHistory {
                 store.pin_signing_key(signer)?;
             }
             for freeze in bound_frozen {
-                store.freeze_log(&freeze.member, freeze.last_seq, freeze.epoch)?;
+                store.freeze_log(freeze)?;
             }
             for record in devices {
                 store.put_device(record, DeviceSource::Grant, 0)?;

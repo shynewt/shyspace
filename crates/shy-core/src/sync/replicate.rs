@@ -6,7 +6,6 @@ use tracing::warn;
 
 use super::receive::SegmentRead;
 use crate::{
-    crypto,
     ops::{Envelope, now_ms},
     transport::bucket::{
         FetchedSegment, ListedObject, MAX_OBJECT_SIZE, SegmentName, listing_after, parse_segment_name,
@@ -296,53 +295,26 @@ impl Workspace {
         Ok(segment_hash(&name.nonce, &postcard::to_stdvec(&ours)?) == name.hash)
     }
 
-    /// Whether every one of these envelopes is the op in our log: the same
-    /// bytes, or the same body its author signed (anyone with the epoch key
-    /// can encrypt an op again), or a seq that is a proved fork. Only then
-    /// does a segment count as checked against the bucket: headers aren't
+    /// Whether every one of these envelopes is a version in our log, or one
+    /// with nothing left to learn from (see `is_known_copy`). Only then does
+    /// a segment count as checked against the bucket: headers aren't
     /// signed, so junk with real headers must not count. A genuine segment's
     /// seqs run without gaps, so the two are compared pairwise.
     fn is_all_in_our_log(&self, author: &PublicKey, envelopes: &[Envelope]) -> Result<bool> {
         let (Some(first), Some(last)) = (envelopes.first(), envelopes.last()) else {
             return Ok(false);
         };
-        let ours = self
-            .state()
-            .store
-            .envelopes_between(author, first.seq, last.seq)?;
+        let state = self.state();
+        let ours = state.store.envelopes_between(author, first.seq, last.seq)?;
         if ours.len() != envelopes.len() {
             return Ok(false);
         }
         for (theirs, stored) in envelopes.iter().zip(&ours) {
-            // One refused for its size (or junk too big to keep) has only its
-            // header: nothing to compare, as when checking for forks.
-            let is_ours = stored.seq == theirs.seq
-                && (stored == theirs
-                    || stored.ciphertext.is_empty()
-                    || self.state().store.is_forked(author, theirs.seq)?
-                    || self.is_same_signed(stored, theirs)?);
-            if !is_ours {
+            if stored.seq != theirs.seq || !self.is_known_copy(&state, theirs)? {
                 return Ok(false);
             }
         }
         Ok(true)
-    }
-
-    fn is_same_signed(&self, stored: &Envelope, theirs: &Envelope) -> Result<bool> {
-        let state = self.state();
-        let (Some(stored_key), Some(their_key)) = (
-            state.store.epoch_key(stored.epoch)?,
-            state.store.epoch_key(theirs.epoch)?,
-        ) else {
-            return Ok(false);
-        };
-        match (
-            crypto::signed_body(stored, &stored_key, state.store.pins()),
-            crypto::signed_body(theirs, &their_key, state.store.pins()),
-        ) {
-            (Ok(ours), Ok(their)) => Ok(ours == their),
-            _ => Ok(false),
-        }
     }
 
     fn save_checked(&self, author: &PublicKey, checked: u64) -> Result<()> {

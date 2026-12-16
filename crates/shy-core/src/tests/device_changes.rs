@@ -268,7 +268,9 @@ async fn ask_to_link_at(
         },
         certificate: Box::new(certificate),
     };
-    admin.receive(change(forger, link)).unwrap();
+    let envelope = change(forger, link);
+    take_in(voucher, &envelope);
+    admin.receive(envelope).unwrap();
     AskedLink {
         enrollment,
         device: request.device,

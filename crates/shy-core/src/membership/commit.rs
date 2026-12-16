@@ -26,11 +26,13 @@ const LISTS_KEY_CONTEXT: &str = "shyspace commit lists v2";
 const DEVICES_KEY_CONTEXT: &str = "shyspace commit devices v1";
 
 /// A removed member's log ends here. Ops they sign later with an old epoch
-/// key are forgeries and get rejected.
+/// key are forgeries and get rejected; a hybrid op numbered past
+/// `hybrid_count`, the numbers their log takes through `last_seq`, is void.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct FrozenAuthor {
     pub member: PublicKey,
     pub last_seq: u64,
+    pub hybrid_count: u64,
 }
 
 /// What the admin signs, after the format.
@@ -279,6 +281,7 @@ mod tests {
         let frozen = vec![FrozenAuthor {
             member: SecretKey::generate().public(),
             last_seq: 9,
+            hybrid_count: 2,
         }];
         let signed = sign(&admin, &[5; 32], 3, b"commit".to_vec(), frozen.clone(), &[]).unwrap();
         let verified = verify(&signed, 3, &admin.signer_id()).unwrap();
@@ -489,6 +492,7 @@ mod tests {
             [FrozenAuthor {
                 member: SecretKey::from_bytes(&[4; 32]).public(),
                 last_seq: 9,
+                hybrid_count: 3,
             }]
         );
         let certificates = verified.certificates(3, &[5; 32]).unwrap();
@@ -517,6 +521,7 @@ mod tests {
         let frozen = vec![FrozenAuthor {
             member: SecretKey::from_bytes(&[4; 32]).public(),
             last_seq: 9,
+            hybrid_count: 3,
         }];
         let signed = sign(
             &admin,
@@ -540,6 +545,7 @@ mod tests {
         let frozen = [FrozenAuthor {
             member: SecretKey::generate().public(),
             last_seq: 9,
+            hybrid_count: 2,
         }];
         let certificates = [certificate()];
         let hash = lists_hash(&key, 3, &frozen, &certificates).unwrap();
@@ -549,6 +555,10 @@ mod tests {
             last_seq: 10,
             ..frozen[0]
         }];
+        let fewer_hybrid_ops = [FrozenAuthor {
+            hybrid_count: 1,
+            ..frozen[0]
+        }];
         let mut other_halves = certificates.clone();
         other_halves[0].halves.voucher = certificate().halves.voucher;
         for other in [
@@ -556,6 +566,7 @@ mod tests {
             lists_hash(&key, 4, &frozen, &certificates),
             lists_hash(&key, 3, &[], &certificates),
             lists_hash(&key, 3, &one_later, &certificates),
+            lists_hash(&key, 3, &fewer_hybrid_ops, &certificates),
             lists_hash(&key, 3, &frozen, &[]),
             lists_hash(&key, 3, &frozen, &other_halves),
         ] {

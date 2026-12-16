@@ -116,7 +116,7 @@ async fn a_restored_admin_holds_the_lost_ones_history_fold_for_every_epoch() {
 fn has_fork(members: &[&Workspace], author: &iroh::PublicKey) -> bool {
     members.iter().any(|member| {
         let last = member.state().store.last_seq(author).unwrap();
-        (1..=last + 5).any(|seq| member.state().store.is_forked(author, seq).unwrap())
+        (1..=last + 5).any(|seq| is_forked(member, author, seq))
     })
 }
 
@@ -579,7 +579,7 @@ async fn a_restored_admin_numbers_its_hybrid_ops_after_one_it_cant_read() {
     let general = channel_id(&admin, "general");
     let (epoch, key) = current_key(&admin);
     let seq = admin.state().store.next_seq(&admin.me()).unwrap();
-    let number = admin.state().store.next_hybrid_number(&admin.me()).unwrap() + 5;
+    let number = admin.state().store.next_hybrid_number(&admin.me()).unwrap();
     let later_kind = postcard::to_stdvec("a kind of op a newer version added").unwrap();
     let unreadable = crate::crypto::seal_bytes(
         &admin.inner.signing_keys,

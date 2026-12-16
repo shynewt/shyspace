@@ -144,18 +144,19 @@ impl Store {
         })
     }
 
-    /// A removed member's log ends at `last_seq`; anything later is forged.
-    /// `frozen_epoch` is the epoch a commit froze it in, and goes in the
-    /// device map's digest.
-    pub(super) fn record_frozen_author(
-        &self,
-        member: &PublicKey,
-        last_seq: u64,
-        frozen_epoch: u64,
-    ) -> Result<()> {
+    /// A removed member's log ends at the freeze's `last_seq`; anything
+    /// later is forged. Its epoch is the one a commit froze it in, and goes
+    /// in the device map's digest. The first freeze of a member stays.
+    pub(super) fn record_frozen_author(&self, freeze: &BoundFreeze) -> Result<()> {
         self.db.execute(
-            "INSERT OR IGNORE INTO frozen_authors (member, last_seq, frozen_epoch) VALUES (?, ?, ?)",
-            params![member.as_bytes(), last_seq, frozen_epoch],
+            "INSERT OR IGNORE INTO frozen_authors (member, last_seq, hybrid_count, frozen_epoch)
+             VALUES (?, ?, ?, ?)",
+            params![
+                freeze.member.as_bytes(),
+                freeze.last_seq,
+                freeze.hybrid_count,
+                freeze.epoch
+            ],
         )?;
         Ok(())
     }
@@ -164,23 +165,38 @@ impl Store {
     pub fn bound_freezes(&self) -> Result<Vec<BoundFreeze>> {
         let mut statement = self
             .db
-            .prepare("SELECT member, last_seq, frozen_epoch FROM frozen_authors")?;
+            .prepare("SELECT member, last_seq, hybrid_count, frozen_epoch FROM frozen_authors")?;
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, Vec<u8>>(0)?,
                 row.get::<_, u64>(1)?,
                 row.get::<_, u64>(2)?,
+                row.get::<_, u64>(3)?,
             ))
         })?;
         rows.map(|row| {
-            let (member, last_seq, epoch) = row?;
+            let (member, last_seq, hybrid_count, epoch) = row?;
             Ok(BoundFreeze {
                 member: to_public_key(member)?,
                 last_seq,
+                hybrid_count,
                 epoch,
             })
         })
         .collect()
+    }
+
+    /// The hybrid numbers a removed member's log takes, if they were
+    /// removed: any higher is void.
+    pub(crate) fn frozen_hybrid_count(&self, member: &PublicKey) -> Result<Option<u64>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT hybrid_count FROM frozen_authors WHERE member = ?",
+                [member.as_bytes()],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     /// Where a removed member's log ends, if they were removed.

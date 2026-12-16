@@ -1,6 +1,8 @@
-//! Op slots an author signed two different versions of (#109). Neither
-//! version counts on any device, so everyone ends up alike whichever one
-//! they saw. Rebuilds keep these rows; the bucket's proofs give them back.
+//! Proofs that an author signed two different versions of one op (#109),
+//! and the pairs of an Ed25519 and a hybrid version that `slots` chooses
+//! between. Each kind of proof is kept once per place, so every device ends
+//! up alike whichever versions it saw. Rebuilds keep these rows; the
+//! bucket's proofs give them back.
 
 use std::collections::{HashMap, HashSet};
 
@@ -9,7 +11,7 @@ use iroh::PublicKey;
 use rusqlite::{OptionalExtension, params};
 
 use super::{ApplyContext, Store, private::read_key};
-use crate::{crypto::OP_FORMAT, ops::Envelope};
+use crate::crypto::OP_FORMAT;
 
 /// The format of the fork proofs this version writes and judges. A proof
 /// leads with it, read before anything else.
@@ -33,50 +35,115 @@ pub(crate) enum NewerClaim {
     Op(u32),
 }
 
-/// A fork whose proof checked out.
+/// What a proof that checked out shows about a place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ProofKind {
+    /// Two versions signed with Ed25519 alone: neither counts.
+    Ed25519,
+    /// Two hybrid versions: nothing at the place counts.
+    Hybrid,
+    /// One version of each: the rules in `slots` choose.
+    Pair,
+}
+
+impl ProofKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            ProofKind::Ed25519 => "ed25519",
+            ProofKind::Hybrid => "hybrid",
+            ProofKind::Pair => "pair",
+        }
+    }
+
+    fn parse(kind: &str) -> Result<Self> {
+        Ok(match kind {
+            "ed25519" => ProofKind::Ed25519,
+            "hybrid" => ProofKind::Hybrid,
+            "pair" => ProofKind::Pair,
+            other => anyhow::bail!("an unknown kind of fork proof in the store: {other}"),
+        })
+    }
+}
+
+/// A proof that checked out, or one we hold.
 pub(crate) struct CheckedFork {
     pub author: PublicKey,
     pub seq: u64,
+    pub kind: ProofKind,
     pub proof: Vec<u8>,
+    /// What a copy of the proof is named after: the hash of the proof, and
+    /// that of its versions the other way round.
+    pub name_hashes: [String; 2],
 }
 
+/// Set once a proof shows someone else signing as this device.
+const SIGNED_AS_THIS_DEVICE_META: &str = "signed_as_this_device";
+
 impl Store {
-    pub fn is_forked(&self, author: &PublicKey, seq: u64) -> Result<bool> {
+    /// Notes, for good, that a proof showed someone signing as this device.
+    pub(crate) fn note_signed_as_this_device(&self) -> Result<()> {
+        self.set_meta(SIGNED_AS_THIS_DEVICE_META, &[1])
+    }
+
+    pub(crate) fn is_signed_as_this_device(&self) -> Result<bool> {
+        Ok(self.meta(SIGNED_AS_THIS_DEVICE_META)?.is_some())
+    }
+
+    pub(crate) fn has_proof(&self, author: &PublicKey, seq: u64, kind: ProofKind) -> Result<bool> {
         self.exists(
-            "SELECT 1 FROM forks WHERE author = ? AND seq = ?",
-            params![author.as_bytes(), seq],
+            "SELECT 1 FROM forks WHERE author = ? AND seq = ? AND kind = ?",
+            params![author.as_bytes(), seq, kind.as_str()],
         )
     }
 
-    /// The envelope we applied for `author`'s op `seq`, if any.
-    pub(crate) fn applied_envelope(&self, author: &PublicKey, seq: u64) -> Result<Option<Envelope>> {
-        let bytes: Option<Vec<u8>> = self
+    /// The pair of an Ed25519 and a hybrid version known for `author`'s
+    /// place `seq`, if any.
+    pub(crate) fn pair_proof(&self, author: &PublicKey, seq: u64) -> Result<Option<Vec<u8>>> {
+        Ok(self
             .db
             .query_row(
-                "SELECT envelope FROM ops WHERE author = ? AND seq = ?",
+                "SELECT proof FROM forks WHERE author = ? AND seq = ? AND kind = 'pair'",
                 params![author.as_bytes(), seq],
                 |row| row.get(0),
             )
-            .optional()?;
-        Ok(bytes.map(|bytes| postcard::from_bytes(&bytes)).transpose()?)
+            .optional()?)
     }
 
-    /// Records checked forks and rebuilds the views once without their ops.
-    /// Returns whether any was new.
+    /// Records checked proofs, settles their authors' places again, and
+    /// rebuilds the views once if what counts changed. Returns whether it
+    /// did.
     pub(crate) fn record_forks(&self, forks: &[CheckedFork], context: ApplyContext<'_>) -> Result<bool> {
         self.atomically(|store| {
-            let mut is_new = false;
-            for fork in forks {
-                is_new |= store.db.execute(
-                    "INSERT OR IGNORE INTO forks (author, seq, proof) VALUES (?, ?, ?)",
-                    params![fork.author.as_bytes(), fork.seq, fork.proof],
-                )? > 0;
-            }
-            if is_new {
-                store.rebuild_views(context)?;
-            }
-            Ok(is_new)
+            let changed_from = store.record_proofs(forks)?;
+            store.settle_and_rebuild(&changed_from, context)
         })
+    }
+
+    /// Keeps proofs, each kind once per place. Returns the authors of the
+    /// new ones, each with the earliest place they name.
+    pub(crate) fn record_proofs(&self, forks: &[CheckedFork]) -> Result<HashMap<PublicKey, u64>> {
+        let mut changed_from = HashMap::new();
+        for fork in forks {
+            let is_new = self.db.execute(
+                "INSERT OR IGNORE INTO forks (author, seq, kind, proof, name_hash, other_order_name_hash)
+                 VALUES (?, ?, ?, ?, ?, ?)",
+                params![
+                    fork.author.as_bytes(),
+                    fork.seq,
+                    fork.kind.as_str(),
+                    fork.proof,
+                    fork.name_hashes[0],
+                    fork.name_hashes[1]
+                ],
+            )? > 0;
+            if is_new {
+                changed_from
+                    .entry(fork.author)
+                    .and_modify(|earliest: &mut u64| *earliest = (*earliest).min(fork.seq))
+                    .or_insert(fork.seq);
+            }
+        }
+        Ok(changed_from)
     }
 
     /// Remembers a fork proof that proved nothing (`waiting_for_epoch` is
@@ -134,25 +201,43 @@ impl Store {
         })
     }
 
-    /// Every op slot proved forked.
-    pub(crate) fn forked_slots(&self) -> Result<HashSet<(PublicKey, u64)>> {
-        let mut statement = self.db.prepare("SELECT author, seq FROM forks")?;
+    /// What copies of the proofs we hold are named after, by place.
+    pub(crate) fn fork_proof_names(&self) -> Result<HashMap<(PublicKey, u64), HashSet<String>>> {
+        let mut statement = self
+            .db
+            .prepare("SELECT author, seq, name_hash, other_order_name_hash FROM forks")?;
+        let mut rows = statement.query([])?;
+        let mut names: HashMap<(PublicKey, u64), HashSet<String>> = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let place = (read_key(row.get(0)?)?, row.get(1)?);
+            names.entry(place).or_default().extend([row.get(2)?, row.get(3)?]);
+        }
+        Ok(names)
+    }
+
+    /// Places proved forked by two hybrid versions: nothing counts there,
+    /// whatever else is learned, so their proof objects aren't searched.
+    pub(crate) fn hybrid_forked_slots(&self) -> Result<HashSet<(PublicKey, u64)>> {
+        let mut statement = self
+            .db
+            .prepare("SELECT author, seq FROM forks WHERE kind = 'hybrid'")?;
         let slots = statement
             .query_map([], |row| Ok((read_key(row.get(0)?)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(slots)
     }
 
-    /// Proof objects not worth fetching again: they proved nothing, still
-    /// wait for an epoch key we don't have, or claimed a format we don't
-    /// read.
+    /// Proof objects not worth fetching again: they proved nothing or
+    /// nothing new, hold a proof we put up or learned, still wait for an
+    /// epoch key we don't have, or claimed a format we don't read.
     pub(crate) fn settled_fork_proofs(&self) -> Result<HashSet<String>> {
         let mut statement = self.db.prepare(
             "SELECT path FROM fork_proofs_checked c
              WHERE (c.waiting_for_epoch IS NULL
                     OR NOT EXISTS (SELECT 1 FROM epoch_keys k WHERE k.epoch = c.waiting_for_epoch))
                AND (c.newer_proof_format IS NULL OR c.newer_proof_format > ?)
-               AND (c.newer_op_format IS NULL OR c.newer_op_format > ?)",
+               AND (c.newer_op_format IS NULL OR c.newer_op_format > ?)
+             UNION SELECT path FROM fork_proof_copies",
         )?;
         let paths = statement
             .query_map([FORK_PROOF_FORMAT, OP_FORMAT], |row| row.get(0))?
@@ -211,19 +296,20 @@ impl Store {
         Ok(())
     }
 
-    /// The object in the bucket last known to hold a proof of `author`'s
-    /// fork at `seq`, and its version then (`None` when the bucket didn't
-    /// give one).
+    /// The object in the bucket last known to hold a proof of this kind
+    /// about `author`'s place `seq`, and its version then (`None` when the
+    /// bucket didn't give one).
     pub(crate) fn fork_proof_copy(
         &self,
         author: &PublicKey,
         seq: u64,
+        kind: ProofKind,
     ) -> Result<Option<(String, Option<String>)>> {
         Ok(self
             .db
             .query_row(
-                "SELECT path, version FROM fork_proof_copies WHERE author = ? AND seq = ?",
-                params![author.as_bytes(), seq],
+                "SELECT path, version FROM fork_proof_copies WHERE author = ? AND seq = ? AND kind = ?",
+                params![author.as_bytes(), seq, kind.as_str()],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?)
@@ -233,25 +319,43 @@ impl Store {
         &self,
         author: &PublicKey,
         seq: u64,
+        kind: ProofKind,
         path: &str,
         version: Option<&str>,
     ) -> Result<()> {
         self.db.execute(
-            "INSERT OR REPLACE INTO fork_proof_copies (author, seq, path, version) VALUES (?, ?, ?, ?)",
-            params![author.as_bytes(), seq, path, version],
+            "INSERT OR REPLACE INTO fork_proof_copies (author, seq, kind, path, version) VALUES (?, ?, ?, ?, ?)",
+            params![author.as_bytes(), seq, kind.as_str(), path, version],
         )?;
         Ok(())
     }
 
-    /// Every fork we know of, with its proof.
-    pub(crate) fn fork_proofs(&self) -> Result<Vec<(PublicKey, u64, Vec<u8>)>> {
-        let mut statement = self
-            .db
-            .prepare("SELECT author, seq, proof FROM forks ORDER BY author, seq")?;
-        let forks = statement
-            .query_map([], |row| Ok((read_key(row.get(0)?)?, row.get(1)?, row.get(2)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(forks)
+    /// Every proof we hold.
+    pub(crate) fn fork_proofs(&self) -> Result<Vec<CheckedFork>> {
+        let mut statement = self.db.prepare(
+            "SELECT author, seq, kind, proof, name_hash, other_order_name_hash FROM forks
+                 ORDER BY author, seq, kind",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                read_key(row.get(0)?)?,
+                row.get(1)?,
+                row.get::<_, String>(2)?,
+                row.get(3)?,
+                [row.get(4)?, row.get(5)?],
+            ))
+        })?;
+        rows.map(|row| {
+            let (author, seq, kind, proof, name_hashes) = row?;
+            Ok(CheckedFork {
+                author,
+                seq,
+                kind: ProofKind::parse(&kind)?,
+                proof,
+                name_hashes,
+            })
+        })
+        .collect()
     }
 }
 

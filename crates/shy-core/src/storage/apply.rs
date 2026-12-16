@@ -61,12 +61,8 @@ impl Applied {
 
 impl Store {
     /// Applies an op if its author may make it in this workspace; a rule
-    /// violation otherwise. An op its author also signed another version
-    /// of changes nothing.
+    /// violation otherwise.
     pub fn apply_permitted(&self, verified: &VerifiedOp, context: ApplyContext<'_>) -> Result<Applied> {
-        if self.is_forked(&verified.author, verified.seq)? {
-            return Ok(Applied::default());
-        }
         if !self.is_permitted(
             &verified.body.op,
             &verified.author,

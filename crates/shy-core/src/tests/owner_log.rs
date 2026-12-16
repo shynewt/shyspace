@@ -142,8 +142,10 @@ async fn another_devices_op_for_a_taken_position_is_void() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_later_op_of_the_same_device_for_a_taken_position_is_void() {
     let ([_admin, bob, carol, _dave], channel, first, rotation) = a_rotated_channel().await;
-    let mut forger = Forger::new(&bob);
-    forger.seal_private(&first, PrivateOp::Content(message(&bob, &channel, "skipped")));
+    // Bob's own store doesn't hold the forged rotation: go on after it.
+    let number = bob.state().store.next_hybrid_number(&bob.me()).unwrap();
+    let mut forger = Forger::new(&bob).numbered(number + 1);
+    forger.next_seq += 1;
     let later = forger.seal_private(&first, rotation_op(2, 2, commitment(&new_channel_key())));
     assert!(later.seq > rotation.seq);
     assert_void_without_rebuild(&carol, &channel, 2, op_of(&rotation, &bob), later);
@@ -461,7 +463,8 @@ async fn an_owner_op_sealed_before_the_previous_ops_epoch_doesnt_count() {
         )
     };
     let backdated = rotate_under(&mut Forger::new(&carol).in_epoch(old_epoch));
-    let mut current = Forger::new(&carol);
+    let number = carol.state().store.next_hybrid_number(&carol.me()).unwrap();
+    let mut current = Forger::new(&carol).numbered(number + 1);
     current.next_seq += 1;
     let in_its_epoch = rotate_under(&mut current);
 

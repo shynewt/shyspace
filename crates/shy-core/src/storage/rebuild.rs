@@ -12,6 +12,7 @@ use tracing::warn;
 
 use super::{ApplyContext, Settling, Store};
 use crate::{
+    membership::device::BoundFreeze,
     ops::{MAX_ID_CHARS, MAX_STORED_NUMBER, Op, RuleViolation, VerifiedOp},
     pages::{self, PageMerge},
     private::ids::is_private_id,
@@ -66,17 +67,24 @@ struct PageReplay {
 impl Store {
     /// Records where a removed member's log ends and takes their later ops
     /// out of the log, leaving the views for [`Self::finish_view_work`].
-    /// Returns whether any op was taken out.
-    pub(crate) fn freeze_log(&self, member: &PublicKey, last_seq: u64, frozen_epoch: u64) -> Result<bool> {
-        // No op has a seq past what the store holds (receiving refuses
-        // them), so freezing past it means the same as freezing there.
-        let last_seq = last_seq.min(MAX_STORED_NUMBER);
-        self.record_frozen_author(member, last_seq, frozen_epoch)?;
+    /// Returns whether what counts changed: an op was taken out, or one
+    /// numbered past the freeze's count no longer counts.
+    pub(crate) fn freeze_log(&self, freeze: &BoundFreeze) -> Result<bool> {
+        // No op has a seq or number past what the store holds (receiving
+        // refuses them), so freezing past it means the same as freezing
+        // there.
+        let freeze = BoundFreeze {
+            last_seq: freeze.last_seq.min(MAX_STORED_NUMBER),
+            hybrid_count: freeze.hybrid_count.min(MAX_STORED_NUMBER),
+            ..*freeze
+        };
+        self.record_frozen_author(&freeze)?;
         let dropped = self.db.execute(
             "DELETE FROM ops WHERE author = ? AND seq > ?",
-            params![member.as_bytes(), last_seq],
+            params![freeze.member.as_bytes(), freeze.last_seq],
         )?;
-        Ok(dropped > 0)
+        let settled = self.settle_places(&freeze.member)?;
+        Ok(dropped > 0 || !settled.is_empty())
     }
 
     /// Notes what the views still need after freezing these logs: a rebuild
@@ -187,6 +195,7 @@ impl Store {
     /// in its authors' order. Runs inside a transaction.
     pub(crate) fn rebuild_views(&self, context: ApplyContext<'_>) -> Result<()> {
         self.clear_owed_rebuild()?;
+        self.settle_all_places()?;
         self.replace_pending_pages();
         for table in SHARED_VIEW_TABLES {
             self.db.execute(&format!("DELETE FROM {table}"), [])?;

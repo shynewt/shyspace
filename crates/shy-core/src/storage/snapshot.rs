@@ -16,6 +16,8 @@ const OP_LOG_TABLES: &[&str] = &[
     "fork_proofs_checked",
     "fork_proof_failures",
     "fork_proof_copies",
+    "hybrid_numbers",
+    "dropped_slots",
 ];
 
 /// This device's own state (read positions, alert levels and saved

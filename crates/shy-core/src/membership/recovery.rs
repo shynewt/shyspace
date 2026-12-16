@@ -509,7 +509,7 @@ impl Workspace {
                 continue;
             };
             let is_next = envelope.seq == applied_through + 1;
-            let is_unverified = match crypto::signed_body(&envelope, &key, state.store.pins()) {
+            let is_unverified = match crypto::signed_content(&envelope, &key, state.store.pins()) {
                 Ok(_) => false,
                 Err(error) if is_next && error.downcast_ref::<crypto::NewerFormat>().is_some() => true,
                 Err(_) => continue,
