@@ -598,8 +598,15 @@ pub(crate) fn is_invisible_format_char(c: char) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use std::cell::Cell;
+
     use super::*;
+    use crate::{
+        membership::device_change::DeviceChange,
+        private::ops::{OwnerChange, PrivateOp},
+        signing::HybridSignature,
+    };
 
     #[test]
     fn statuses_saved_as_busy_or_not_still_read_the_same() {
@@ -623,5 +630,133 @@ mod tests {
                 is_bot: false
             }
         );
+    }
+
+    /// An enum's name and its kinds, in order.
+    pub(crate) type KindsOf = (&'static str, &'static [&'static str]);
+
+    /// The kinds of each enum in an op's body at each view rules version,
+    /// oldest first. An op is stored with its kinds' positions, so kinds are
+    /// only added at the end. An older version keeps an op with a kind it
+    /// doesn't know unread, and only a rebuild under newer view rules applies
+    /// it, so new kinds come in a new entry with raised `VIEW_RULES`. Each
+    /// release's fixture records the entry it was made under, which pins it.
+    pub(crate) const KINDS_AT_EACH_VIEW_RULES: &[(u8, &[KindsOf])] = &[(
+        10,
+        &[
+            (
+                "Op",
+                &[
+                    "Profile",
+                    "ChannelCreate",
+                    "Message",
+                    "Reaction",
+                    "PageCreate",
+                    "PageRename",
+                    "DocUpdate",
+                    "StorageSettings",
+                    "MessageEdit",
+                    "ChannelRename",
+                    "Delete",
+                    "Status",
+                    "SealingKey",
+                    "KeyGrant",
+                    "Sealed",
+                    "ProfileDetails",
+                    "File",
+                    "ProfilePicture",
+                    "FileRename",
+                    "WorkspaceIcon",
+                    "WorkspaceLook",
+                    "DeviceChange",
+                    "DeviceKey",
+                    "PersonSecrets",
+                    "PersonKey",
+                ],
+            ),
+            (
+                "PrivateOp",
+                &["Create", "Owner", "OwnerDelete", "Leave", "Content", "Joined"],
+            ),
+            ("OwnerChange", &["Add", "Remove", "Rotate", "HandOver", "Claim"]),
+            ("DeviceChange", &["Link", "Remove"]),
+            ("StatusAlerts", &["All", "Nothing", "Mentions"]),
+            ("HybridSignature", &["Ed25519MlDsa65"]),
+        ],
+    )];
+
+    #[test]
+    fn a_new_kind_in_an_op_comes_with_new_view_rules() {
+        for pair in KINDS_AT_EACH_VIEW_RULES.windows(2) {
+            let [(older_rules, older), (newer_rules, newer)] = pair else {
+                unreachable!("windows of two")
+            };
+            assert!(newer_rules > older_rules, "each entry raises the view rules");
+            assert_ne!(older, newer, "an entry raises the view rules only for new kinds");
+            for (name, kinds) in *older {
+                let (_, newer_kinds) = newer
+                    .iter()
+                    .find(|(newer_name, _)| newer_name == name)
+                    .unwrap_or_else(|| panic!("{name} left the history"));
+                assert!(
+                    newer_kinds.starts_with(kinds),
+                    "{name}'s kinds were reordered or removed"
+                );
+            }
+        }
+        let (rules, kinds) = KINDS_AT_EACH_VIEW_RULES.last().expect("the history isn't empty");
+        assert_eq!(
+            (*rules, kinds.to_vec()),
+            (crate::storage::VIEW_RULES, kinds_now()),
+            "the kinds in an op changed: add an entry with the new kinds at the end of their \
+             enum and raise VIEW_RULES to it; never reorder or remove a kind"
+        );
+    }
+
+    /// The kinds of each enum in an op's body, as the code has them now.
+    pub(crate) fn kinds_now() -> Vec<KindsOf> {
+        vec![
+            ("Op", variant_names::<Op>()),
+            ("PrivateOp", variant_names::<PrivateOp>()),
+            ("OwnerChange", variant_names::<OwnerChange>()),
+            ("DeviceChange", variant_names::<DeviceChange>()),
+            ("StatusAlerts", variant_names::<StatusAlerts>()),
+            // Inside a device link's identity binding, as bytes.
+            ("HybridSignature", variant_names::<HybridSignature>()),
+        ]
+    }
+
+    /// The variants serde's derive names for `T`, in their order.
+    fn variant_names<T: serde::de::DeserializeOwned>() -> &'static [&'static str] {
+        let names = Cell::new(None);
+        assert!(T::deserialize(VariantNames(&names)).is_err());
+        names.get().expect("the type is an enum")
+    }
+
+    /// Takes the variant names serde's derive hands an enum's deserializer, then stops.
+    struct VariantNames<'a>(&'a Cell<Option<&'static [&'static str]>>);
+
+    impl<'de> serde::Deserializer<'de> for VariantNames<'_> {
+        type Error = serde::de::value::Error;
+
+        fn deserialize_any<V: serde::de::Visitor<'de>>(self, _visitor: V) -> Result<V::Value, Self::Error> {
+            Err(serde::de::Error::custom("not an enum"))
+        }
+
+        fn deserialize_enum<V: serde::de::Visitor<'de>>(
+            self,
+            _name: &'static str,
+            variants: &'static [&'static str],
+            _visitor: V,
+        ) -> Result<V::Value, Self::Error> {
+            self.0.set(Some(variants));
+            Err(serde::de::Error::custom("only the names were wanted"))
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf
+            option unit unit_struct newtype_struct seq tuple tuple_struct map struct identifier
+            ignored_any
+        }
     }
 }
