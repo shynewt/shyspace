@@ -542,6 +542,14 @@ impl Workspace {
         }
         config.mark_complete(&data.path)?;
         let workspace = Self::start(data, local, mls, config, Opening::Member(connect), options).await?;
+        #[cfg(test)]
+        if CUT_SHORT_JOINS
+            .lock()
+            .expect("cut-short joins lock poisoned")
+            .contains(&data.path)
+        {
+            bail!("a simulated crash while joining");
+        }
         workspace.finish_writes_left_over()?;
         Ok(workspace)
     }
@@ -1048,6 +1056,11 @@ fn is_signed_by_admin(invite: &Invite, purpose: Purpose, bytes: Result<Vec<u8>>,
 /// died then; keyed by folder so tests running alongside aren't touched.
 #[cfg(test)]
 pub(crate) static CUT_SHORT_CREATES: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+/// Folders whose join stops just after it is complete, before it writes
+/// the newcomer's name.
+#[cfg(test)]
+pub(crate) static CUT_SHORT_JOINS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 
 /// Folders whose clearing stops after its first database, as a crash or a
 /// file that won't delete would stop it.

@@ -35,11 +35,7 @@ use crate::{
 
 /// What the scenario doesn't hold yet. Empty once the scenario is complete,
 /// and until then no release keeps a fixture.
-const NOT_IN_THE_SCENARIO_YET: &[&str] = &[
-    "meta pending_profile",
-    "meta recovery_oversized_generation",
-    "meta unsettled_commit",
-];
+const NOT_IN_THE_SCENARIO_YET: &[&str] = &["meta recovery_oversized_generation", "meta unsettled_commit"];
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "run once from a release's tag, to keep that release's workspace (docs/development.md)"]

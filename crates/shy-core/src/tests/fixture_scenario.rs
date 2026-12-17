@@ -28,7 +28,7 @@ use crate::{
     storage::VIEW_RULES,
     transport::bucket::Bucket,
     views::NotifyLevel,
-    workspace::{FileSource, NewFile, StorageUpdate},
+    workspace::{CUT_SHORT_JOINS, FileSource, NewFile, StorageUpdate},
 };
 
 pub const WELCOME: &str = "Welcome to the fixture";
@@ -57,6 +57,7 @@ pub async fn make_fixture(folder: &Path) -> Result<()> {
     share_files(&ada, &bob, &general).await?;
     talk_privately(&ada, &bob).await?;
     come_and_go(&ada, &bob, &bucket, &general).await?;
+    stop_dan_before_his_name(&ada, folder, &bucket).await?;
     let phone = link_bobs_devices(folder, &ada, &bob, &bucket).await?;
     sign_as_the_phone(&ada, &bob, &phone, &bucket).await?;
     push_notices_to_the_phone(&ada, &bob, &phone, &general, &welcome).await?;
@@ -206,6 +207,23 @@ async fn approve_after_the_joiner_stopped(ada: &Workspace, folder: &Path, bucket
         "Erin's join went on after she stopped it"
     );
     ada.approve_invite(&token).await
+}
+
+/// Dan's app stops just after he joins, before it writes his name, and he
+/// hasn't opened it since, so his store still holds that name.
+async fn stop_dan_before_his_name(ada: &Workspace, folder: &Path, bucket: &Bucket) -> Result<()> {
+    let dan = folder.join("dan");
+    let cut_short = || CUT_SHORT_JOINS.lock().expect("cut-short joins lock poisoned");
+    cut_short().push(dan.clone());
+    let invite = ada.create_test_invite("Dan", Duration::from_secs(600))?;
+    let token = invite.token.clone();
+    let joining = start_cancellable_join(invite, &dan, bucket, "Dan", false, JoinCancel::new());
+    wait_for_request(ada, &token).await;
+    ada.approve_invite(&token).await?;
+    let joined = joining.await?;
+    cut_short().retain(|folder| *folder != dan);
+    ensure!(joined.is_err(), "Dan's join wasn't cut short");
+    Ok(())
 }
 
 /// What each device keeps for itself: how it shows and sounds, and what

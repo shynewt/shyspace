@@ -447,6 +447,37 @@ async fn a_create_cut_short_finishes_the_admins_name_on_the_next_open() {
     );
 }
 
+/// A join cut short after its folder is complete still writes the
+/// newcomer's name on the next open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_join_cut_short_finishes_the_newcomers_name_on_the_next_open() {
+    let root = tempfile::tempdir().unwrap();
+    let bucket = memory_bucket();
+    let admin = create_admin(&root.path().join("ada"), &bucket).await;
+    let dan_dir = root.path().join("dan");
+    let cut_short = || crate::workspace::CUT_SHORT_JOINS.lock().unwrap();
+    cut_short().push(dan_dir.clone());
+    let invite = admin.create_test_invite("Dan", Duration::from_secs(600)).unwrap();
+    let token = invite.token.clone();
+    let joining = start_join(invite, &dan_dir, &bucket, "Dan", false);
+    wait_for_request(&admin, &token).await;
+    admin.approve_invite(&token).await.unwrap();
+    let joined = joining.await.unwrap();
+    cut_short().retain(|dir| *dir != dan_dir);
+    assert!(joined.is_err(), "the join was cut short");
+
+    let reopened = crate::Workspace::open_with(
+        &data_dir(&dan_dir),
+        connector(&bucket),
+        crate::Networking::Offline,
+    )
+    .await
+    .unwrap();
+    sync_all(&[&admin, &reopened]).await;
+
+    assert!(admin.members().unwrap().iter().any(|member| member.name == "Dan"));
+}
+
 /// Lets `name` in through a new invite; they take the answer but don't sync
 /// yet, so their answer is still owed. Returns them and the invite's token.
 async fn approved_but_unsynced(
