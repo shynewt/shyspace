@@ -325,6 +325,17 @@ class HomeScreenTest {
     }
 
     @Test
+    fun aWarningThatSomeoneSignedAsThisDeviceSaysWhatToCheck() {
+        showHomeWith(listOf(sampleChannel("general")), emptyList())
+
+        shown = (shown as HomeState.Ready).copy(syncLine = SyncLine.SignedAsThisDevice)
+
+        val detail = "Someone signed a change as this device that it never made. Messages you sent may not have arrived: " +
+            "check, and send again any that are missing. Membership and key changes are still safe."
+        compose.onNode(hasText("Someone signed as this device") and hasText(detail)).assertIsDisplayed().assert(announcedPolitely)
+    }
+
+    @Test
     fun eachRemovalSaysWhatHappened() {
         assertEquals(R.string.phone_likely_removed, removalLine(Removal.LIKELY_REMOVED))
         assertEquals(null, removalLine(Removal.REMOVED))

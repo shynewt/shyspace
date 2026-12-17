@@ -52,6 +52,7 @@ test("an update notice names whose app sent what this version can't read, withou
     likely_removed: false,
     needs_update: true,
     needs_update_from: from,
+    signed_as_this_device: false,
   });
   await answerWith(page, "status", stuck([grace]), { kind: "sync" });
   await page.getByText("Update shyspace").hover();
@@ -74,6 +75,33 @@ test("an update notice names whose app sent what this version can't read, withou
   );
 });
 
+test("a warning that someone signed as this device shows beside the sync status, not instead of it", async ({
+  page,
+}) => {
+  const warned = (error: string | null) => ({
+    peers: 1,
+    last_sync_ms: Date.now(),
+    error,
+    removed: false,
+    likely_removed: false,
+    needs_update: false,
+    needs_update_from: [],
+    signed_as_this_device: true,
+  });
+  await answerWith(page, "status", warned(null), { kind: "sync" });
+
+  await expect(page.getByText("Live · 1 peer")).toBeVisible();
+  await page.getByText("Someone signed as this device").hover();
+  await expect(page.getByRole("tooltip")).toHaveText(
+    "Someone signed a change as this device that it never made. Messages you sent may not have arrived: check, and send again any that are missing. Membership and key changes are still safe.",
+  );
+
+  await page.mouse.move(600, 400);
+  await answerWith(page, "status", warned("The bucket can't be reached."), { kind: "sync" });
+  await expect(page.getByText("Sync problem")).toBeVisible();
+  await expect(page.getByText("Someone signed as this device")).toBeVisible();
+});
+
 test("a workspace you were removed from says so, rather than connecting forever", async ({ page }) => {
   const removedAfterRestart = {
     peers: 0,
@@ -83,6 +111,7 @@ test("a workspace you were removed from says so, rather than connecting forever"
     likely_removed: false,
     needs_update: false,
     needs_update_from: [],
+    signed_as_this_device: false,
   };
   await answerWith(page, "status", removedAfterRestart, { kind: "sync" });
 
@@ -99,6 +128,7 @@ test("a device that may have been removed says so calmly, rather than showing a 
     likely_removed: true,
     needs_update: false,
     needs_update_from: [],
+    signed_as_this_device: false,
   };
   await answerWith(page, "status", turnedAway, { kind: "sync" });
   await page
@@ -122,6 +152,7 @@ test("syncing through the bucket alone looks calm, not like a warning", async ({
     likely_removed: false,
     needs_update: false,
     needs_update_from: [],
+    signed_as_this_device: false,
   };
   await answerWith(page, "status", idle, { kind: "sync" });
 

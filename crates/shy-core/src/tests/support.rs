@@ -24,7 +24,6 @@ use crate::{
     },
     signing::SigningKeys,
     storage::{ProofKind, StoredKey, TEST_DB_KEY},
-    sync::SIGNED_AS_THIS_DEVICE,
     transport::bucket::{Bucket, Connector},
     views::InviteState,
 };
@@ -368,7 +367,14 @@ pub async fn sync_all_with_one_warned(others: &[&Workspace], signed_as: &Workspa
         sync_all(others).await;
         signed_as.sync().await;
     }
-    assert_eq!(signed_as.status().error.as_deref(), Some(SIGNED_AS_THIS_DEVICE));
+    assert_warned_signed_as_this_device(signed_as);
+}
+
+/// The warning stands on its own: it fails no sync.
+pub fn assert_warned_signed_as_this_device(workspace: &Workspace) {
+    let status = workspace.status();
+    assert!(status.signed_as_this_device);
+    assert_eq!(status.error, None);
 }
 
 pub fn channel_id(workspace: &Workspace, name: &str) -> String {

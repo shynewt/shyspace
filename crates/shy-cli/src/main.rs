@@ -7,7 +7,11 @@ use std::{io::IsTerminal, path::PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use shy_core::{BucketConfig, DataDir, KeyStorage, Networking, Profile, Workspace, workspace::StorageUpdate};
+use shy_core::{
+    BucketConfig, DataDir, KeyStorage, Networking, Profile, Workspace,
+    sync::{SIGNED_AS_THIS_DEVICE, SyncStatus},
+    workspace::StorageUpdate,
+};
 
 const RECOVERY_KIT_VARIABLE: &str = "SHY_RECOVERY_KIT";
 const INVITE_VARIABLE: &str = "SHY_INVITE";
@@ -362,10 +366,16 @@ fn print_invites(invites: &[shy_core::views::Invite]) {
 }
 
 fn report_sync_error(workspace: &Workspace) -> Result<()> {
-    match workspace.status().error {
-        Some(error) => bail!("sync failed: {error}"),
+    match sync_problem(&workspace.status()) {
+        Some(problem) => bail!("sync failed: {problem}"),
         None => Ok(()),
     }
+}
+
+fn sync_problem(status: &SyncStatus) -> Option<String> {
+    let warning = status.signed_as_this_device.then_some(SIGNED_AS_THIS_DEVICE);
+    let problems: Vec<&str> = [status.error.as_deref(), warning].into_iter().flatten().collect();
+    (!problems.is_empty()).then(|| problems.join(" "))
 }
 
 /// The recovery kit from `SHY_RECOVERY_KIT`, or else the first line of
@@ -441,6 +451,27 @@ mod tests {
     fn join_works_without_the_invite_on_the_command_line() {
         let cli = Cli::try_parse_from(["shy", "join", "--name", "Claude"]).unwrap();
         assert!(matches!(cli.command, Command::Join { invite: None, .. }));
+    }
+
+    /// The warning that someone signed as this device fails `sync` for good,
+    /// and a real failure still shows beside it.
+    #[test]
+    fn sync_fails_with_the_signed_as_this_device_warning_beside_any_error() {
+        assert_eq!(sync_problem(&SyncStatus::default()), None);
+
+        let warned = SyncStatus {
+            signed_as_this_device: true,
+            ..SyncStatus::default()
+        };
+        assert_eq!(sync_problem(&warned).as_deref(), Some(SIGNED_AS_THIS_DEVICE));
+
+        let failed_too = SyncStatus {
+            error: Some("the bucket is unreachable".into()),
+            ..warned
+        };
+        let problem = sync_problem(&failed_too).unwrap();
+        assert!(problem.contains("the bucket is unreachable"), "{problem}");
+        assert!(problem.contains(SIGNED_AS_THIS_DEVICE), "{problem}");
     }
 
     #[test]

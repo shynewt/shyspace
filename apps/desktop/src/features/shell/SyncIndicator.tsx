@@ -68,8 +68,22 @@ function describeStatus(
   return { tone: "pending", label: "Connecting…", detail: "Reaching the bucket and peers." };
 }
 
+const SIGNED_AS_THIS_DEVICE =
+  "Someone signed a change as this device that it never made. Messages you sent may not have arrived: check, and send again any that are missing. Membership and key changes are still safe.";
+
 export function SyncIndicator({ status }: { status: SyncStatus | undefined }) {
-  const { tone, label, detail } = describeStatus(status, useMembers());
+  const described = describeStatus(status, useMembers());
+  return (
+    <>
+      <StatusRow {...described} />
+      {status?.signed_as_this_device && (
+        <StatusRow tone="error" label="Someone signed as this device" detail={SIGNED_AS_THIS_DEVICE} />
+      )}
+    </>
+  );
+}
+
+function StatusRow({ tone, label, detail }: { tone: Tone; label: string; detail: string }) {
   return (
     <Tooltip label={detail} side="bottom">
       <div className="flex w-fit items-center gap-1.5 text-xs text-muted">

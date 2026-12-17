@@ -46,6 +46,9 @@ pub struct SyncProblems {
     pub needs_update: bool,
     /// The member ids whose apps sent it, when known.
     pub needs_update_from: Vec<String>,
+    /// Someone signed a change as this device that it never made. It stays
+    /// for good, beside the rest.
+    pub signed_as_this_device: bool,
 }
 
 impl From<SyncStatus> for SyncProblems {
@@ -54,6 +57,7 @@ impl From<SyncStatus> for SyncProblems {
             error: status.error,
             needs_update: status.needs_update,
             needs_update_from: status.needs_update_from,
+            signed_as_this_device: status.signed_as_this_device,
         }
     }
 }

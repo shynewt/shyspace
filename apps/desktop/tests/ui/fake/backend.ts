@@ -914,6 +914,7 @@ export class FakeBackend {
           likely_removed: this.likelyRemovedFrom !== null && this.likelyRemovedFrom === this.session?.workspace_id,
           needs_update: false,
           needs_update_from: [],
+          signed_as_this_device: false,
         };
       default:
         throw new Error(`fake backend: unknown command "${command}"`);

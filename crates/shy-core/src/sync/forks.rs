@@ -47,7 +47,7 @@ const PROOF_BYTES_PER_PASS: u64 = MAX_FORK_PROOF_BYTES;
 /// place ahead.
 const PROOF_LEAD: u64 = 1_000;
 
-pub(crate) const SIGNED_AS_THIS_DEVICE: &str = "Someone signed a change as this device that it never made. Messages you sent may not have arrived: check, and send again any that are missing. Membership and key changes are still safe.";
+pub const SIGNED_AS_THIS_DEVICE: &str = "Someone signed a change as this device that it never made. Messages you sent may not have arrived: check, and send again any that are missing. Membership and key changes are still safe.";
 
 enum Fetched {
     Bytes(Bytes),

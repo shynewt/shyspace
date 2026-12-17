@@ -30,7 +30,7 @@ use serde::Serialize;
 use tokio::sync::mpsc;
 use tracing::warn;
 
-pub(crate) use forks::SIGNED_AS_THIS_DEVICE;
+pub use forks::SIGNED_AS_THIS_DEVICE;
 #[cfg(test)]
 pub(crate) use forks::encode_fork_proof;
 use key_handoff::KeyState;
@@ -110,6 +110,10 @@ pub struct SyncStatus {
     /// Whose apps sent those changes (member ids), so a false alarm (junk
     /// signed on purpose) points at its source.
     pub needs_update_from: Vec<String>,
+    /// Someone signed a change as this device that it never made
+    /// ([`SIGNED_AS_THIS_DEVICE`] says what that means). It stays for good,
+    /// beside whatever else the status says: syncing goes on.
+    pub signed_as_this_device: bool,
 }
 
 impl SyncStatus {
@@ -624,8 +628,7 @@ impl Workspace {
                 errors.push(anyhow::anyhow!(ANOTHER_ADMIN_DEVICE));
             }
             match self.state().store.is_signed_as_this_device() {
-                Ok(true) => errors.push(anyhow::anyhow!(SIGNED_AS_THIS_DEVICE)),
-                Ok(false) => {}
+                Ok(is_signed_as) => self.status_lock().signed_as_this_device = is_signed_as,
                 Err(error) => errors.push(error),
             }
             let pulled = match kind {

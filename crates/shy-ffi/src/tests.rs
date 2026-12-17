@@ -578,16 +578,18 @@ async fn a_workspace_made_here_has_no_sync_problems() {
             error: None,
             needs_update: false,
             needs_update_from: Vec::new(),
+            signed_as_this_device: false,
         }
     );
 }
 
 #[test]
-fn sync_problems_carry_the_cores_reason_and_whose_apps_need_an_update() {
+fn sync_problems_carry_the_cores_reason_whose_apps_need_an_update_and_the_signed_as_warning() {
     let status = SyncStatus {
         error: Some("The bucket can't be reached.".into()),
         needs_update: true,
         needs_update_from: vec!["bob".into()],
+        signed_as_this_device: true,
         ..SyncStatus::default()
     };
 
@@ -597,6 +599,7 @@ fn sync_problems_carry_the_cores_reason_and_whose_apps_need_an_update() {
             error: Some("The bucket can't be reached.".into()),
             needs_update: true,
             needs_update_from: vec!["bob".into()],
+            signed_as_this_device: true,
         }
     );
 }

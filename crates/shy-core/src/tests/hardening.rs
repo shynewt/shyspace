@@ -13559,10 +13559,7 @@ async fn a_notice_preview_keeps_what_honest_text_needs() {
 /// can't write a late op back into their log.
 mod versions_of_both_kinds {
     use super::*;
-    use crate::{
-        membership::device_change::DeviceChange, ops::new_owned_id, storage::ProofKind,
-        sync::SIGNED_AS_THIS_DEVICE,
-    };
+    use crate::{membership::device_change::DeviceChange, ops::new_owned_id, storage::ProofKind};
 
     fn message(author: &Workspace, channel: &str, text: &str) -> Op {
         Op::Message {
@@ -13870,7 +13867,7 @@ mod versions_of_both_kinds {
             bob.send_message(channel, counted, None).unwrap();
         }
         bob.sync().await;
-        assert_eq!(bob.status().error.as_deref(), Some(SIGNED_AS_THIS_DEVICE));
+        assert_warned_signed_as_this_device(&bob);
         sync_all(&[&admin, &carol]).await;
 
         for member in [&admin, &bob, &carol] {
@@ -13935,7 +13932,7 @@ mod versions_of_both_kinds {
             .unwrap();
         bob.sync().await;
         assert!(is_forked(&bob, &bob.me(), mine));
-        assert_eq!(bob.status().error.as_deref(), Some(SIGNED_AS_THIS_DEVICE));
+        assert_warned_signed_as_this_device(&bob);
 
         drop(bob);
         let bob = Workspace::open_with(
@@ -13946,7 +13943,7 @@ mod versions_of_both_kinds {
         .await
         .unwrap();
         bob.sync().await;
-        assert_eq!(bob.status().error.as_deref(), Some(SIGNED_AS_THIS_DEVICE));
+        assert_warned_signed_as_this_device(&bob);
     }
 
     /// A forged Ed25519 version that reaches Bob beside his rename is kept
@@ -13967,7 +13964,7 @@ mod versions_of_both_kinds {
         let rival = bob.state().store.rival(&bob.me(), place);
         assert!(rival.unwrap().is_some());
         assert_eq!(name_of(&bob, &general), "renamed");
-        assert_eq!(bob.status().error.as_deref(), Some(SIGNED_AS_THIS_DEVICE));
+        assert_warned_signed_as_this_device(&bob);
     }
 
     /// A restore that lost ops can make the admin's device sign a second
@@ -13991,7 +13988,41 @@ mod versions_of_both_kinds {
         plant_fork(&bucket, &admin, &general, mine + 1).await;
         admin.sync().await;
 
-        assert_eq!(admin.status().error.as_deref(), Some(SIGNED_AS_THIS_DEVICE));
+        assert_warned_signed_as_this_device(&admin);
+    }
+
+    /// The warning has a place of its own in Bob's sync status: a pass
+    /// with nothing else wrong still counts as synced, and a real failure
+    /// shows as one beside it rather than behind it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_signed_as_this_device_warning_hides_no_other_status() {
+        let (_root, _bucket, admin, bob, _carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        let synced_before = bob.status().last_sync_ms;
+        assert!(
+            bob.receive(Forger::new(&bob).seal(message(&bob, &general, "forged")))
+                .is_err()
+        );
+        bob.sync().await;
+        assert_warned_signed_as_this_device(&bob);
+        assert!(
+            bob.status().last_sync_ms > synced_before,
+            "the pass counts as synced"
+        );
+
+        bob.state().store.execute_for_test(
+            "CREATE TRIGGER fail_applying BEFORE INSERT ON ops
+             BEGIN SELECT RAISE(ABORT, 'a simulated full disk'); END;",
+        );
+        admin.send_message(&general, "from the admin", None).unwrap();
+        admin.sync().await;
+        bob.sync().await;
+        bob.sync().await;
+
+        let status = bob.status();
+        assert!(status.signed_as_this_device);
+        let error = status.error.unwrap();
+        assert!(error.contains("a simulated full disk"), "{error}");
     }
 
     /// An op signed as Bob at a place he hasn't written was signed by
@@ -14013,7 +14044,7 @@ mod versions_of_both_kinds {
         assert!(bob.receive(forged).is_err());
         bob.sync().await;
 
-        assert_eq!(bob.status().error.as_deref(), Some(SIGNED_AS_THIS_DEVICE));
+        assert_warned_signed_as_this_device(&bob);
         assert!(texts(&bob, &general).is_empty());
         bob.send_message(&general, "real", None).unwrap();
         assert_eq!(bob.state().store.last_seq(&bob.me()).unwrap(), next);
@@ -14030,7 +14061,7 @@ mod versions_of_both_kinds {
         assert!(admin.receive(forged).is_err());
         admin.sync().await;
 
-        assert_eq!(admin.status().error.as_deref(), Some(SIGNED_AS_THIS_DEVICE));
+        assert_warned_signed_as_this_device(&admin);
         assert!(!texts(&admin, &general).contains(&"forged".to_string()));
     }
 

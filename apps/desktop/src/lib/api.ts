@@ -381,6 +381,8 @@ export type SyncStatus = {
   needs_update: boolean;
   /** Member ids of the teammates whose apps sent what this version can't read. */
   needs_update_from: string[];
+  /** Someone signed a change as this device that it never made. It stays for good, beside the rest of the status. */
+  signed_as_this_device: boolean;
 };
 export type BucketConfig = {
   endpoint: string;
