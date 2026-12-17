@@ -134,12 +134,7 @@ impl Store {
             .with_context(|| format!("no key for epoch {} of a stored op", envelope.epoch))?;
         match crypto::open(&envelope, &key, self.pins()) {
             Ok(verified) => Ok(Some(verified)),
-            Err(error)
-                if error.downcast_ref::<crypto::Unreadable>().is_some()
-                    || error.downcast_ref::<crypto::WrongSignatureKind>().is_some() =>
-            {
-                Ok(None)
-            }
+            Err(error) if error.downcast_ref::<crypto::Unreadable>().is_some() => Ok(None),
             Err(error) => Err(error.context("opening a stored op")),
         }
     }

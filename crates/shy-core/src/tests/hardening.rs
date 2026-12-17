@@ -618,23 +618,24 @@ async fn malformed_sealing_keys_from_others_are_skipped() {
 
 /// Someone who can forge Ed25519 signs Bob's next key op with it alone,
 /// announcing a sealing key of their own. A key op needs Bob's hybrid
-/// signature, so it is refused unstored, and Bob's real one still takes
-/// its place.
+/// signature, so it never applies: it is kept at its place like an op of a
+/// kind the app doesn't know, and Bob's real one still counts there.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_key_op_signed_with_ed25519_alone_is_refused_and_the_real_one_applies() {
+async fn a_key_op_signed_with_ed25519_alone_never_applies_and_the_real_one_does() {
     let (_root, _bucket, admin, bob) = admin_and_bob().await;
     let forgers_key = crate::private::crypto::new_sealing_key_pair().unwrap().public;
     let bobs_key = crate::private::crypto::new_sealing_key_pair().unwrap().public;
+    let announced = admin.state().store.sealing_key_of(&bob.me()).unwrap();
     let stripped = Forger::new(&bob)
         .signing_as(SignatureKind::Ed25519)
         .seal(Op::SealingKey { public: forgers_key });
     let seq = stripped.seq;
 
-    let refused = admin.receive(stripped).unwrap_err();
+    admin.receive(stripped).unwrap();
 
-    assert!(refused.is::<crypto::WrongSignatureKind>(), "{refused:#}");
     let state = admin.state();
-    assert!(!state.store.is_applied(&bob.me(), seq).unwrap());
+    assert!(state.store.is_applied(&bob.me(), seq).unwrap());
+    assert_eq!(state.store.sealing_key_of(&bob.me()).unwrap(), announced);
     assert!(
         state
             .store
@@ -690,18 +691,26 @@ async fn a_hybrid_op_waits_for_its_authors_pin() {
 }
 
 /// Hybrid unless frequent, both ways. Bob signs another message for the
-/// place of his first, hybrid, as if a hybrid op could win a place: it is
-/// refused and the first stays. A delete must suit whose item it removes:
-/// Bob's of his own signed hybrid, or the admin's of Bob's with Ed25519
-/// alone, removes nothing.
+/// place of his first, hybrid, as if a hybrid op could win a place with
+/// what it says: it never applies, and only takes the place from the first
+/// as any hybrid op of his could. A delete must suit whose item it
+/// removes: Bob's of his own signed hybrid, or the admin's of Bob's with
+/// Ed25519 alone, removes nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn each_kind_must_carry_the_signature_it_needs() {
     let (_root, _bucket, admin, bob) = admin_and_bob().await;
     let general = channel_id(&admin, "general");
     bob.send_message(&general, "the first", None).unwrap();
-    sync_all(&[&admin, &bob]).await;
     let first = bob.state().store.last_seq(&bob.me()).unwrap();
-    let bobs_message = admin.messages(&general, None, 50).unwrap()[0].id.clone();
+    bob.send_message(&general, "the kept", None).unwrap();
+    sync_all(&[&admin, &bob]).await;
+    let bobs_message = admin
+        .messages(&general, None, 50)
+        .unwrap()
+        .into_iter()
+        .find(|shown| shown.text == "the kept")
+        .unwrap()
+        .id;
     let mut second = Forger::new(&bob).signing_as(SignatureKind::Hybrid);
     second.next_seq = first;
     let second = second.seal(Op::Message {
@@ -711,8 +720,9 @@ async fn each_kind_must_carry_the_signature_it_needs() {
         reply_to: None,
     });
 
-    assert!(admin.receive(second).is_err());
+    admin.receive(second).unwrap();
     assert!(!is_forked(&admin, &bob.me(), first));
+    assert_eq!(texts_in(&admin, &general), ["the kept"]);
     let deletes = [
         Forger::new(&bob)
             .signing_as(SignatureKind::Hybrid)
@@ -723,20 +733,23 @@ async fn each_kind_must_carry_the_signature_it_needs() {
             .signing_as(SignatureKind::Ed25519)
             .seal(Op::Delete { id: bobs_message }),
     ];
+    let shown_before = [&admin, &bob].map(|member| texts_in(member, &general));
     for member in [&admin, &bob] {
         for delete in &deletes {
             take_in(member, delete);
         }
     }
-    for member in [&admin, &bob] {
-        assert_eq!(texts_in(member, &general), ["the first"]);
+    for (member, shown) in [&admin, &bob].into_iter().zip(shown_before) {
+        assert!(shown.contains(&"the kept".to_string()));
+        assert_eq!(texts_in(member, &general), shown);
     }
 }
 
 /// A removed member's hybrid ops keep verifying under the pin every member
-/// holds, so a newcomer reading their log counts their grant; a copy
-/// signed with another ML-DSA key, or with Ed25519 alone, proves nothing
-/// against it, as a fork or otherwise.
+/// holds, so a newcomer reading their log counts their grant. A copy signed
+/// with another ML-DSA key is refused, and one with Ed25519 alone is kept
+/// beside it like an op of a kind no version knows: neither proves a fork,
+/// and the grant still counts.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_removed_members_hybrid_op_verifies_for_a_newcomer_and_a_forged_one_does_not() {
     let (root, bucket, admin, bob) = admin_and_bob().await;
@@ -770,11 +783,15 @@ async fn a_removed_members_hybrid_op_verifies_for_a_newcomer_and_a_forged_one_do
         ..read.body
     };
     let forged = SigningKeys::forged(&bob.inner.identity, &SecretKey::generate());
-    for (keys, hybrid_number) in [(&forged, Some(1)), (&forged, None)] {
-        let copy = crypto::seal(keys, &epoch_key, real.epoch, grant_seq, hybrid_number, &body).unwrap();
-        assert!(carol.receive(copy).is_err());
-    }
+    let under_another_key = crypto::seal(&forged, &epoch_key, real.epoch, grant_seq, Some(1), &body).unwrap();
+    let stripped = crypto::seal(&forged, &epoch_key, real.epoch, grant_seq, None, &body).unwrap();
+    assert!(carol.receive(under_another_key).is_err());
+    carol.receive(stripped).unwrap();
+
     assert!(!is_forked(&carol, &bob.me(), grant_seq));
+    assert!(carol.state().store.rival(&bob.me(), grant_seq).unwrap().is_some());
+    let counted = carol.state().store.stored_op(&bob.me(), grant_seq).unwrap();
+    assert_eq!(counted.hybrid_number, read.hybrid_number);
 }
 
 /// A version that couldn't judge an op's kind (one added later) kept it in
@@ -14701,6 +14718,115 @@ mod versions_of_both_kinds {
             assert_eq!(name_of(member, &general), "general");
             assert!(texts(member, &general).is_empty());
         }
+    }
+
+    /// Bob's next place gets `first` and a `real` op, Admin in that order
+    /// and Carol the other way round, then Bob's next hybrid op after it,
+    /// renaming #general to "next". What each shows at that place (taken,
+    /// the channel's name, its messages), then again after rebuilding.
+    async fn shown_after_bobs_place_gets(
+        first: impl Fn(&Workspace, u64, u64) -> Envelope,
+        real: impl Fn(&Workspace) -> Envelope,
+    ) -> Vec<(bool, String, Vec<String>)> {
+        let (_root, _bucket, admin, bob, carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        let place = bob.state().store.next_seq(&bob.me()).unwrap();
+        let number = bob.state().store.next_hybrid_number(&bob.me()).unwrap();
+        let first = first(&bob, place, number);
+        let real = real(&bob);
+        let mut after = Forger::new(&bob).numbered(number + 1);
+        after.next_seq = place + 1;
+        let after = after.seal(rename(&general, "next"));
+
+        admin.receive(first.clone()).unwrap();
+        admin.receive(real.clone()).unwrap();
+        carol.receive(real).unwrap();
+        carol.receive(first).unwrap();
+        let at_the_place = |member: &Workspace| {
+            let is_taken = member.state().store.is_applied(&bob.me(), place).unwrap();
+            (is_taken, name_of(member, &general), texts(member, &general))
+        };
+        let mut shown = Vec::new();
+        for member in [&admin, &carol] {
+            member.receive(after.clone()).unwrap();
+            shown.push(at_the_place(member));
+            member
+                .state()
+                .store
+                .rebuild_views(member.apply_context())
+                .unwrap();
+            shown.push(at_the_place(member));
+        }
+        shown
+    }
+
+    /// Signed bytes of a kind of op no version reads yet, at `place`.
+    fn of_an_unknown_kind(author: &Workspace, place: u64, hybrid_number: Option<u64>) -> Envelope {
+        let (epoch, key) = current_key(author);
+        let body = postcard::to_stdvec(&(9_000 + place, 0i64, 200u32, "a new kind")).unwrap();
+        crypto::seal_bytes(
+            &author.inner.signing_keys,
+            &key,
+            epoch,
+            place,
+            hybrid_number,
+            body,
+        )
+        .unwrap()
+    }
+
+    /// Someone who can forge Ed25519 signs a rename at Bob's next place
+    /// with it alone. It is kept and never applied, exactly as an op of a
+    /// kind the app doesn't know, so an app that knows the kind and one
+    /// from before it agree: Bob's real rename at that place still counts,
+    /// whichever arrives first, and so does his next hybrid op.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_ed25519_op_of_a_hybrid_kind_counts_as_an_unknown_kind() {
+        let real = |bob: &Workspace| Forger::new(bob).seal(rename(&channel_id(bob, "general"), "renamed"));
+        let wrong_kind = shown_after_bobs_place_gets(
+            |bob, _, _| {
+                Forger::new(bob)
+                    .signing_as(SignatureKind::Ed25519)
+                    .seal(rename(&channel_id(bob, "general"), "forged"))
+            },
+            real,
+        )
+        .await;
+        let unknown_kind =
+            shown_after_bobs_place_gets(|bob, place, _| of_an_unknown_kind(bob, place, None), real).await;
+
+        assert_eq!(wrong_kind, unknown_kind);
+        assert_eq!(wrong_kind, vec![(true, "next".to_owned(), Vec::new()); 4]);
+    }
+
+    /// Bob signs a message at his next place hybrid, numbered next. It is
+    /// kept and never applied, exactly as an op of a kind the app doesn't
+    /// know: it takes his number, so his next hybrid op counts everywhere,
+    /// and as the hybrid version of the place it stands in for his real
+    /// message there, whichever arrives first, as any hybrid op of his
+    /// could.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hybrid_op_of_a_frequent_kind_counts_as_an_unknown_kind() {
+        let real = |bob: &Workspace| Forger::new(bob).seal(message(bob, &channel_id(bob, "general"), "real"));
+        let wrong_kind = shown_after_bobs_place_gets(
+            |bob, _, _| {
+                Forger::new(bob).signing_as(SignatureKind::Hybrid).seal(message(
+                    bob,
+                    &channel_id(bob, "general"),
+                    "signed hybrid",
+                ))
+            },
+            real,
+        )
+        .await;
+        let unknown_kind = shown_after_bobs_place_gets(
+            |bob, place, number| of_an_unknown_kind(bob, place, Some(number)),
+            real,
+        )
+        .await;
+
+        assert_eq!(wrong_kind, unknown_kind);
+        assert_eq!(wrong_kind, vec![(true, "next".to_owned(), Vec::new()); 4]);
     }
 }
 

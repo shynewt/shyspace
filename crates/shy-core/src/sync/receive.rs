@@ -477,7 +477,7 @@ fn skip_unreadable(
     if !is_next {
         return Ok(Vec::new());
     }
-    warn!("skipping a signed op that no version can read");
+    warn!("skipping a signed op this version never applies");
     let is_rebuilt = state.store.atomically(|store| {
         if envelope.ciphertext.len() <= MAX_PAGE_UPDATE_BYTES {
             store.insert_applied(envelope, hybrid_number, true)?;

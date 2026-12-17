@@ -70,8 +70,10 @@ thread_local! {
     pub(crate) static OPENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// A validly signed op in our format that doesn't decode: junk its author
-/// signed, or a kind of op a newer version added.
+/// A validly signed op in our format that never applies: junk its author
+/// signed, a kind of op a newer version added, or one signed the other way
+/// than its kind needs. All three are kept alike, so a version that knows a
+/// kind and one from before it agree on the author's log.
 #[derive(Debug)]
 pub struct Unreadable {
     /// Its hybrid number, if it is hybrid: its author never uses it again.
@@ -81,26 +83,11 @@ pub struct Unreadable {
 
 impl std::fmt::Display for Unreadable {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("a signed op that no version of shyspace can read")
+        formatter.write_str("a signed op this version of shyspace never applies")
     }
 }
 
 impl std::error::Error for Unreadable {}
-
-/// A validly signed op whose kind needs the other kind of signature. An
-/// Ed25519 signature alone on a hybrid kind is what someone who can forge
-/// Ed25519 would make; a hybrid one on a frequent kind could stand in for
-/// another op at its place. Never stored, and one in the log never counts.
-#[derive(Debug)]
-pub struct WrongSignatureKind;
-
-impl std::fmt::Display for WrongSignatureKind {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("an op signed with the wrong kind of signature for its kind")
-    }
-}
-
-impl std::error::Error for WrongSignatureKind {}
 
 /// Sign-then-encrypt. Both cover the clear header, so an envelope can't be
 /// replayed under another format, author, sequence or epoch.
@@ -198,10 +185,14 @@ pub fn open(
             hybrid_number: Some(number.min(MAX_STORED_NUMBER)),
         }));
     }
-    let body = parse_body(&signed.body).ok_or(Unreadable {
-        hybrid_number: signed.hybrid_number,
-    })?;
-    check_signature_kind(&body.op, signed.hybrid_number)?;
+    // An Ed25519 signature alone on a hybrid kind is what someone who can
+    // forge Ed25519 would make, and a hybrid one on a frequent kind could
+    // stand in for what another op at its place says.
+    let body = parse_body(&signed.body)
+        .filter(|body| is_signed_as_its_kind_needs(&body.op, signed.hybrid_number))
+        .ok_or(Unreadable {
+            hybrid_number: signed.hybrid_number,
+        })?;
     Ok(VerifiedOp {
         author: envelope.author,
         seq: envelope.seq,
@@ -232,17 +223,15 @@ impl SignedContent {
     }
 }
 
-/// What `envelope`'s author signed. Padding doesn't change it. One of a
-/// kind this version knows must carry the signature its kind needs.
+/// What `envelope`'s author signed. Padding doesn't change it, and nor
+/// does whether this version can read it: one signed the other way than
+/// its kind needs compares as one of a kind no version knows.
 pub fn signed_content(
     envelope: &Envelope,
     epoch_key: &EpochKey,
     pinned: impl Fn(&PublicKey, Scheme) -> Result<Option<[u8; 32]>>,
 ) -> Result<SignedContent> {
     let signed = open_signed(envelope, epoch_key, pinned, Encoding::Any)?;
-    if let Some(body) = parse_body(&signed.body) {
-        check_signature_kind(&body.op, signed.hybrid_number)?;
-    }
     Ok(SignedContent {
         epoch: envelope.epoch,
         hybrid_number: signed.hybrid_number,
@@ -260,15 +249,12 @@ fn parse_body(body_bytes: &[u8]) -> Option<OpBody> {
 
 /// Sealed ops and deletes take either kind here: the private op inside, or
 /// whose item goes, decides when they apply.
-fn check_signature_kind(op: &Op, hybrid_number: Option<u64>) -> Result<()> {
+fn is_signed_as_its_kind_needs(op: &Op, hybrid_number: Option<u64>) -> bool {
     let signed_as = match hybrid_number {
         Some(_) => SignatureKind::Hybrid,
         None => SignatureKind::Ed25519,
     };
-    match op.signature_kind() {
-        Some(required) if required != signed_as => Err(anyhow::Error::new(WrongSignatureKind)),
-        _ => Ok(()),
-    }
+    op.signature_kind().is_none_or(|required| required == signed_as)
 }
 
 enum Encoding {
@@ -488,8 +474,10 @@ mod tests {
     }
 
     /// Hybrid unless frequent, both ways: an op of a kind that needs the
-    /// other signature is refused, for comparing too. A sealed op and a
-    /// delete take either here; they are judged when they apply.
+    /// other signature never opens as an op. It is unreadable, keeping the
+    /// number it was signed with, and compares as one of a kind no version
+    /// knows, so every version handles it alike. A sealed op and a delete
+    /// take either here; they are judged when they apply.
     #[test]
     fn each_kind_must_carry_the_signature_it_needs() {
         let ada = keys(1);
@@ -497,11 +485,16 @@ mod tests {
         let stripped = seal(&ada, &KEY, 3, 1, None, &body(profile())).unwrap();
         let hybrid_message = seal(&ada, &KEY, 3, 1, Some(1), &body(message())).unwrap();
 
-        for wrong in [&stripped, &hybrid_message] {
+        for (wrong, number) in [(&stripped, None), (&hybrid_message, Some(1))] {
             let opened = open(wrong, &KEY, pinned_to(&pins)).unwrap_err();
-            let compared = signed_content(wrong, &KEY, pinned_to(&pins)).unwrap_err();
-            assert!(opened.is::<WrongSignatureKind>(), "{opened:#}");
-            assert!(compared.is::<WrongSignatureKind>(), "{compared:#}");
+            let compared = signed_content(wrong, &KEY, pinned_to(&pins)).unwrap();
+            let unreadable = opened.downcast_ref::<Unreadable>();
+            assert_eq!(
+                unreadable.map(|kept| kept.hybrid_number),
+                Some(number),
+                "{opened:#}"
+            );
+            assert_eq!(compared.hybrid_number, number);
         }
         let delete = Op::Delete {
             id: "a message".into(),
