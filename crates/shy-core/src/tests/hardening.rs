@@ -14753,9 +14753,10 @@ mod versions_of_both_kinds {
 
     /// Carol reads a pair proof for Bob's rename while she holds no pin
     /// for him, as can't happen but for a damaged store: it waits for the
-    /// pin, as an op does, rather than being passed over for good.
+    /// pin rather than being passed over for good, and is fetched again
+    /// only after a while, like one that failed to download, not every pass.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_pair_proof_read_without_its_authors_pin_is_read_again_once_it_comes() {
+    async fn a_pair_proof_read_without_its_authors_pin_is_tried_again_after_a_while() {
         let (_root, bucket, admin, bob, carol) = bob_and_carol().await;
         let general = channel_id(&admin, "general");
         bob.rename_channel(&general, "renamed").unwrap();
@@ -14780,11 +14781,25 @@ mod versions_of_both_kinds {
                 .is_none()
         );
 
+        assert_eq!(carol.state().store.fork_proof_failures().unwrap().len(), 1);
+
         carol
             .state()
             .store
             .pin_signing_key(&signer_of(&bob.inner.identity))
             .unwrap();
+        carol.sync().await;
+        assert!(
+            carol
+                .state()
+                .store
+                .pair_proof(&bob.me(), place)
+                .unwrap()
+                .is_none(),
+            "not fetched again every pass"
+        );
+
+        carol.state().store.make_fork_proof_retries_due().unwrap();
         carol.sync().await;
 
         assert!(
@@ -14795,6 +14810,7 @@ mod versions_of_both_kinds {
                 .unwrap()
                 .is_some()
         );
+        assert!(carol.state().store.fork_proof_failures().unwrap().is_empty());
         assert_eq!(name_of(&carol, &general), "renamed");
     }
 

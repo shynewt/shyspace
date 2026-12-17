@@ -60,8 +60,8 @@ enum Verdict {
     Proved(ProofKind),
     /// The same op twice, or not a proof at all.
     Refused(String),
-    /// It needs this epoch's key, which hasn't arrived yet.
-    NotYet(u64),
+    /// It needs something that hasn't arrived yet.
+    NotYet(Awaited),
     /// A newer version wrote it, or an op in it: nothing can be checked.
     Newer(NewerClaim),
 }
@@ -70,8 +70,16 @@ enum Verdict {
 enum Look {
     Signed(SignedContent),
     Refused(String),
-    NotYet(u64),
+    NotYet(Awaited),
     Newer(NewerClaim),
+}
+
+/// What a version that can't be checked yet waits for.
+#[derive(Clone, Copy)]
+enum Awaited {
+    EpochKey(u64),
+    /// Its author's pin, missing only from a damaged store.
+    Pin,
 }
 
 /// What another copy of an op we already have came to.
@@ -331,7 +339,12 @@ impl Workspace {
                     warn!("ignoring the fork proof {path}: {reason}");
                     state.store.mark_fork_proof_checked(path, None)?;
                 }
-                Verdict::NotYet(epoch) => state.store.mark_fork_proof_checked(path, Some(epoch))?,
+                Verdict::NotYet(Awaited::EpochKey(epoch)) => {
+                    state.store.mark_fork_proof_checked(path, Some(epoch))?
+                }
+                // No epoch key settles it, so it waits as a failed download
+                // does rather than being fetched every pass.
+                Verdict::NotYet(Awaited::Pin) => state.store.note_fork_proof_failure(path, now_ms()?)?,
                 Verdict::Newer(claim) => state.store.mark_fork_proof_newer(path, claim)?,
             }
         }
@@ -687,20 +700,20 @@ fn judge(state: &State, author: &PublicKey, seq: u64, proof: &[u8]) -> Result<Ve
         Read::Unreadable => return refused("unreadable"),
     };
     let mut signed = Vec::new();
-    let mut missing_epoch = None;
+    let mut awaited = None;
     for version in [&first, &second] {
         if version.author != *author || version.seq != seq {
             return refused("about another op");
         }
         match look_at(state, version)? {
             Look::Signed(content) => signed.push(content),
-            Look::NotYet(epoch) => missing_epoch = Some(epoch),
+            Look::NotYet(what) => awaited = Some(what),
             Look::Refused(reason) => return Ok(Verdict::Refused(reason)),
             Look::Newer(claim) => return Ok(Verdict::Newer(claim)),
         }
     }
-    Ok(match (missing_epoch, signed.as_slice()) {
-        (Some(epoch), _) => Verdict::NotYet(epoch),
+    Ok(match (awaited, signed.as_slice()) {
+        (Some(what), _) => Verdict::NotYet(what),
         (None, [first, second]) if first != second => {
             Verdict::Proved(match (first.signature_kind(), second.signature_kind()) {
                 (SignatureKind::Ed25519, SignatureKind::Ed25519) => ProofKind::Ed25519,
@@ -720,11 +733,11 @@ fn look_at(state: &State, version: &Envelope) -> Result<Look> {
     }
     // Maybe we're far behind: wait for that epoch rather than refuse.
     if version.epoch > state.mls.epoch()? + MAX_PENDING_EPOCHS_AHEAD {
-        return Ok(Look::NotYet(version.epoch));
+        return Ok(Look::NotYet(Awaited::EpochKey(version.epoch)));
     }
     Ok(match author_epoch_key(state, version)? {
         AuthorKey::Refused(reason) => Look::Refused(reason),
-        AuthorKey::NotYet => Look::NotYet(version.epoch),
+        AuthorKey::NotYet => Look::NotYet(Awaited::EpochKey(version.epoch)),
         AuthorKey::Ready(key) => match crypto::signed_content(version, &key, state.store.pins()) {
             Ok(content) => Look::Signed(content),
             Err(error) if error.downcast_ref::<crypto::NewerFormat>().is_some() => {
@@ -732,7 +745,7 @@ fn look_at(state: &State, version: &Envelope) -> Result<Look> {
             }
             // Waits as an op does. Pins come with or before a member's epoch
             // keys, so only a damaged store waits here.
-            Err(error) if error.downcast_ref::<NotPinned>().is_some() => Look::NotYet(version.epoch),
+            Err(error) if error.downcast_ref::<NotPinned>().is_some() => Look::NotYet(Awaited::Pin),
             Err(error) => Look::Refused(format!("{error:#}")),
         },
     })
