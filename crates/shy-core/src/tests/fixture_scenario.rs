@@ -9,10 +9,14 @@ use object_store::memory::InMemory;
 use serde_json::{Value, json};
 
 use super::{
+    fixture_forks::{sign_as_the_phone, write_what_this_version_cant_read},
     fixture_linking::link_bobs_devices,
     fixture_snapshots::snapshot,
     fixture_stores::save_bucket,
-    support::{channel_id, create_admin_with, join, start_cancellable_join, sync_all, wait_for_request},
+    support::{
+        channel_id, create_admin_with, join, start_cancellable_join, sync_all, sync_all_with_one_warned,
+        wait_for_request,
+    },
 };
 use crate::{
     JoinCancel, Networking, Workspace, WorkspaceOptions,
@@ -48,6 +52,9 @@ pub async fn make_fixture(folder: &Path) -> Result<()> {
     talk_privately(&ada, &bob).await?;
     come_and_go(&ada, &bob, &bucket, &general).await?;
     let phone = link_bobs_devices(folder, &ada, &bob, &bucket).await?;
+    sign_as_the_phone(&ada, &bob, &phone, &bucket).await?;
+    write_what_this_version_cant_read(&ada, &bob, &phone).await?;
+    sync_all_with_one_warned(&[&ada, &bob], &phone).await;
     keep_device_settings(&ada, &bob, &general, &welcome)?;
     ensure!(
         bob.sync_once(Duration::from_secs(30)).await?,
@@ -62,6 +69,7 @@ pub async fn make_fixture(folder: &Path) -> Result<()> {
             "bob": snapshot(&bob)?,
             "phone": snapshot(&phone)?,
         },
+        "signed_as": ["phone"],
         "view_rules": VIEW_RULES,
         "kinds": kinds_as_json(&kinds_now()),
     });

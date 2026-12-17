@@ -10,6 +10,7 @@ mod file_attacks;
 mod files;
 mod files_per_message;
 mod fixture_check;
+mod fixture_forks;
 mod fixture_linking;
 mod fixture_meta_keys;
 mod fixture_opening;

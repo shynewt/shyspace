@@ -6,7 +6,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
 
-use super::support::{BucketLinkMailbox, connector, data_dir, sync_all};
+use super::support::{BucketLinkMailbox, channel_id, connector, data_dir, sync_all};
 use crate::{
     JoinCancel, Networking, Workspace,
     membership::link::{LinkCode, Platform},
@@ -59,7 +59,8 @@ async fn link_a_phone(folder: &Path, ada: &Workspace, bob: &Workspace, bucket: &
     Ok(phone)
 }
 
-/// Bob removes the watch while it reads. The admin's app refuses it, which
+/// Bob removes the watch while it reads. The admin's app refuses it with
+/// new keys, so what Ada writes next waits unread on the watch. The refusal
 /// wipes the link while the app still holds the watch's reading, and the
 /// app stops before it lets go: the store stays, marked as ended.
 async fn refuse_a_watch(folder: &Path, ada: &Workspace, bob: &Workspace, bucket: &Bucket) -> Result<()> {
@@ -70,6 +71,9 @@ async fn refuse_a_watch(folder: &Path, ada: &Workspace, bob: &Workspace, bucket:
     bob.remove_my_device(&member_id(&reading.me())).await?;
     bob.sync().await;
     ada.sync().await;
+    ada.send_message(&channel_id(ada, "general"), "Past the watch's keys", None)?;
+    ada.sync().await;
+    reading.sync().await;
     let held_by_the_app = reading.clone();
     let refused = linking
         .wait_until_added_with(

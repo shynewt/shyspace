@@ -3,9 +3,9 @@
 //! and each member's stores open and upgrade, each member sees what they
 //! saw, syncs and writes, and the admin restores again.
 
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value};
 
 use super::{
@@ -25,6 +25,7 @@ pub async fn check_fixture(kept: &Path) -> Result<()> {
     let expected = expected_in(&fixture)?;
     ensure_kinds_kept_in_history(&expected)?;
     let members = members_in(&expected)?;
+    let signed_as = signed_as_in(&expected)?;
     let admin = expected["admin"]
         .as_str()
         .context("expected.json names no admin")?;
@@ -57,14 +58,14 @@ pub async fn check_fixture(kept: &Path) -> Result<()> {
     // new message.
     for (name, member, seen) in &opened {
         member.sync().await;
-        ensure!(member.status().error.is_none(), "{name} doesn't sync");
+        ensure_synced(name, member, &signed_as)?;
         check_sees(name, member, seen, "after syncing")?;
     }
     for (name, member, _) in &opened {
         let general = channel_id(member, "general");
         member.send_message(&general, &format!("{name} wrote after updating"), None)?;
         member.sync().await;
-        ensure!(member.status().error.is_none(), "{name} doesn't upload");
+        ensure_synced(name, member, &signed_as).context("after writing")?;
     }
     for (_, member, _) in opened {
         member.shutdown().await?;
@@ -79,6 +80,35 @@ pub async fn check_fixture(kept: &Path) -> Result<()> {
         );
     }
     restored.shutdown().await
+}
+
+/// Syncing shows no problem, and only a device someone else signed as, as
+/// the fixture expects, keeps warning of it beside the status.
+fn ensure_synced(name: &str, member: &Workspace, signed_as: &BTreeSet<String>) -> Result<()> {
+    let status = member.status();
+    ensure!(status.error.is_none(), "{name} syncs with {:?}", status.error);
+    match (signed_as.contains(name), status.signed_as_this_device) {
+        (false, true) => bail!("{name} warns that someone signed as it, which the fixture doesn't expect"),
+        (true, false) => bail!("{name} stopped warning that someone signed as it"),
+        _ => Ok(()),
+    }
+}
+
+/// The members someone else signed as, by the fixture.
+fn signed_as_in(expected: &Value) -> Result<BTreeSet<String>> {
+    let Some(listed) = expected.get("signed_as") else {
+        return Ok(BTreeSet::new());
+    };
+    listed
+        .as_array()
+        .context("signed_as holds no list")?
+        .iter()
+        .map(|name| {
+            name.as_str()
+                .map(str::to_owned)
+                .context("signed_as lists something other than a name")
+        })
+        .collect()
 }
 
 /// The history's entry for the view rules a fixture was made under must

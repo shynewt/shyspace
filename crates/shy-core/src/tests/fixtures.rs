@@ -23,7 +23,9 @@ use super::{
     fixture_meta_keys::meta_keys_in_the_code,
     fixture_opening::KEY_ROTATION_META,
     fixture_scenario::make_fixture,
-    fixture_stores::{kept_tables, open_database, read_rows, set_meta_keys, set_meta_value, stores_in},
+    fixture_stores::{
+        copy_files, kept_tables, open_database, read_rows, set_meta_keys, set_meta_value, stores_in,
+    },
     support::data_dir,
 };
 use crate::{
@@ -39,17 +41,11 @@ const NOT_IN_THE_SCENARIO_YET: &[&str] = &[
     "meta pending_profile",
     "meta recovery_oversized_generation",
     "meta restored_from_kit",
-    "meta signed_as_this_device",
     "meta unknown_author_notice_syncs",
     "meta unsettled_commit",
     "table blob_removals",
-    "table dropped_slots",
-    "table fork_proof_copies",
     "table fork_proof_failures",
-    "table fork_proofs_checked",
-    "table forks",
     "table notice_seen",
-    "table pending_ops",
     "table shown_alerts",
 ];
 
@@ -266,6 +262,43 @@ async fn a_linking_devices_store_is_checked_like_a_members() {
     assert!(
         format!("{real_key_kept:#}").contains("keeps a bucket key other than the fake ones"),
         "{real_key_kept:#}"
+    );
+    check_fixture(&fixture).await.unwrap();
+}
+
+/// Someone signed as the phone, which warns it for good: a later version
+/// must still warn it, and no device the fixture doesn't name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_someone_signed_as_stays_warned_and_no_other_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = dir.path().join("fixture");
+    make_fixture(&fixture).await.unwrap();
+    let unexpected = dir.path().join("unexpected");
+    copy_files(&fixture, &unexpected).unwrap();
+    let mut expected = expected_in(&unexpected).unwrap();
+    expected["signed_as"] = json!([]);
+    write_expected(&unexpected, &expected);
+    let forgotten = dir.path().join("forgotten");
+    copy_files(&fixture, &forgotten).unwrap();
+    let phone = open_database(&data_dir(&forgotten.join("phone")), "shy.db")
+        .await
+        .unwrap();
+    phone
+        .execute_batch("DELETE FROM meta WHERE key = 'signed_as_this_device'")
+        .unwrap();
+    drop(phone);
+
+    let warned_unexpectedly = check_fixture(&unexpected).await.unwrap_err();
+    let warning_forgotten = check_fixture(&forgotten).await.unwrap_err();
+
+    assert!(
+        format!("{warned_unexpectedly:#}")
+            .contains("phone warns that someone signed as it, which the fixture doesn't expect"),
+        "{warned_unexpectedly:#}"
+    );
+    assert!(
+        format!("{warning_forgotten:#}").contains("phone stopped warning that someone signed as it"),
+        "{warning_forgotten:#}"
     );
     check_fixture(&fixture).await.unwrap();
 }
