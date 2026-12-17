@@ -11,6 +11,7 @@ mod files;
 mod files_per_message;
 mod fixture_meta_keys;
 mod fixture_opening;
+mod fixture_scenario;
 mod fixture_snapshots;
 mod fixture_stores;
 mod fixtures;

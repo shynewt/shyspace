@@ -13,11 +13,9 @@
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 use anyhow::{Context, Result, ensure};
-use object_store::memory::InMemory;
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -25,32 +23,27 @@ use super::{
     fixture_opening::{
         KEY_ROTATION_META, changed_on_open, fake_settings_only, is_linking, open_linking_store, open_member,
     },
-    fixture_snapshots::{check_sees, snapshot},
+    fixture_scenario::{WELCOME, kinds_as_json, make_fixture},
+    fixture_snapshots::check_sees,
     fixture_stores::{
-        copy_files, fresh_schema, kept_tables, load_bucket, open_database, read_rows, save_bucket,
-        set_meta_keys, set_meta_value, stores_in,
+        copy_files, fresh_schema, kept_tables, load_bucket, open_database, read_rows, set_meta_keys,
+        set_meta_value, stores_in,
     },
-    support::{channel_id, create_admin, data_dir, join, sync_all, texts_in},
+    support::{channel_id, data_dir, texts_in},
 };
 use crate::{
     Networking, Workspace,
-    ops::tests::{KINDS_AT_EACH_VIEW_RULES, KindsOf, kinds_now},
+    ops::tests::KINDS_AT_EACH_VIEW_RULES,
     storage::{Store, VIEW_RULES},
-    transport::bucket::{Bucket, Connector},
+    transport::bucket::Connector,
     workspace::DataDir,
 };
-
-const WELCOME: &str = "Welcome to the fixture";
 
 /// What the scenario doesn't hold yet. Empty once the scenario is complete,
 /// and until then no release keeps a fixture.
 const NOT_IN_THE_SCENARIO_YET: &[&str] = &[
-    "meta appear_offline",
     "meta bucket_config_lamport",
     "meta catching_up_after_restore",
-    "meta has_checked_in_background",
-    "meta huddle_devices",
-    "meta huddle_sounds",
     "meta key_only_commit_owed",
     "meta link_code",
     "meta link_ended",
@@ -67,32 +60,25 @@ const NOT_IN_THE_SCENARIO_YET: &[&str] = &[
     "meta unknown_author_notice_syncs",
     "meta unsettled_commit",
     "table blob_removals",
-    "table channel_notify",
     "table deliveries",
     "table device_changes_acted",
     "table device_notices",
     "table device_platforms",
     "table devices",
-    "table drafts",
     "table dropped_slots",
     "table fork_proof_copies",
     "table fork_proof_failures",
     "table fork_proofs_checked",
     "table forks",
     "table frozen_authors",
-    "table later",
     "table link_deliveries",
-    "table notice_registration",
     "table notice_seen",
-    "table page_mentions",
     "table pending_links",
     "table pending_ops",
     "table pending_outcomes",
     "table rekeyed_for",
     "table shown_alerts",
     "table shown_link_codes",
-    "table sidebar_placement",
-    "table thread_follows",
 ];
 
 #[tokio::test(flavor = "multi_thread")]
@@ -332,38 +318,6 @@ async fn keep_fixture(folder: &Path, not_in_the_scenario: &[&str]) -> Result<()>
     make_fixture(folder).await
 }
 
-/// Ada makes the workspace, Bob joins, and both write. Each member's folder
-/// keeps its key file beside it, as `data_dir` does.
-async fn make_fixture(folder: &Path) -> Result<()> {
-    ensure!(!folder.exists(), "{} exists already", folder.display());
-    std::fs::create_dir_all(folder)?;
-    let objects = Arc::new(InMemory::new());
-    let bucket = Bucket::without_signing(objects.clone());
-    let ada = create_admin(&folder.join("ada"), &bucket).await;
-    let bob = join(&ada, &folder.join("bob"), &bucket, "Bob", false).await;
-    let general = channel_id(&ada, "general");
-    let welcome = ada.send_message(&general, WELCOME, None)?;
-    sync_all(&[&ada, &bob]).await;
-    bob.send_message(&general, "Glad to be here", Some(welcome))?;
-    sync_all(&[&ada, &bob]).await;
-
-    std::fs::write(folder.join("recovery-kit"), ada.recovery_kit().await?.as_bytes())?;
-    let expected = json!({
-        "admin": "ada",
-        "members": { "ada": snapshot(&ada)?, "bob": snapshot(&bob)? },
-        "view_rules": VIEW_RULES,
-        "kinds": kinds_as_json(&kinds_now()),
-    });
-    std::fs::write(
-        folder.join("expected.json"),
-        serde_json::to_vec_pretty(&expected)?,
-    )?;
-    for member in [ada, bob] {
-        member.shutdown().await?;
-    }
-    save_bucket(&objects, &folder.join("bucket")).await
-}
-
 async fn check_fixture(kept: &Path) -> Result<()> {
     // Opening upgrades a store in place, and git keeps no empty folders.
     let dir = tempfile::tempdir()?;
@@ -426,16 +380,6 @@ async fn check_fixture(kept: &Path) -> Result<()> {
         );
     }
     restored.shutdown().await
-}
-
-/// The kinds an op could hold, as a fixture records them.
-fn kinds_as_json(kinds: &[KindsOf]) -> Value {
-    Value::Object(
-        kinds
-            .iter()
-            .map(|(name, kinds)| ((*name).to_owned(), json!(kinds)))
-            .collect(),
-    )
 }
 
 /// The history's entry for the view rules a fixture was made under must
