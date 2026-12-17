@@ -192,7 +192,7 @@ async fn main() -> Result<()> {
             )
             .await?;
             created.sync().await;
-            report_sync_error(&created)?;
+            report_sync_status(&created)?;
             println!("Created \"{workspace}\" in {}", data.path.display());
             println!("Invite people with `shy invite create`.");
         }
@@ -215,7 +215,7 @@ async fn main() -> Result<()> {
             )
             .await?;
             joined.sync().await;
-            report_sync_error(&joined)?;
+            report_sync_status(&joined)?;
             println!(
                 "Joined \"{}\" as {name}. Data is in {}",
                 joined.name(),
@@ -307,7 +307,7 @@ async fn run_storage_command(workspace: &Workspace, command: StorageCommand) -> 
             };
             workspace.update_storage(update).await?;
             workspace.sync().await;
-            report_sync_error(workspace)?;
+            report_sync_status(workspace)?;
             println!("Updated. Keep the old key active until every member has synced.");
             if workspace.has_recovery_kit()? {
                 println!(
@@ -323,7 +323,7 @@ async fn run_storage_command(workspace: &Workspace, command: StorageCommand) -> 
 async fn run_invite_command(workspace: &Workspace, command: InviteCommand) -> Result<()> {
     // Syncing first picks up requests that arrived since we last looked.
     workspace.sync().await;
-    report_sync_error(workspace)?;
+    report_sync_status(workspace)?;
     match command {
         InviteCommand::Create { label } => println!("{}", workspace.create_invite(&label).await?),
         InviteCommand::List => print_invites(&workspace.invites()?),
@@ -365,17 +365,20 @@ fn print_invites(invites: &[shy_core::views::Invite]) {
     }
 }
 
-fn report_sync_error(workspace: &Workspace) -> Result<()> {
-    match sync_problem(&workspace.status()) {
-        Some(problem) => bail!("sync failed: {problem}"),
-        None => Ok(()),
-    }
+fn report_sync_status(workspace: &Workspace) -> Result<()> {
+    report_sync(&workspace.status(), &mut std::io::stderr())
 }
 
-fn sync_problem(status: &SyncStatus) -> Option<String> {
-    let warning = status.signed_as_this_device.then_some(SIGNED_AS_THIS_DEVICE);
-    let problems: Vec<&str> = [status.error.as_deref(), warning].into_iter().flatten().collect();
-    (!problems.is_empty()).then(|| problems.join(" "))
+/// Shows the warning that someone signed as this device, which stops
+/// nothing, and fails only when the sync did.
+fn report_sync(status: &SyncStatus, warnings: &mut impl std::io::Write) -> Result<()> {
+    if status.signed_as_this_device {
+        writeln!(warnings, "warning: {SIGNED_AS_THIS_DEVICE}").context("couldn't show a warning")?;
+    }
+    match &status.error {
+        Some(error) => bail!("sync failed: {error}"),
+        None => Ok(()),
+    }
 }
 
 /// The recovery kit from `SHY_RECOVERY_KIT`, or else the first line of
@@ -453,25 +456,33 @@ mod tests {
         assert!(matches!(cli.command, Command::Join { invite: None, .. }));
     }
 
-    /// The warning that someone signed as this device fails `sync` for good,
-    /// and a real failure still shows beside it.
+    /// The warning that someone signed as this device shows after every
+    /// command that syncs and stops none of them, so `storage update` still
+    /// prints the new kit. Only a failed sync stops a command.
     #[test]
-    fn sync_fails_with_the_signed_as_this_device_warning_beside_any_error() {
-        assert_eq!(sync_problem(&SyncStatus::default()), None);
+    fn the_signed_as_this_device_warning_shows_and_only_a_failed_sync_stops_a_command() {
+        let mut warnings = Vec::new();
+        report_sync(&SyncStatus::default(), &mut warnings).unwrap();
+        assert!(warnings.is_empty());
 
         let warned = SyncStatus {
             signed_as_this_device: true,
             ..SyncStatus::default()
         };
-        assert_eq!(sync_problem(&warned).as_deref(), Some(SIGNED_AS_THIS_DEVICE));
+        report_sync(&warned, &mut warnings).unwrap();
+        let shown = String::from_utf8(warnings).unwrap();
+        assert!(shown.contains(SIGNED_AS_THIS_DEVICE), "{shown}");
 
+        let mut warnings = Vec::new();
         let failed_too = SyncStatus {
             error: Some("the bucket is unreachable".into()),
             ..warned
         };
-        let problem = sync_problem(&failed_too).unwrap();
-        assert!(problem.contains("the bucket is unreachable"), "{problem}");
-        assert!(problem.contains(SIGNED_AS_THIS_DEVICE), "{problem}");
+        let failure = report_sync(&failed_too, &mut warnings).unwrap_err().to_string();
+        assert!(failure.contains("the bucket is unreachable"), "{failure}");
+        assert!(!failure.contains(SIGNED_AS_THIS_DEVICE), "{failure}");
+        let shown = String::from_utf8(warnings).unwrap();
+        assert!(shown.contains(SIGNED_AS_THIS_DEVICE), "{shown}");
     }
 
     #[test]
