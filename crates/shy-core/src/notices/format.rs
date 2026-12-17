@@ -18,6 +18,8 @@ const SEAL_DOMAIN: &str = "shyspace notice seal v1";
 /// A new format changes both domains above too, so nothing signed or sealed
 /// for one format can be read as another.
 const FORMAT: u8 = 1;
+/// 0.1.8's, for good: every later version reads a notice it sealed.
+const OLDEST_FORMAT: u8 = 1;
 const LENGTH_PREFIX_LEN: usize = 2;
 /// Every notice is padded to this many bytes before sealing, so its size
 /// says nothing about what it holds.
@@ -93,7 +95,12 @@ pub fn seal_notice(
 /// current device, and whether the message is new, are the caller's to check.
 pub fn open_notice(recipient: Recipient<'_>, notice_keys: &[&SealingKeyPair], wire: &[u8]) -> Result<Notice> {
     ensure!(wire.len() == NOTICE_WIRE_LEN, "a notice of the wrong size");
-    ensure!(wire[0] == FORMAT, "a notice in an unknown format");
+    let format = wire[0];
+    ensure!(format <= FORMAT, "a notice from a newer version of shyspace");
+    ensure!(
+        format >= OLDEST_FORMAT,
+        "a notice from an older version of shyspace"
+    );
     let (kem_output, ciphertext) = wire[1..].split_at(WRAP_KEM_OUTPUT_LEN);
     let wrap = Wrap {
         kem_output: kem_output.to_vec(),
@@ -332,6 +339,18 @@ mod tests {
         assert_eq!(sides.open(&sides.seal(&notice).unwrap()).unwrap(), notice);
     }
 
+    /// 0.1.7 sent no notices, so nothing older than format 1 is real.
+    #[test]
+    fn a_notice_in_another_format_says_whether_it_is_older_or_newer() {
+        let sides = sides();
+        let mut wire = sides.seal(&small_notice(&sides.author)).unwrap();
+        for (format, expected) in [(FORMAT + 1, "newer"), (OLDEST_FORMAT - 1, "older"), (0, "older")] {
+            wire[0] = format;
+            let error = sides.open(&wire).unwrap_err().to_string();
+            assert!(error.contains(expected), "format {format}: {error}");
+        }
+    }
+
     #[test]
     fn every_notice_seals_to_the_same_size() {
         let sides = sides();
@@ -501,7 +520,7 @@ mod tests {
         let sides = sides();
         let notice_message = signed_bytes(sides.recipient(), &small_notice(&sides.author)).unwrap();
         let label = postcard::to_stdvec(SIGNATURE_DOMAIN).unwrap();
-        let op_message = header_bytes(&sides.author.public(), 7, 0);
+        let op_message = header_bytes(crate::crypto::OP_FORMAT, &sides.author.public(), 7, 0);
         assert!(notice_message.starts_with(&label));
         assert!(!op_message.starts_with(&label));
         assert!(!notice_message.starts_with(sides.author.public().as_bytes()));

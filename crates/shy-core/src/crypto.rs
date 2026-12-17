@@ -29,11 +29,10 @@ enum OpSignature {
 }
 
 /// The format first, then who wrote the op, where in their log and in
-/// which epoch: what the encryption binds, and both signatures cover. Only
-/// an envelope in [`OP_FORMAT`] is ever opened, so the header holds it.
-pub(crate) fn header_bytes(author: &PublicKey, seq: u64, epoch: u64) -> Vec<u8> {
+/// which epoch: what the encryption binds, and both signatures cover.
+pub(crate) fn header_bytes(format: u32, author: &PublicKey, seq: u64, epoch: u64) -> Vec<u8> {
     let mut header = Vec::with_capacity(52);
-    header.extend_from_slice(&OP_FORMAT.to_be_bytes());
+    header.extend_from_slice(&format.to_be_bytes());
     header.extend_from_slice(author.as_bytes());
     header.extend_from_slice(&seq.to_be_bytes());
     header.extend_from_slice(&epoch.to_be_bytes());
@@ -47,6 +46,11 @@ pub(crate) fn header_bytes(author: &PublicKey, seq: u64, epoch: u64) -> Vec<u8> 
 /// reads is refused, and so is a store holding them. A new kind of op
 /// doesn't raise it: see "New kinds of op" in docs/decisions.md.
 pub const OP_FORMAT: u32 = 3;
+
+/// The oldest op format this version reads: 0.1.8's, for good, as stores
+/// and the bucket keep ops for years. Older ones, and stores holding them,
+/// are refused, never converted.
+pub(crate) const OLDEST_OP_FORMAT: u32 = 3;
 
 /// An envelope whose clear header names a newer format than this version's.
 /// Nothing in it can be checked, so anyone holding the bucket's keys could
@@ -70,10 +74,11 @@ thread_local! {
     pub(crate) static OPENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// A validly signed op in our format that never applies: junk its author
-/// signed, a kind of op a newer version added, or one signed the other way
-/// than its kind needs. All three are kept alike, so a version that knows a
-/// kind and one from before it agree on the author's log.
+/// A validly signed op in a format this version reads that never applies:
+/// junk its author signed, a kind of op a newer version added, or one
+/// signed the other way than its kind needs. All three are kept alike, so a
+/// version that knows a kind and one from before it agree on the author's
+/// log.
 #[derive(Debug)]
 pub struct Unreadable {
     /// Its hybrid number, if it is hybrid: its author never uses it again.
@@ -120,7 +125,7 @@ pub(crate) fn seal_bytes(
     body_bytes: Vec<u8>,
 ) -> Result<Envelope> {
     let author = keys.public();
-    let header = header_bytes(&author, seq, epoch);
+    let header = header_bytes(OP_FORMAT, &author, seq, epoch);
     let signed_message = signed_message(&header, hybrid_number, &body_bytes);
     let signature = match hybrid_number {
         None => OpSignature::Ed25519(keys.sign_ed25519_alone(&signed_message).to_bytes().to_vec()),
@@ -276,11 +281,11 @@ fn open_signed(
         return Err(anyhow::Error::new(NewerFormat));
     }
     ensure!(
-        envelope.format == OP_FORMAT,
+        envelope.format >= OLDEST_OP_FORMAT,
         "an op in format {}, older than any this version reads",
         envelope.format
     );
-    let header = header_bytes(&envelope.author, envelope.seq, envelope.epoch);
+    let header = header_bytes(envelope.format, &envelope.author, envelope.seq, envelope.epoch);
     #[cfg(test)]
     OPENED.with(|opened| opened.set(opened.get() + 1));
     let plaintext = XChaCha20Poly1305::new(epoch_key.into())
@@ -395,7 +400,7 @@ mod tests {
     /// `envelope` opened with [`KEY`], changed by `change`, and encrypted
     /// again, as anyone holding the epoch key could.
     fn encrypted_again(envelope: &Envelope, change: impl FnOnce(&mut SignedBody)) -> Envelope {
-        let header = header_bytes(&envelope.author, envelope.seq, envelope.epoch);
+        let header = header_bytes(envelope.format, &envelope.author, envelope.seq, envelope.epoch);
         let cipher = XChaCha20Poly1305::new((&KEY).into());
         let plaintext = cipher
             .decrypt(
@@ -581,8 +586,9 @@ mod tests {
     }
 
     /// The format is read before anything is checked. A newer one is only a
-    /// hint, whatever follows it; an older one is refused, and isn't junk
-    /// its author signed, which would take their place in the log.
+    /// hint, whatever follows it; an older one, such as 0.1.7's format 2, is
+    /// refused, and isn't junk its author signed, which would take their
+    /// place in the log.
     #[test]
     fn a_newer_format_is_only_a_hint_and_an_older_one_is_refused() {
         let ada = keys(1);
@@ -593,20 +599,23 @@ mod tests {
             ciphertext: b"anything at all".to_vec(),
             ..envelope.clone()
         };
-        let older = Envelope {
-            format: OP_FORMAT - 1,
-            ..envelope
-        };
 
         let opened = open(&newer, &KEY, pinned_to(&pins)).unwrap_err();
         let compared = signed_content(&newer, &KEY, pinned_to(&pins)).unwrap_err();
         assert!(opened.is::<NewerFormat>(), "{opened:#}");
         assert!(compared.is::<NewerFormat>(), "{compared:#}");
-        let refused = open(&older, &KEY, pinned_to(&pins)).unwrap_err();
-        assert!(
-            !refused.is::<Unreadable>() && !refused.is::<NewerFormat>(),
-            "{refused:#}"
-        );
+        for format in [2, OLDEST_OP_FORMAT - 1] {
+            let older = Envelope {
+                format,
+                ..envelope.clone()
+            };
+            let refused = open(&older, &KEY, pinned_to(&pins)).unwrap_err();
+            assert!(
+                !refused.is::<Unreadable>() && !refused.is::<NewerFormat>(),
+                "{refused:#}"
+            );
+            assert!(refused.to_string().contains("older than any"), "{refused:#}");
+        }
     }
 
     #[test]

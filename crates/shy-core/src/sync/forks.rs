@@ -697,6 +697,7 @@ fn judge(state: &State, author: &PublicKey, seq: u64, proof: &[u8]) -> Result<Ve
     let ForkProof { first, second } = match proof::read(proof) {
         Read::Proof(proof) => *proof,
         Read::Newer(format) => return Ok(Verdict::Newer(NewerClaim::Proof(format))),
+        Read::Older => return refused("in a format older than any this version reads"),
         Read::Unreadable => return refused("unreadable"),
     };
     let mut signed = Vec::new();

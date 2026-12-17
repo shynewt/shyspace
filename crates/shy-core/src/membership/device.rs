@@ -17,6 +17,9 @@ const MAP_DIGEST_CONTEXT: &str = "shyspace device map v1";
 /// The rules that decide which certificates count. A commit made under
 /// higher rules asks for an update, as every device must count alike.
 pub const DEVICE_RULES: u32 = 2;
+/// The oldest rules this version follows: 0.1.8's, for good, as the bucket
+/// keeps a workspace's commits from its start.
+pub const OLDEST_DEVICE_RULES: u32 = 2;
 
 /// Says that `device` belongs to `person`, vouched for by `voucher` (one of
 /// the person's devices at `epoch`) and accepted by `device` itself. It
@@ -85,19 +88,33 @@ pub struct BoundFreeze {
     pub epoch: u64,
 }
 
+/// Refuses device rules this version doesn't follow: it can't count
+/// certificates or digest the map as a commit under them needs.
+pub(crate) fn ensure_rules_followed(rules: u32) -> Result<()> {
+    ensure!(
+        (OLDEST_DEVICE_RULES..=DEVICE_RULES).contains(&rules),
+        "device rules {rules} aren't ones this version follows"
+    );
+    Ok(())
+}
+
 /// What every member hands MLS as the pre-shared key of a commit, so only
 /// devices holding the same map and history share the next epoch's keys.
-/// `records` is the map before the commit; `frozen` holds the freezes bound
-/// so far, the commit's own included; `pins` are the signing keys pinned
-/// before the commit (all three are sorted here); `history_fold` is the
-/// fold through the epoch the commit leaves.
+/// `rules` are the device rules the commit was made under, so a member that
+/// updated since digests the map as its maker did. `records` is the map
+/// before the commit; `frozen` holds the freezes bound so far, the commit's
+/// own included; `pins` are the signing keys pinned before the commit (all
+/// three are sorted here); `history_fold` is the fold through the epoch the
+/// commit leaves.
 pub fn map_digest(
+    rules: u32,
     workspace_id: &str,
     records: &[DeviceRecord],
     frozen: &[BoundFreeze],
     pins: &[SignerId],
     history_fold: &[u8; 32],
 ) -> Result<[u8; 32]> {
+    ensure_rules_followed(rules)?;
     let mut devices = records
         .iter()
         .map(|record| {
@@ -125,7 +142,7 @@ pub fn map_digest(
     freezes.sort();
     let mut pins = pins.to_vec();
     pins.sort_unstable_by_key(SignerId::to_bytes);
-    let bytes = postcard::to_stdvec(&(DEVICE_RULES, workspace_id, devices, freezes, pins, history_fold))?;
+    let bytes = postcard::to_stdvec(&(rules, workspace_id, devices, freezes, pins, history_fold))?;
     Ok(blake3::derive_key(MAP_DIGEST_CONTEXT, &bytes))
 }
 
@@ -812,6 +829,7 @@ mod tests {
         let history = [3; 32];
         let pins = [pin(1), pin(2)];
         let digest = map_digest(
+            DEVICE_RULES,
             WORKSPACE,
             &[record.clone(), other.clone()],
             &[freeze],
@@ -821,6 +839,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             map_digest(
+                DEVICE_RULES,
                 WORKSPACE,
                 &[other.clone(), record.clone()],
                 &[freeze],
@@ -848,6 +867,7 @@ mod tests {
         };
         for changed in [
             map_digest(
+                DEVICE_RULES,
                 "workspace-2",
                 &[record.clone(), other.clone()],
                 &[freeze],
@@ -855,6 +875,7 @@ mod tests {
                 &history,
             ),
             map_digest(
+                DEVICE_RULES,
                 WORKSPACE,
                 std::slice::from_ref(&record),
                 &[freeze],
@@ -862,14 +883,23 @@ mod tests {
                 &history,
             ),
             map_digest(
+                DEVICE_RULES,
                 WORKSPACE,
                 &[later_epoch, other.clone()],
                 &[freeze],
                 &pins,
                 &history,
             ),
-            map_digest(WORKSPACE, &[record.clone(), other.clone()], &[], &pins, &history),
             map_digest(
+                DEVICE_RULES,
+                WORKSPACE,
+                &[record.clone(), other.clone()],
+                &[],
+                &pins,
+                &history,
+            ),
+            map_digest(
+                DEVICE_RULES,
                 WORKSPACE,
                 &[record.clone(), other.clone()],
                 &[freeze],
@@ -877,6 +907,7 @@ mod tests {
                 &history,
             ),
             map_digest(
+                DEVICE_RULES,
                 WORKSPACE,
                 &[record.clone(), other.clone()],
                 &[freeze],
@@ -884,6 +915,7 @@ mod tests {
                 &history,
             ),
             map_digest(
+                DEVICE_RULES,
                 WORKSPACE,
                 &[record.clone(), other.clone()],
                 &[later_freeze],
@@ -891,16 +923,38 @@ mod tests {
                 &history,
             ),
             map_digest(
+                DEVICE_RULES,
                 WORKSPACE,
                 &[record.clone(), other.clone()],
                 &[fewer_hybrid_ops],
                 &pins,
                 &history,
             ),
-            map_digest(WORKSPACE, &[record, other], &[freeze], &pins, &[4; 32]),
+            map_digest(
+                DEVICE_RULES,
+                WORKSPACE,
+                &[record, other],
+                &[freeze],
+                &pins,
+                &[4; 32],
+            ),
         ] {
             assert_ne!(changed.unwrap(), digest);
         }
+    }
+
+    /// 0.1.7 made commits under rules 1.
+    #[test]
+    fn the_map_is_digested_only_under_rules_this_version_follows() {
+        let pins = [pin(1)];
+        for rules in [1, OLDEST_DEVICE_RULES - 1, DEVICE_RULES + 1] {
+            let error = map_digest(rules, WORKSPACE, &[], &[], &pins, &[3; 32]).unwrap_err();
+            assert!(
+                error.to_string().contains("aren't ones this version follows"),
+                "{error:#}"
+            );
+        }
+        map_digest(OLDEST_DEVICE_RULES, WORKSPACE, &[], &[], &pins, &[3; 32]).unwrap();
     }
 
     #[test]

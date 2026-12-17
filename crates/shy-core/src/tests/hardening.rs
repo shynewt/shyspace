@@ -6825,7 +6825,12 @@ async fn a_crash_after_merging_finishes_the_freeze_at_start() {
     {
         let mut state = bob.state();
         let map_key = state
-            .map_key(&bob.inner.config.workspace_id, from_epoch, &removal.frozen)
+            .map_key(
+                removal.rules,
+                &bob.inner.config.workspace_id,
+                from_epoch,
+                &removal.frozen,
+            )
             .unwrap();
         state.mls.store_map_key(&map_key).unwrap();
         state.save_commit(from_epoch, &signed).unwrap();
@@ -6867,7 +6872,12 @@ async fn an_admin_crash_after_merging_finishes_the_freeze_at_start() {
         let key = state.mls.epoch_key().unwrap();
         let binding = commit::lists_hash(&key, from_epoch, &[freeze], &[]).unwrap();
         let map_key = state
-            .map_key(&admin.inner.config.workspace_id, from_epoch, &[freeze])
+            .map_key(
+                DEVICE_RULES,
+                &admin.inner.config.workspace_id,
+                from_epoch,
+                &[freeze],
+            )
             .unwrap();
         let removal = state
             .mls
@@ -9372,31 +9382,24 @@ async fn a_member_removed_by_a_commit_learns_it_without_the_key() {
     assert!(erin.status().removed);
 }
 
-/// The workspace's devices all run one version, so an admin-signed commit
-/// in an older format can only be tampering: it is never followed, and
-/// nobody is told to update.
+/// No version since 0.1.8 writes a commit in a format older than 0.1.8's,
+/// such as 0.1.7's format 4, so an admin-signed one can only be tampering:
+/// it never verifies, and nobody is told to update.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_commit_in_an_older_format_is_never_followed() {
     let (_root, bucket, admin, bob) = admin_and_bob().await;
     let from_epoch = epoch_of(&bob);
-    let older = commit::sign_in_format(
-        &signing_keys(&admin),
-        from_epoch,
-        commit::COMMIT_FORMAT - 1,
-        DEVICE_RULES,
-    )
-    .unwrap();
-    bucket.put_commit(from_epoch, older.clone()).await.unwrap();
-
-    bob.sync().await;
-
-    assert_eq!(epoch_of(&bob), from_epoch);
-    assert!(!bob.status().needs_update);
-    let refused = commit::verify(&older, from_epoch, &signer_of(&admin.inner.identity)).unwrap_err();
-    assert!(
-        refused.to_string().contains("older version of shyspace"),
-        "{refused:#}"
-    );
+    for format in [4, commit::OLDEST_COMMIT_FORMAT - 1] {
+        let older = commit::sign_in_format(&signing_keys(&admin), from_epoch, format, DEVICE_RULES).unwrap();
+        let refused = commit::verify(&older, from_epoch, &signer_of(&admin.inner.identity)).unwrap_err();
+        assert!(
+            refused.to_string().contains("older version of shyspace"),
+            "format {format}: {refused:#}"
+        );
+        bucket.put_commit(from_epoch, older).await.unwrap();
+        bob.sync().await;
+        assert!(!bob.status().needs_update, "format {format}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -10792,7 +10795,7 @@ async fn a_crash_after_applying_a_devices_commit_keeps_the_device_bound() {
     {
         let mut state = carol.state();
         let map_key = state
-            .map_key(&carol.inner.config.workspace_id, from_epoch, &[])
+            .map_key(verified.rules, &carol.inner.config.workspace_id, from_epoch, &[])
             .unwrap();
         state.mls.store_map_key(&map_key).unwrap();
         state.save_commit(from_epoch, &signed).unwrap();
@@ -12759,7 +12762,7 @@ mod other_versions {
     async fn a_workspace_from_another_version_is_refused_and_left_as_it_was() {
         for (format, expected, refusal) in [
             (
-                crypto::OP_FORMAT - 1,
+                crypto::OLDEST_OP_FORMAT - 1,
                 "made by an older version of shyspace, which this version can't open. Remove it from this device and set it up again.",
                 crate::storage::StoreVersionRefusal::Older,
             ),

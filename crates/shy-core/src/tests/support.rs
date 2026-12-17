@@ -636,7 +636,7 @@ pub fn encrypted_again(envelope: &Envelope, epoch_key: &crypto::EpochKey, extra:
         XChaCha20Poly1305, XNonce,
         aead::{Aead, Generate, KeyInit, Payload},
     };
-    let header = crypto::header_bytes(&envelope.author, envelope.seq, envelope.epoch);
+    let header = crypto::header_bytes(envelope.format, &envelope.author, envelope.seq, envelope.epoch);
     let cipher = XChaCha20Poly1305::new(epoch_key.into());
     let mut plaintext = cipher
         .decrypt(
@@ -698,7 +698,12 @@ pub fn stage_removal_unchecked(
     let mut state = admin.state();
     let from_epoch = state.mls.epoch().unwrap();
     let map_key = state
-        .map_key(&admin.inner.config.workspace_id, from_epoch, frozen)
+        .map_key(
+            device::DEVICE_RULES,
+            &admin.inner.config.workspace_id,
+            from_epoch,
+            frozen,
+        )
         .unwrap();
     let commit = state.mls.remove_members(&[*member], binding, &map_key).unwrap();
     state.mls.merge_pending_commit().unwrap();
@@ -767,7 +772,12 @@ pub fn stage_device_add_unchecked(
     let added = match map_key {
         MapKeyChoice::Admins => {
             let map_key = state
-                .map_key(&admin.inner.config.workspace_id, from_epoch, &[])
+                .map_key(
+                    device::DEVICE_RULES,
+                    &admin.inner.config.workspace_id,
+                    from_epoch,
+                    &[],
+                )
                 .unwrap();
             state.mls.add_member(key_package, &lists, &map_key)
         }
@@ -806,7 +816,12 @@ pub fn stage_key_package_add_unchecked(
     let from_epoch_key = state.mls.epoch_key().unwrap();
     let lists = commit::lists_hash(&from_epoch_key, from_epoch, &[], &[]).unwrap();
     let map_key = state
-        .map_key(&admin.inner.config.workspace_id, from_epoch, &[])
+        .map_key(
+            device::DEVICE_RULES,
+            &admin.inner.config.workspace_id,
+            from_epoch,
+            &[],
+        )
         .unwrap();
     let (mls_commit, _) = state.mls.add_member(key_package, &lists, &map_key).unwrap();
     let signed = commit::sign(
@@ -834,7 +849,12 @@ pub fn stage_commit_unchecked(
     let from_epoch_key = state.mls.epoch_key().unwrap();
     let lists = commit::lists_hash(&from_epoch_key, from_epoch, &[], &[]).unwrap();
     let map_key = state
-        .map_key(&admin.inner.config.workspace_id, from_epoch, &[])
+        .map_key(
+            device::DEVICE_RULES,
+            &admin.inner.config.workspace_id,
+            from_epoch,
+            &[],
+        )
         .unwrap();
     let mls_commit = stage(&mut state.mls, &lists, &map_key).unwrap();
     let signed = commit::sign(
@@ -1071,7 +1091,12 @@ pub fn stage_devices_change_unchecked(
     let from_epoch_key = state.mls.epoch_key().unwrap();
     let lists = commit::lists_hash(&from_epoch_key, from_epoch, &frozen, certificates).unwrap();
     let map_key = state
-        .map_key(&admin.inner.config.workspace_id, from_epoch, &frozen)
+        .map_key(
+            device::DEVICE_RULES,
+            &admin.inner.config.workspace_id,
+            from_epoch,
+            &frozen,
+        )
         .unwrap();
     let mls_commit = state
         .mls
@@ -1103,7 +1128,12 @@ pub fn stage_devices_change_unchecked_unfrozen(
     let from_epoch_key = state.mls.epoch_key().unwrap();
     let lists = commit::lists_hash(&from_epoch_key, from_epoch, &[], &[]).unwrap();
     let map_key = state
-        .map_key(&admin.inner.config.workspace_id, from_epoch, &[])
+        .map_key(
+            device::DEVICE_RULES,
+            &admin.inner.config.workspace_id,
+            from_epoch,
+            &[],
+        )
         .unwrap();
     let mls_commit = state
         .mls

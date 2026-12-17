@@ -7,6 +7,8 @@
 //! Only restore when the old device is truly gone: two live copies of the
 //! admin would make conflicting membership changes.
 
+use std::ops::RangeInclusive;
+
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chacha20poly1305::{
@@ -58,7 +60,12 @@ const OUTGROWN_KEY_CONTEXT: &str = "shyspace recovery outgrown v1";
 /// can write one.
 const SNAPSHOT_FORMAT: u8 = 1;
 const OUTGROWN_FORMAT: u8 = 1;
+/// The oldest layouts this version reads: 0.1.8's, for good, as a kit and
+/// its snapshot are kept for years.
+const OLDEST_SNAPSHOT_FORMAT: u8 = 1;
+const OLDEST_OUTGROWN_FORMAT: u8 = 1;
 const NEWER_SNAPSHOT: &str = "this recovery snapshot may have been saved by a newer version of shyspace; update shyspace, then restore";
+const OLDER_SNAPSHOT: &str = "this recovery snapshot may have been saved by an older version of shyspace, which this version can't restore";
 
 /// Everything needed to restore the admin on a new device. A secret: it
 /// unlocks the admin role and contains the bucket credentials.
@@ -138,7 +145,9 @@ enum Opened {
     Plaintext(Zeroizing<Vec<u8>>),
     /// Claims a newer format than ours; only a hint, as it is unsealed.
     Newer,
-    /// Not sealed with this kit for this workspace in our format.
+    /// Claims a format older than any we read; also only a hint.
+    Older,
+    /// Not sealed with this kit for this workspace in the format it claims.
     Unopened,
 }
 
@@ -166,15 +175,21 @@ fn seal_for_kit(
     Ok([&[format], nonce.as_slice(), &ciphertext].concat())
 }
 
-fn open_from_kit(cipher: &XChaCha20Poly1305, format: u8, workspace_id: &str, sealed: &[u8]) -> Opened {
+/// Opens what was sealed in any of `formats`, under the format it claims.
+fn open_from_kit(
+    cipher: &XChaCha20Poly1305,
+    formats: RangeInclusive<u8>,
+    workspace_id: &str,
+    sealed: &[u8],
+) -> Opened {
     let Some((&found, rest)) = sealed.split_first() else {
         return Opened::Unopened;
     };
-    if found > format {
+    if found > *formats.end() {
         return Opened::Newer;
     }
-    if found != format {
-        return Opened::Unopened;
+    if found < *formats.start() {
+        return Opened::Older;
     }
     let Some((nonce, ciphertext)) = rest.split_at_checked(24) else {
         return Opened::Unopened;
@@ -186,7 +201,7 @@ fn open_from_kit(cipher: &XChaCha20Poly1305, format: u8, workspace_id: &str, sea
         &nonce.into(),
         Payload {
             msg: ciphertext,
-            aad: &kit_aad(format, workspace_id),
+            aad: &kit_aad(found, workspace_id),
         },
     ) {
         Ok(plaintext) => Opened::Plaintext(Zeroizing::new(plaintext)),
@@ -207,9 +222,15 @@ fn seal_snapshot(recovery_key: &[u8; 32], workspace_id: &str, snapshot: &Snapsho
 fn open_snapshot(recovery_key: &[u8; 32], workspace_id: &str, sealed: &[u8]) -> Result<Snapshot> {
     ensure!(sealed.len() > 25, "the recovery snapshot is damaged");
     let cipher = kit_cipher(SNAPSHOT_KEY_CONTEXT, recovery_key);
-    match open_from_kit(&cipher, SNAPSHOT_FORMAT, workspace_id, sealed) {
+    match open_from_kit(
+        &cipher,
+        OLDEST_SNAPSHOT_FORMAT..=SNAPSHOT_FORMAT,
+        workspace_id,
+        sealed,
+    ) {
         Opened::Plaintext(plaintext) => Ok(postcard::from_bytes(&plaintext)?),
         Opened::Newer => bail!(NEWER_SNAPSHOT),
+        Opened::Older => bail!(OLDER_SNAPSHOT),
         Opened::Unopened => bail!("the recovery snapshot doesn't match this kit"),
     }
 }
@@ -229,10 +250,19 @@ fn seal_outgrown(recovery_key: &[u8; 32], workspace_id: &str, outgrown: &Outgrow
 /// claim of a newer format.
 fn open_outgrown(recovery_key: &[u8; 32], workspace_id: &str, sealed: &[u8]) -> Option<Outgrown> {
     let cipher = kit_cipher(OUTGROWN_KEY_CONTEXT, recovery_key);
-    match open_from_kit(&cipher, OUTGROWN_FORMAT, workspace_id, sealed) {
+    match open_from_kit(
+        &cipher,
+        OLDEST_OUTGROWN_FORMAT..=OUTGROWN_FORMAT,
+        workspace_id,
+        sealed,
+    ) {
         Opened::Plaintext(plaintext) => postcard::from_bytes(&plaintext).ok(),
         Opened::Newer => {
             warn!("passing over a recovery note that claims a newer format");
+            None
+        }
+        Opened::Older => {
+            warn!("passing over a recovery note that claims a format older than any this version reads");
             None
         }
         Opened::Unopened => None,
@@ -719,7 +749,7 @@ mod tests {
     }
 
     #[test]
-    fn a_snapshot_and_its_note_say_their_format_first() {
+    fn a_snapshot_and_its_note_say_their_format_first_and_older_ones_are_refused() {
         let mut snapshot = seal_snapshot(&[9; 32], "ws", &test_snapshot()).unwrap();
         let outgrown = Outgrown {
             epoch: 3,
@@ -730,14 +760,12 @@ mod tests {
         assert_eq!(note[0], OUTGROWN_FORMAT);
         assert_eq!(open_outgrown(&[9; 32], "ws", &note).unwrap().epoch, 3);
 
-        snapshot[0] = SNAPSHOT_FORMAT - 1;
-        note[0] = OUTGROWN_FORMAT - 1;
+        // 0.1.7 wrote no format in front of either.
+        snapshot[0] = 0;
+        note[0] = 0;
 
         let refused = open_snapshot(&[9; 32], "ws", &snapshot).map(|_| ()).unwrap_err();
-        assert!(
-            refused.to_string().contains("doesn't match this kit"),
-            "{refused:#}"
-        );
+        assert_eq!(refused.to_string(), OLDER_SNAPSHOT);
         assert!(open_outgrown(&[9; 32], "ws", &note).is_none());
     }
 
@@ -748,14 +776,14 @@ mod tests {
         let cipher = kit_cipher(SNAPSHOT_KEY_CONTEXT, &[9; 32]);
         let mut sealed = seal_for_kit(&cipher, SNAPSHOT_FORMAT + 1, "ws", b"sealed as newer").unwrap();
         assert!(matches!(
-            open_from_kit(&cipher, SNAPSHOT_FORMAT + 1, "ws", &sealed),
+            open_from_kit(&cipher, SNAPSHOT_FORMAT..=SNAPSHOT_FORMAT + 1, "ws", &sealed),
             Opened::Plaintext(_)
         ));
 
         sealed[0] = SNAPSHOT_FORMAT;
 
         assert!(matches!(
-            open_from_kit(&cipher, SNAPSHOT_FORMAT, "ws", &sealed),
+            open_from_kit(&cipher, SNAPSHOT_FORMAT..=SNAPSHOT_FORMAT + 1, "ws", &sealed),
             Opened::Unopened
         ));
     }

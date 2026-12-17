@@ -108,7 +108,7 @@ impl Workspace {
                 // the commits followed, so recompute it and try once more.
                 let workspace_id = &self.inner.config.workspace_id;
                 state.store.recompute_device_map(workspace_id, &admin)?;
-                let recomputed = state.map_key(workspace_id, epoch, &verified.frozen)?;
+                let recomputed = state.map_key(verified.rules, workspace_id, epoch, &verified.frozen)?;
                 if recomputed != map_key {
                     state.mls.store_map_key(&recomputed)?;
                     processed = state.mls.process_commit(&verified.commit, &admin, check_signer);
@@ -182,7 +182,12 @@ impl Workspace {
         let certificates = verified.certificates(epoch, &from_epoch_key)?;
         let expected = commit::lists_hash(&from_epoch_key, epoch, &verified.frozen, &certificates)?;
         ensure!(binding == expected, "the commit's lists don't match the commit");
-        state.map_key(&self.inner.config.workspace_id, epoch, &verified.frozen)
+        state.map_key(
+            verified.rules,
+            &self.inner.config.workspace_id,
+            epoch,
+            &verified.frozen,
+        )
     }
 
     /// Re-uploads any admin commit we know of that is missing or altered in

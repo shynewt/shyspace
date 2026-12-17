@@ -22,6 +22,9 @@ const MAX_CHUNK_SIZE: u32 = 16 * 1024 * 1024;
 /// device do.
 pub const MAX_RECEIVED_SIZE: u64 = 4 * 1024 * 1024 * 1024;
 const FORMAT: u8 = 1;
+/// The oldest file format this version reads: 0.1.8's, for good, as ops
+/// and the bucket keep files for years.
+const OLDEST_FORMAT: u8 = 1;
 const TAG_LEN: u64 = 16;
 const ID_BYTES: usize = 16;
 const NONCE_LEN: usize = 19;
@@ -59,7 +62,11 @@ impl BlobRef {
     /// per piece. One in a newer format passes with only its id and size
     /// checked, so it is kept for after an update.
     pub fn check(&self) -> Result<()> {
-        ensure!(self.format >= FORMAT, "unknown file format {}", self.format);
+        ensure!(
+            self.format >= OLDEST_FORMAT,
+            "a file in format {}, older than any this version reads",
+            self.format
+        );
         ensure!(is_blob_id(&self.id), "malformed file id");
         ensure!(self.size <= MAX_RECEIVED_SIZE, "file too large");
         if self.is_newer() {
@@ -339,9 +346,9 @@ mod tests {
         let mut huge = newer;
         huge.size = MAX_RECEIVED_SIZE + 1;
         assert!(huge.check().is_err());
-        let mut unknown = blob;
-        unknown.format = 0;
-        assert!(unknown.check().is_err());
+        let mut older = blob;
+        older.format = OLDEST_FORMAT - 1;
+        assert!(older.check().unwrap_err().to_string().contains("older than any"));
     }
 
     #[test]

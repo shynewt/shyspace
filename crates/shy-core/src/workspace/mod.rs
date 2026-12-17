@@ -241,8 +241,13 @@ impl State {
             store.add_view_work(&frozen)?;
             if self.mls.is_active() {
                 let members = self.mls.signers()?;
-                let counted =
-                    store.count_certificates(&config.workspace_id, from_epoch, &members, &certificates)?;
+                let counted = store.count_certificates(
+                    verified.rules,
+                    &config.workspace_id,
+                    from_epoch,
+                    &members,
+                    &certificates,
+                )?;
                 for record in counted {
                     store.put_device(&record, DeviceSource::Commit, now_ms()?)?;
                 }
@@ -275,10 +280,17 @@ impl State {
         Ok(true)
     }
 
-    /// The device map's digest for a commit leaving `from_epoch`: the map
-    /// before the commit, the freezes bound so far with the commit's own, as
-    /// recording them will leave them, and the history through `from_epoch`.
-    pub fn map_key(&self, workspace_id: &str, from_epoch: u64, frozen: &[FrozenAuthor]) -> Result<[u8; 32]> {
+    /// The device map's digest for a commit leaving `from_epoch`, made under
+    /// `rules`: the map before the commit, the freezes bound so far with the
+    /// commit's own, as recording them will leave them, and the history
+    /// through `from_epoch`.
+    pub fn map_key(
+        &self,
+        rules: u32,
+        workspace_id: &str,
+        from_epoch: u64,
+        frozen: &[FrozenAuthor],
+    ) -> Result<[u8; 32]> {
         let to_epoch = from_epoch.checked_add(1).context("no epoch after the last one")?;
         let history_fold = self
             .store
@@ -297,7 +309,7 @@ impl State {
             }
         }
         let pins = self.store.signing_keys()?;
-        map_digest(workspace_id, &records, &freezes, &pins, &history_fold)
+        map_digest(rules, workspace_id, &records, &freezes, &pins, &history_fold)
     }
 
     fn record_members(&self) -> Result<()> {

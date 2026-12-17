@@ -161,6 +161,9 @@ impl Drop for SegmentFetch {
 /// The layout of a segment's bytes, written first so a later layout reads
 /// as newer rather than as junk.
 pub const SEGMENT_FORMAT: u32 = 1;
+/// The oldest segment layout this version reads: 0.1.8's, for good, as the
+/// bucket keeps segments for years.
+const OLDEST_SEGMENT_FORMAT: u32 = 1;
 
 /// A segment from a newer version of shyspace. Its format number isn't
 /// signed, so it is only a hint: the segment is passed over like junk,
@@ -184,7 +187,10 @@ pub fn encode_segment(envelopes: &[Envelope]) -> Result<Vec<u8>> {
 fn decode_segment(bytes: &[u8]) -> Result<Vec<Envelope>> {
     let (format, rest) = postcard::take_from_bytes::<u32>(bytes).context("it is unreadable")?;
     ensure!(format <= SEGMENT_FORMAT, NewerSegment);
-    ensure!(format == SEGMENT_FORMAT, "it has an unknown format {format}");
+    ensure!(
+        format >= OLDEST_SEGMENT_FORMAT,
+        "it is in format {format}, older than any this version reads"
+    );
     let (envelopes, rest) = postcard::take_from_bytes(rest).context("it is unreadable")?;
     ensure!(rest.is_empty(), "it has bytes after its ops");
     Ok(envelopes)
@@ -1524,6 +1530,21 @@ mod tests {
 
         assert_eq!(format, SEGMENT_FORMAT);
         assert_eq!(fetch_one(&bucket, &author).await.envelopes, envelopes);
+    }
+
+    /// Format 1 is the first: 0.1.7 wrote no segment format at all.
+    #[test]
+    fn a_segment_older_than_any_this_version_reads_is_refused_as_older() {
+        let author = iroh::SecretKey::generate().public();
+        let older = postcard::to_stdvec(&(0u32, vec![test_envelope(author, 1)])).unwrap();
+
+        let error = decode_segment(&older).unwrap_err();
+
+        assert!(
+            error.to_string().contains("older than any this version reads"),
+            "{error:#}"
+        );
+        assert!(error.downcast_ref::<NewerSegment>().is_none(), "{error:#}");
     }
 
     /// Its format number isn't signed, so a newer one is only a hint: the

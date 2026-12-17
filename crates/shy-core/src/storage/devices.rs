@@ -10,7 +10,7 @@ use super::{Store, to_public_key};
 use crate::{
     membership::{
         commit,
-        device::{CarriedCertificate, DeviceCertificate, DeviceRecord},
+        device::{CarriedCertificate, DeviceCertificate, DeviceRecord, ensure_rules_followed},
     },
     signing::SignerId,
 };
@@ -333,9 +333,13 @@ impl Store {
                 }
                 let verified = commit::verify(&signed, from_epoch, &store.credential_signer(admin)?)?;
                 let certificates = verified.certificates(from_epoch, &from_epoch_key)?;
-                for record in
-                    store.count_certificates(workspace_id, from_epoch, &members_after, &certificates)?
-                {
+                for record in store.count_certificates(
+                    verified.rules,
+                    workspace_id,
+                    from_epoch,
+                    &members_after,
+                    &certificates,
+                )? {
                     // A row that was missing keeps no link time; it only
                     // feeds the admin's rate limit.
                     let ms = added_ms
@@ -366,10 +370,11 @@ impl Store {
         .collect()
     }
 
-    /// Which of a commit's certificates count, for the commit that moves
-    /// from `from_epoch` to the epoch whose members are `members_after`, as
-    /// the tree names them. One that doesn't count leaves its device its own
-    /// person; the commit is followed either way.
+    /// Which of a commit's certificates count, under the device rules it was
+    /// made under, for the commit that moves from `from_epoch` to the epoch
+    /// whose members are `members_after`, as the tree names them. One that
+    /// doesn't count leaves its device its own person; the commit is
+    /// followed either way.
     ///
     /// A certificate counts only in a commit that adds exactly one leaf, so
     /// at most one does. Certificates naming no added leaf are dropped
@@ -377,11 +382,13 @@ impl Store {
     /// looked at, so every device does the same, bounded work.
     pub fn count_certificates(
         &self,
+        rules: u32,
         workspace_id: &str,
         from_epoch: u64,
         members_after: &[SignerId],
         certificates: &[CarriedCertificate],
     ) -> Result<Vec<DeviceRecord>> {
+        ensure_rules_followed(rules)?;
         // Only the epoch left is checked here; the member history of earlier
         // epochs, which check 3 reads, is taken as complete.
         let members_before = self.epoch_members(from_epoch)?;
@@ -493,7 +500,7 @@ mod tests {
     use iroh::SecretKey;
 
     use super::*;
-    use crate::membership::device::{VERIFIED, accept};
+    use crate::membership::device::{DEVICE_RULES, OLDEST_DEVICE_RULES, VERIFIED, accept};
     use crate::signing::SigningKeys;
     use crate::storage::TEST_DB_KEY;
 
@@ -567,7 +574,13 @@ mod tests {
             certificates: &[CarriedCertificate],
         ) -> usize {
             self.store
-                .count_certificates(WORKSPACE, from_epoch, &pinned(members_after), certificates)
+                .count_certificates(
+                    DEVICE_RULES,
+                    WORKSPACE,
+                    from_epoch,
+                    &pinned(members_after),
+                    certificates,
+                )
                 .unwrap()
                 .len()
         }
@@ -706,7 +719,13 @@ mod tests {
 
         let counted = world
             .store
-            .count_certificates(WORKSPACE, 1, &pinned(&after), std::slice::from_ref(&certificate))
+            .count_certificates(
+                DEVICE_RULES,
+                WORKSPACE,
+                1,
+                &pinned(&after),
+                std::slice::from_ref(&certificate),
+            )
             .unwrap();
 
         assert_eq!(
@@ -727,7 +746,13 @@ mod tests {
         let count = |members_after: &[SignerId]| {
             world
                 .store
-                .count_certificates(WORKSPACE, 1, members_after, std::slice::from_ref(&certificate))
+                .count_certificates(
+                    DEVICE_RULES,
+                    WORKSPACE,
+                    1,
+                    members_after,
+                    std::slice::from_ref(&certificate),
+                )
                 .unwrap()
                 .len()
         };
@@ -1010,12 +1035,39 @@ mod tests {
         let phone = key();
         let certificate = certificate(&world.ada, &world.ada.public(), &phone, 1);
 
-        let unknown_epoch =
-            world
-                .store
-                .count_certificates(WORKSPACE, 7, &pinned(&[phone.public()]), &[certificate]);
+        let unknown_epoch = world.store.count_certificates(
+            DEVICE_RULES,
+            WORKSPACE,
+            7,
+            &pinned(&[phone.public()]),
+            &[certificate],
+        );
 
         assert!(unknown_epoch.is_err());
+    }
+
+    /// 0.1.7 made commits under rules 1.
+    #[test]
+    fn certificates_are_counted_only_under_rules_this_version_follows() {
+        let world = world();
+        let phone = key();
+        let certificate = certificate(&world.ada, &world.ada.public(), &phone, 1);
+        let after = pinned(&with(&world.members(1), &[phone.public()]));
+        for rules in [1, OLDEST_DEVICE_RULES - 1, DEVICE_RULES + 1] {
+            let error = world
+                .store
+                .count_certificates(rules, WORKSPACE, 1, &after, std::slice::from_ref(&certificate))
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("aren't ones this version follows"),
+                "{error:#}"
+            );
+        }
+        let counted = world
+            .store
+            .count_certificates(OLDEST_DEVICE_RULES, WORKSPACE, 1, &after, &[certificate])
+            .unwrap();
+        assert_eq!(counted.len(), 1);
     }
 
     #[test]
@@ -1026,7 +1078,13 @@ mod tests {
         let after = with(&world.members(1), &[phone.public()]);
         let first = world
             .store
-            .count_certificates(WORKSPACE, 1, &pinned(&after), std::slice::from_ref(&certificate))
+            .count_certificates(
+                DEVICE_RULES,
+                WORKSPACE,
+                1,
+                &pinned(&after),
+                std::slice::from_ref(&certificate),
+            )
             .unwrap();
         world
             .store
@@ -1035,7 +1093,7 @@ mod tests {
 
         let again = world
             .store
-            .count_certificates(WORKSPACE, 1, &pinned(&after), &[certificate])
+            .count_certificates(DEVICE_RULES, WORKSPACE, 1, &pinned(&after), &[certificate])
             .unwrap();
 
         assert_eq!(again, first);

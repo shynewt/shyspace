@@ -273,7 +273,13 @@ fn record_own_certificate(
     let me = local.identity.public();
     let mine = local
         .store
-        .count_certificates(facts.workspace_id, from_epoch, &members_after, &certificates)?
+        .count_certificates(
+            verified.rules,
+            facts.workspace_id,
+            from_epoch,
+            &members_after,
+            &certificates,
+        )?
         .into_iter()
         .find(|record| record.certificate.device == me && record.certificate.person == *person);
     let Some(record) = mine else {

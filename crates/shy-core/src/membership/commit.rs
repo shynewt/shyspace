@@ -14,7 +14,7 @@ use chacha20poly1305::{
 use iroh::PublicKey;
 use serde::{Deserialize, Serialize};
 
-use super::device::{CarriedCertificate, DEVICE_RULES};
+use super::device::{CarriedCertificate, DEVICE_RULES, OLDEST_DEVICE_RULES};
 use crate::{
     crypto::EpochKey,
     signing::{HybridSignature, Purpose, SignerId, SigningKeys},
@@ -22,6 +22,9 @@ use crate::{
 
 const COMMIT_LABEL: &str = "shyspace commit v4";
 pub(crate) const COMMIT_FORMAT: u32 = 5;
+/// The oldest commit format this version follows: 0.1.8's, for good, as
+/// the bucket keeps a workspace's commits from its start.
+pub(crate) const OLDEST_COMMIT_FORMAT: u32 = 5;
 const LISTS_KEY_CONTEXT: &str = "shyspace commit lists v2";
 const DEVICES_KEY_CONTEXT: &str = "shyspace commit devices v1";
 
@@ -88,6 +91,9 @@ impl std::error::Error for NewerFormatHint {}
 /// A commit whose admin signature checked out.
 #[derive(Debug)]
 pub(crate) struct VerifiedCommit {
+    /// The device rules it was made under, which its members count its
+    /// certificates and digest the map by.
+    pub rules: u32,
     pub commit: Vec<u8>,
     pub frozen: Vec<FrozenAuthor>,
     sealed_devices: Vec<u8>,
@@ -223,7 +229,7 @@ pub(crate) fn verify(bytes: &[u8], from_epoch: u64, admin: &SignerId) -> Result<
         bail!(NewerFormatHint);
     }
     ensure!(
-        format == COMMIT_FORMAT,
+        format >= OLDEST_COMMIT_FORMAT,
         "the commit was made by an older version of shyspace, which this version doesn't follow"
     );
     // Members re-upload a commit whose bytes differ from the ones they
@@ -246,9 +252,13 @@ pub(crate) fn verify(bytes: &[u8], from_epoch: u64, admin: &SignerId) -> Result<
     if body.rules > DEVICE_RULES {
         bail!(NewerCommit);
     }
-    ensure!(body.rules == DEVICE_RULES, "a commit under unknown rules");
+    ensure!(
+        body.rules >= OLDEST_DEVICE_RULES,
+        "the commit was made under device rules older than any this version follows"
+    );
     ensure!(body.from_epoch == from_epoch, "commit is for another epoch");
     Ok(VerifiedCommit {
+        rules: body.rules,
         commit: body.commit,
         frozen: body.frozen,
         sealed_devices: body.sealed_devices,
@@ -477,6 +487,24 @@ mod tests {
         let by_someone_else = sign_in_format(&self::admin(), 3, COMMIT_FORMAT, DEVICE_RULES + 1).unwrap();
         let error = verify(&by_someone_else, 3, &admin.signer_id()).unwrap_err();
         assert!(error.downcast_ref::<NewerCommit>().is_none(), "{error:#}");
+    }
+
+    /// 0.1.7 wrote commits in format 4 under device rules 1.
+    #[test]
+    fn a_commit_in_an_older_format_or_under_older_rules_is_refused_as_older() {
+        let admin = admin();
+        for format in [4, OLDEST_COMMIT_FORMAT - 1] {
+            let older = sign_in_format(&admin, 3, format, DEVICE_RULES).unwrap();
+            let error = verify(&older, 3, &admin.signer_id()).unwrap_err().to_string();
+            assert!(error.contains("older version"), "format {format}: {error}");
+        }
+        for rules in [1, OLDEST_DEVICE_RULES - 1] {
+            let older = sign_in_format(&admin, 3, COMMIT_FORMAT, rules).unwrap();
+            let error = verify(&older, 3, &admin.signer_id()).unwrap_err().to_string();
+            assert!(error.contains("older than any"), "rules {rules}: {error}");
+        }
+        let current = sign_in_format(&admin, 3, OLDEST_COMMIT_FORMAT, OLDEST_DEVICE_RULES).unwrap();
+        verify(&current, 3, &admin.signer_id()).unwrap();
     }
 
     /// A commit made once and kept: every later version must open it the

@@ -6,6 +6,10 @@ use serde::Deserialize;
 
 use crate::{ops::Envelope, storage::FORK_PROOF_FORMAT};
 
+/// The oldest proof format this version reads: 0.1.8's, for good, as the
+/// bucket keeps proofs for years.
+const OLDEST_FORK_PROOF_FORMAT: u32 = 1;
+
 /// Two versions of one op, each one byte-for-byte as it arrived.
 #[derive(Deserialize)]
 pub(super) struct ForkProof {
@@ -17,6 +21,8 @@ pub(super) enum Read {
     Proof(Box<ForkProof>),
     /// Written by a newer version, in this format: it can't be judged here.
     Newer(u32),
+    /// In a format older than any this version reads: it proves nothing.
+    Older,
     Unreadable,
 }
 
@@ -31,9 +37,12 @@ pub(super) fn read(bytes: &[u8]) -> Read {
     if format > FORK_PROOF_FORMAT {
         return Read::Newer(format);
     }
+    if format < OLDEST_FORK_PROOF_FORMAT {
+        return Read::Older;
+    }
     match postcard::from_bytes(rest) {
-        Ok(proof) if format == FORK_PROOF_FORMAT => Read::Proof(Box::new(proof)),
-        _ => Read::Unreadable,
+        Ok(proof) => Read::Proof(Box::new(proof)),
+        Err(_) => Read::Unreadable,
     }
 }
 
@@ -91,13 +100,13 @@ mod tests {
     }
 
     #[test]
-    fn a_proof_in_an_older_format_or_cut_short_is_unreadable() {
+    fn a_proof_in_an_older_format_reads_as_older_and_one_cut_short_as_unreadable() {
         let [first, second] = stored_versions();
         let current = encode_fork_proof(&first, &second).unwrap();
         let (_, rest) = postcard::take_from_bytes::<u32>(&current).unwrap();
         let older = [postcard::to_stdvec(&0u32).unwrap().as_slice(), rest].concat();
 
-        assert!(matches!(read(&older), Read::Unreadable));
+        assert!(matches!(read(&older), Read::Older));
         assert!(matches!(read(&current[..current.len() - 1]), Read::Unreadable));
         assert!(matches!(read(&[]), Read::Unreadable));
     }

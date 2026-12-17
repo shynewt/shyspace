@@ -20,7 +20,7 @@ use crate::{
     identity,
     keys::{DeviceKey, KeyStorage},
     membership::{
-        device::map_digest,
+        device::{DEVICE_RULES, map_digest},
         invite::{
             Answer, Grant, GrantWithDevices, Invite, JoinMailbox, JoinRequest, accepted_bytes,
             declined_bytes, ensure_not_expired,
@@ -982,6 +982,7 @@ fn check_map_digest(
         .all(|record| record.certificate.verify_ed25519_halves(workspace_id).is_ok());
     let history_fold = granted.grant.history.fold_before_last()?;
     let digest = map_digest(
+        DEVICE_RULES,
         workspace_id,
         &granted.devices,
         &granted.bound_frozen,

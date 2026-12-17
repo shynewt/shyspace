@@ -271,7 +271,7 @@ impl Store {
     /// Authors with parked ops but not the one that must apply next: it was
     /// lost (say, pushed out of the bounded parking table) after we read
     /// past it in the bucket. Only ops we could check count, on either side
-    /// (in our format, for an epoch whose key we hold): anyone with the
+    /// (in a format we read, for an epoch whose key we hold): anyone with the
     /// bucket keys could plant the others, and repairing for them would
     /// fetch junk again and again, while one where the next op belongs would
     /// stop repair.
@@ -281,13 +281,13 @@ impl Store {
                 SELECT DISTINCT p.author,
                        COALESCE((SELECT MAX(o.seq) FROM ops o WHERE o.author = p.author), 0) + 1 AS next
                 FROM pending_ops p
-                WHERE p.format = ?1 AND EXISTS (SELECT 1 FROM epoch_keys k WHERE k.epoch = p.epoch)) AS gap
+                WHERE p.format BETWEEN ?1 AND ?2 AND EXISTS (SELECT 1 FROM epoch_keys k WHERE k.epoch = p.epoch)) AS gap
              WHERE NOT EXISTS (
                 SELECT 1 FROM pending_ops q
-                WHERE q.author = gap.author AND q.seq = gap.next AND q.format = ?1
+                WHERE q.author = gap.author AND q.seq = gap.next AND q.format BETWEEN ?1 AND ?2
                   AND EXISTS (SELECT 1 FROM epoch_keys k WHERE k.epoch = q.epoch))",
         )?;
-        let rows = statement.query_map([crypto::OP_FORMAT], |row| {
+        let rows = statement.query_map([crypto::OLDEST_OP_FORMAT, crypto::OP_FORMAT], |row| {
             Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, u64>(1)?))
         })?;
         let mut missing = Vec::new();

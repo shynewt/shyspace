@@ -9,7 +9,7 @@ use tracing::{debug, warn};
 
 use super::{
     commit::{self, FrozenAuthor},
-    device::CarriedCertificate,
+    device::{CarriedCertificate, DEVICE_RULES},
     invite::{Answer, Grant, GrantWithDevices, Invite, JoinRequest, accepted_bytes, declined_bytes},
     keyring::KeyHistory,
     request_seal::{NotForThisInvite, RequestSlot, open_request, request_key_pair},
@@ -186,6 +186,7 @@ fn check_device_to_add(
     let mut members_after = state.mls.signers()?;
     members_after.push(device);
     let counted = state.store.count_certificates(
+        DEVICE_RULES,
         workspace_id,
         from_epoch,
         &members_after,
@@ -992,7 +993,7 @@ impl Workspace {
         let from_epoch_key = state.mls.epoch_key()?;
         Ok(CommitBinding {
             lists: commit::lists_hash(&from_epoch_key, from_epoch, frozen, certificates)?,
-            map_key: state.map_key(&self.inner.config.workspace_id, from_epoch, frozen)?,
+            map_key: state.map_key(DEVICE_RULES, &self.inner.config.workspace_id, from_epoch, frozen)?,
         })
     }
 

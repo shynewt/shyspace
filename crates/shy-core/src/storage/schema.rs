@@ -6,14 +6,16 @@
 //! build that never shipped) is refused as another schema. One from a newer
 //! app is refused ("update shyspace"), and so is one whose views a newer
 //! app built under newer view rules, which change without a step. A store
-//! whose log is in another op format is refused first, saying which way its
-//! version lies. Steps run in one transaction, so they can't use `VACUUM` or
-//! `PRAGMA foreign_keys`.
+//! records the newest op format its log may hold, raised on opening by a
+//! version that writes a newer one, also without a step; one in an op
+//! format this version doesn't read, older than 0.1.8's or newer than ours,
+//! is refused first, saying which way its version lies. Steps run in one
+//! transaction, so they can't use `VACUUM` or `PRAGMA foreign_keys`.
 
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
-use crate::crypto::OP_FORMAT;
+use crate::crypto::{OLDEST_OP_FORMAT, OP_FORMAT};
 
 /// Every step in order; the first is the schema as of v0.1.0.
 const MIGRATIONS: &[&str] = &[
@@ -359,8 +361,10 @@ INSERT INTO sidebar_sections (id, name, position) VALUES ('channels', 'Channels'
 /// device changes.
 pub(crate) const VIEW_RULES: u8 = 10;
 pub(crate) const VIEW_RULES_META: &str = "view_rules";
-/// The op format the store's log is in, as a little-endian `u32`, recorded
-/// when the store is made. A store in any other format is refused, never
+/// The newest op format the store's log may hold, as a little-endian `u32`:
+/// recorded when the store is made and raised when a version that writes a
+/// newer one opens it, so an op format comes without a step. A store in a
+/// format older than 0.1.8's or newer than ours is refused, never
 /// converted: its log holds ops this version doesn't read.
 pub(crate) const OP_FORMAT_META: &str = "op_format";
 const NEWER_VERSION: &str =
@@ -410,7 +414,7 @@ const LARGEST_COUNT: i32 = 1_000;
 
 /// Sets up a new store, or brings an existing one up to date.
 pub(super) fn create_or_migrate(db: &mut Connection) -> Result<()> {
-    migrate(db, MIGRATIONS)
+    migrate(db, MIGRATIONS, OP_FORMAT)
 }
 
 /// View rules change without a migration, so a newer version leaves them
@@ -425,16 +429,12 @@ fn refuse_newer_rules(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// The oldest op format whose logs this version still reads. Older stores
-/// are refused, never converted.
-const OLDEST_OP_FORMAT: u32 = OP_FORMAT;
-
 /// Checked before the schema, so a store from another version is refused
 /// saying which way that version lies. Every store a released version made
 /// records its op format; one without is from before that.
-fn refuse_another_op_format(db: &Connection) -> Result<()> {
+fn refuse_another_op_format(db: &Connection, op_format: u32) -> Result<()> {
     let format = stored_op_format(db)?.unwrap_or(0);
-    ensure!(format <= OP_FORMAT, StoreVersionRefusal::Newer);
+    ensure!(format <= op_format, StoreVersionRefusal::Newer);
     ensure!(format >= OLDEST_OP_FORMAT, StoreVersionRefusal::Older);
     Ok(())
 }
@@ -460,7 +460,7 @@ fn stored(db: &Connection, key: &str) -> Result<Option<Vec<u8>>> {
 /// open is left as it was for one that can. The checks run in the same
 /// write transaction as the steps, so another process's upgrade is never
 /// read halfway or run twice.
-fn migrate(db: &mut Connection, migrations: &[&str]) -> Result<()> {
+fn migrate(db: &mut Connection, migrations: &[&str], op_format: u32) -> Result<()> {
     let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let applied: i32 = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let known = i32::try_from(migrations.len())?;
@@ -474,19 +474,24 @@ fn migrate(db: &mut Connection, migrations: &[&str]) -> Result<()> {
         "this database isn't a shyspace workspace, or is damaged"
     );
     if applied == 0 {
-        create(&transaction, migrations)?;
+        create(&transaction, migrations, op_format)?;
         return Ok(transaction.commit()?);
     }
-    refuse_another_op_format(&transaction)?;
+    refuse_another_op_format(&transaction, op_format)?;
     refuse_newer_rules(&transaction)?;
     ensure!(applied <= known, StoreVersionRefusal::Newer);
     let applied = usize::try_from(applied)?;
     let has_our_steps = stored(&transaction, SCHEMA_META)?.as_deref()
         == Some(schema_fingerprint(&migrations[..applied]).as_slice());
     ensure!(has_our_steps, StoreVersionRefusal::Different);
-    if applied == migrations.len() {
-        return Ok(());
+    if applied < migrations.len() {
+        run_steps(&transaction, migrations, applied)?;
     }
+    raise_op_format(&transaction, op_format)?;
+    Ok(transaction.commit()?)
+}
+
+fn run_steps(transaction: &Transaction<'_>, migrations: &[&str], applied: usize) -> Result<()> {
     for (index, step) in migrations.iter().enumerate().skip(applied) {
         transaction
             .execute_batch(step)
@@ -496,11 +501,24 @@ fn migrate(db: &mut Connection, migrations: &[&str]) -> Result<()> {
         "UPDATE meta SET value = ?1 WHERE key = ?2",
         rusqlite::params![schema_fingerprint(migrations).as_slice(), SCHEMA_META],
     )?;
-    transaction.pragma_update(None, "user_version", known)?;
-    Ok(transaction.commit()?)
+    transaction.pragma_update(None, "user_version", i32::try_from(migrations.len())?)?;
+    Ok(())
 }
 
-fn create(transaction: &Transaction<'_>, migrations: &[&str]) -> Result<()> {
+/// Records `op_format` if the store holds an older one, so a version that
+/// can't read ops in it refuses the store from now on.
+fn raise_op_format(transaction: &Transaction<'_>, op_format: u32) -> Result<()> {
+    if stored_op_format(transaction)? >= Some(op_format) {
+        return Ok(());
+    }
+    transaction.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2",
+        rusqlite::params![OP_FORMAT_META, op_format.to_le_bytes().as_slice()],
+    )?;
+    Ok(())
+}
+
+fn create(transaction: &Transaction<'_>, migrations: &[&str], op_format: u32) -> Result<()> {
     for (index, step) in migrations.iter().enumerate() {
         transaction
             .execute_batch(step)
@@ -514,7 +532,7 @@ fn create(transaction: &Transaction<'_>, migrations: &[&str]) -> Result<()> {
             SCHEMA_META,
             schema_fingerprint(migrations).as_slice(),
             OP_FORMAT_META,
-            OP_FORMAT.to_le_bytes().as_slice()
+            op_format.to_le_bytes().as_slice()
         ],
     )?;
     transaction.pragma_update(None, "user_version", i32::try_from(migrations.len())?)?;
@@ -561,10 +579,10 @@ mod tests {
         let edited_first = format!("{FIRST_SCHEMA}\nCREATE TABLE added (id TEXT PRIMARY KEY);");
         edited[0] = &edited_first;
         let mut db = Connection::open_in_memory().unwrap();
-        migrate(&mut db, &edited).unwrap();
+        migrate(&mut db, &edited, OP_FORMAT).unwrap();
         let made_with = version(&db);
 
-        let error = create_or_migrate(&mut db).unwrap_err();
+        let error = migrate(&mut db, MIGRATIONS, OP_FORMAT + 1).unwrap_err();
 
         assert!(error.to_string().contains("set it up again"), "{error}");
         assert_eq!(
@@ -572,6 +590,7 @@ mod tests {
             Some(StoreVersionRefusal::Different)
         );
         assert_eq!(version(&db), made_with, "left as it was");
+        assert_eq!(meta(&db, OP_FORMAT_META), Some(OP_FORMAT.to_le_bytes().to_vec()));
     }
 
     fn table_exists(db: &Connection, name: &str) -> bool {
@@ -598,7 +617,7 @@ mod tests {
         create_or_migrate(&mut db).unwrap();
         set_meta(&db, "kept", b"from before");
 
-        migrate(&mut db, &later).unwrap();
+        migrate(&mut db, &later, OP_FORMAT).unwrap();
 
         assert_eq!(version(&db), i32::try_from(later.len()).unwrap());
         assert_eq!(meta(&db, SCHEMA_META), Some(schema_fingerprint(&later).to_vec()));
@@ -607,7 +626,7 @@ mod tests {
             .query_row("SELECT id FROM added", [], |row| row.get(0))
             .unwrap();
         assert_eq!(filled, "kept");
-        migrate(&mut db, &later).unwrap();
+        migrate(&mut db, &later, OP_FORMAT).unwrap();
     }
 
     /// Another process may be upgrading the store: until it commits, the
@@ -642,7 +661,7 @@ mod tests {
         create_or_migrate(&mut db).unwrap();
         let fingerprint = meta(&db, SCHEMA_META);
 
-        let error = migrate(&mut db, &later).unwrap_err();
+        let error = migrate(&mut db, &later, OP_FORMAT + 1).unwrap_err();
 
         let last = later.len();
         assert!(
@@ -651,6 +670,7 @@ mod tests {
         );
         assert_eq!(version(&db), i32::try_from(MIGRATIONS.len()).unwrap());
         assert_eq!(meta(&db, SCHEMA_META), fingerprint);
+        assert_eq!(meta(&db, OP_FORMAT_META), Some(OP_FORMAT.to_le_bytes().to_vec()));
         assert!(!table_exists(&db, "added"));
     }
 
@@ -674,7 +694,7 @@ mod tests {
     fn a_store_from_a_newer_app_is_refused_clearly() {
         let mut db = Connection::open_in_memory().unwrap();
         let newer = with_steps(&["CREATE TABLE added (id TEXT PRIMARY KEY);"]);
-        migrate(&mut db, &newer).unwrap();
+        migrate(&mut db, &newer, OP_FORMAT).unwrap();
 
         let error = create_or_migrate(&mut db).unwrap_err();
 
@@ -700,9 +720,9 @@ mod tests {
         .unwrap();
     }
 
-    /// Newer view rules or op formats come without a migration, so the
-    /// store records them and an older app refuses rather than rebuilding
-    /// its views from ops it can't read.
+    /// Newer view rules and op formats come without a step: a newer version
+    /// records them in the store, and an older app refuses rather than
+    /// rebuilding its views from ops it can't read.
     #[test]
     fn a_store_with_newer_views_or_ops_is_refused_clearly() {
         let newer_rules = [VIEW_RULES + 1];
@@ -734,10 +754,11 @@ mod tests {
         set_meta(&db, VIEW_RULES_META, &[VIEW_RULES + 1]);
         let later = with_steps(&["CREATE TABLE added (id TEXT PRIMARY KEY);"]);
 
-        let error = migrate(&mut db, &later).unwrap_err();
+        let error = migrate(&mut db, &later, OP_FORMAT + 1).unwrap_err();
 
         assert_eq!(StoreVersionRefusal::of(&error), Some(StoreVersionRefusal::Newer));
         assert_eq!(version(&db), i32::try_from(MIGRATIONS.len()).unwrap());
+        assert_eq!(meta(&db, OP_FORMAT_META), Some(OP_FORMAT.to_le_bytes().to_vec()));
         assert!(!table_exists(&db, "added"));
     }
 
@@ -763,6 +784,23 @@ mod tests {
         assert_eq!(meta(&db, OP_FORMAT_META), Some(OP_FORMAT.to_le_bytes().to_vec()));
     }
 
+    /// A version that writes ops in a newer format raises the store's on
+    /// opening, with no step of its own, so this version refuses it after.
+    #[test]
+    fn opening_with_a_newer_op_format_records_it_for_this_version_to_refuse() {
+        let mut db = Connection::open_in_memory().unwrap();
+        create_or_migrate(&mut db).unwrap();
+
+        migrate(&mut db, MIGRATIONS, OP_FORMAT + 1).unwrap();
+
+        let newer = (OP_FORMAT + 1).to_le_bytes().to_vec();
+        assert_eq!(meta(&db, OP_FORMAT_META), Some(newer.clone()));
+        assert_eq!(version(&db), i32::try_from(MIGRATIONS.len()).unwrap());
+        let error = create_or_migrate(&mut db).unwrap_err();
+        assert_eq!(StoreVersionRefusal::of(&error), Some(StoreVersionRefusal::Newer));
+        assert_eq!(meta(&db, OP_FORMAT_META), Some(newer), "never lowered");
+    }
+
     /// Its log holds ops in a format this version doesn't read, so it is
     /// refused as older, whatever its schema, and never converted.
     #[test]
@@ -779,7 +817,7 @@ mod tests {
             ),
         ] {
             let mut db = Connection::open_in_memory().unwrap();
-            migrate(&mut db, &schema).unwrap();
+            migrate(&mut db, &schema, OP_FORMAT).unwrap();
             match format {
                 Some(format) => set_meta(&db, OP_FORMAT_META, format),
                 None => {
@@ -802,6 +840,24 @@ mod tests {
                 "{case}: left as it was"
             );
         }
+    }
+
+    /// 0.1.7 ran 11 steps and wrote ops in format 2: its store is refused
+    /// as older, and no step of ours runs on it.
+    #[test]
+    fn a_store_from_0_1_7_is_refused_as_older() {
+        let mut db = Connection::open_in_memory().unwrap();
+        migrate(&mut db, &MIGRATIONS[..11], OP_FORMAT).unwrap();
+        set_meta(&db, OP_FORMAT_META, &2_u32.to_le_bytes());
+
+        let error = create_or_migrate(&mut db).unwrap_err();
+
+        assert_eq!(
+            StoreVersionRefusal::of(&error),
+            Some(StoreVersionRefusal::Older),
+            "{error}"
+        );
+        assert_eq!(version(&db), 11, "left as it was");
     }
 
     #[test]
