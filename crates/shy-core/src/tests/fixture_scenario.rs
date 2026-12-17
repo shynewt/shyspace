@@ -5,12 +5,13 @@
 use std::{path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
-use object_store::memory::InMemory;
 use serde_json::{Value, json};
 
 use super::{
+    fixture_bucket::RefusingStore,
     fixture_forks::{sign_as_the_phone, write_what_this_version_cant_read},
     fixture_linking::link_bobs_devices,
+    fixture_retries::leave_work_to_retry,
     fixture_snapshots::snapshot,
     fixture_stores::save_bucket,
     support::{
@@ -37,8 +38,8 @@ pub const WELCOME: &str = "Welcome to the fixture";
 pub async fn make_fixture(folder: &Path) -> Result<()> {
     ensure!(!folder.exists(), "{} exists already", folder.display());
     std::fs::create_dir_all(folder)?;
-    let objects = Arc::new(InMemory::new());
-    let bucket = Bucket::without_signing(objects.clone());
+    let store = Arc::new(RefusingStore::default());
+    let bucket = Bucket::without_signing(store.clone());
     let with_audio = WorkspaceOptions::from(Networking::Offline).with_media(Arc::new(FakeMedia::default()));
     let lost = tempfile::tempdir()?;
     let first_laptop = create_admin_with(&lost.path().join("ada"), &bucket, with_audio.clone()).await;
@@ -60,6 +61,7 @@ pub async fn make_fixture(folder: &Path) -> Result<()> {
     write_what_this_version_cant_read(&ada, &bob, &phone).await?;
     sync_all_with_one_warned(&[&ada, &bob], &phone).await;
     keep_device_settings(&ada, &bob, &general, &welcome)?;
+    leave_work_to_retry(folder, &ada, &bob, &phone, &store, &bucket).await?;
     ensure!(
         bob.sync_once(Duration::from_secs(30)).await?,
         "Bob's background check didn't finish"
@@ -86,7 +88,7 @@ pub async fn make_fixture(folder: &Path) -> Result<()> {
     for member in [ada, bob, phone] {
         member.shutdown().await?;
     }
-    save_bucket(&objects, &folder.join("bucket")).await
+    save_bucket(&store.objects, &folder.join("bucket")).await
 }
 
 /// The store Ada goes on with was restored from her kit.

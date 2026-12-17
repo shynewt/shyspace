@@ -1,10 +1,11 @@
 //! Bob's other devices in the kept workspace, each stopped where a link can
-//! stop: joined with what it read still on disk, waiting to open its
-//! hand-over, and refused while the app still held what it read.
+//! stop: joined with what it read still on disk, refused while the app
+//! still held what it read, and waiting to open its hand-over.
 
 use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
+use iroh::PublicKey;
 
 use super::support::{BucketLinkMailbox, channel_id, connector, data_dir, sync_all};
 use crate::{
@@ -15,8 +16,8 @@ use crate::{
     workspace::{CheckOnNewDevice, DeviceLinking, device_linking::STOPS_BEFORE_FORGETTING_READING},
 };
 
-/// Links Bob's phone, refuses his watch and leaves his tablet waiting, in
-/// that order, so the phone hears of the other two. Returns the phone.
+/// Links Bob's phone, then refuses his watch, so the phone hears of it.
+/// Returns the phone.
 pub async fn link_bobs_devices(
     folder: &Path,
     ada: &Workspace,
@@ -25,13 +26,18 @@ pub async fn link_bobs_devices(
 ) -> Result<Workspace> {
     let phone = link_a_phone(&folder.join("phone"), ada, bob, bucket).await?;
     refuse_a_watch(&folder.join("watch"), ada, bob, bucket).await?;
-    let code = bob.create_test_link_code().await?;
-    let tablet = begin_linking(&code, &folder.join("tablet"), bucket, Platform::Ios).await?;
-    confirm(bob, &tablet).await?;
-    // Dropping the link is what quitting the app does: the link is kept.
-    drop(tablet);
     sync_all(&[ada, bob, &phone]).await;
     Ok(phone)
+}
+
+/// Bob confirms his tablet, which hasn't opened its hand-over yet; quitting
+/// the app, as dropping the link here does, keeps the link. Returns the
+/// tablet's device key.
+pub async fn wait_on_a_tablet(folder: &Path, bob: &Workspace, bucket: &Bucket) -> Result<PublicKey> {
+    let code = bob.create_test_link_code().await?;
+    let tablet = begin_linking(&code, folder, bucket, Platform::Ios).await?;
+    confirm(bob, &tablet).await?;
+    Ok(tablet.request_device())
 }
 
 /// The phone joins, and the app stops before it deletes what the phone

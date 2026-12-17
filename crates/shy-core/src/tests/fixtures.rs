@@ -36,13 +36,10 @@ use crate::{
 /// What the scenario doesn't hold yet. Empty once the scenario is complete,
 /// and until then no release keeps a fixture.
 const NOT_IN_THE_SCENARIO_YET: &[&str] = &[
-    "meta key_only_commit_owed",
     "meta pending_profile",
     "meta recovery_oversized_generation",
     "meta unknown_author_notice_syncs",
     "meta unsettled_commit",
-    "table blob_removals",
-    "table fork_proof_failures",
     "table notice_seen",
     "table shown_alerts",
 ];
