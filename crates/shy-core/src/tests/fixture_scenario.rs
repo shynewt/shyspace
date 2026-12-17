@@ -81,6 +81,7 @@ pub async fn make_fixture(folder: &Path) -> Result<()> {
             "phone": snapshot(&phone)?,
         },
         "signed_as": ["phone"],
+        "changed_on_open": { "phone": ["meta unsettled_commit"] },
         "view_rules": VIEW_RULES,
         "kinds": kinds_as_json(&kinds_now()),
     });

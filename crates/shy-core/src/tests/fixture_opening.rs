@@ -31,9 +31,10 @@ const LAMPORT: &str = "meta lamport";
 
 /// What opening may use up, so a fixture may list it under
 /// `changed_on_open` for the member it happens to: a name chosen when
-/// joining that wasn't written yet, and the clock that write moves on.
-/// Anything else opening loses or changes is data lost.
-const MAY_CHANGE_ON_OPEN: [&str; 2] = [LAMPORT, "meta pending_profile"];
+/// joining that wasn't written yet, the clock that write moves on, and a
+/// commit whose epoch wasn't settled. Anything else opening loses or
+/// changes is data lost.
+const MAY_CHANGE_ON_OPEN: [&str; 3] = [LAMPORT, "meta pending_profile", "meta unsettled_commit"];
 
 /// Where a bucket key change keeps the keys it replaced, and which keys a
 /// removed member had.

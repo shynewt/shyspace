@@ -35,7 +35,7 @@ use crate::{
 
 /// What the scenario doesn't hold yet. Empty once the scenario is complete,
 /// and until then no release keeps a fixture.
-const NOT_IN_THE_SCENARIO_YET: &[&str] = &["meta recovery_oversized_generation", "meta unsettled_commit"];
+const NOT_IN_THE_SCENARIO_YET: &[&str] = &["meta recovery_oversized_generation"];
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "run once from a release's tag, to keep that release's workspace (docs/development.md)"]
@@ -150,7 +150,7 @@ async fn opening_may_change_only_what_the_fixture_expects_it_to() {
     );
 
     let mut expected = expected_in(&fixture).unwrap();
-    expected["changed_on_open"] = json!({ "bob": ["meta lamport", "meta pending_profile"] });
+    expected["changed_on_open"]["bob"] = json!(["meta lamport", "meta pending_profile"]);
     write_expected(&fixture, &expected);
     check_fixture(&fixture).await.unwrap();
 }
@@ -163,7 +163,7 @@ async fn a_fixture_may_excuse_only_what_opening_uses_up() {
     let fixture = dir.path().join("fixture");
     make_fixture(&fixture).await.unwrap();
     let mut expected = expected_in(&fixture).unwrap();
-    expected["changed_on_open"] = json!({ "bob": ["table files"] });
+    expected["changed_on_open"]["bob"] = json!(["table files"]);
     write_expected(&fixture, &expected);
 
     let refused = check_fixture(&fixture).await.unwrap_err();
@@ -180,7 +180,7 @@ async fn what_a_fixture_expects_opening_to_change_must_change() {
     let fixture = dir.path().join("fixture");
     make_fixture(&fixture).await.unwrap();
     let mut expected = expected_in(&fixture).unwrap();
-    expected["changed_on_open"] = json!({ "bob": ["meta pending_profile"] });
+    expected["changed_on_open"]["bob"] = json!(["meta pending_profile"]);
     write_expected(&fixture, &expected);
 
     let refused = check_fixture(&fixture).await.unwrap_err();
