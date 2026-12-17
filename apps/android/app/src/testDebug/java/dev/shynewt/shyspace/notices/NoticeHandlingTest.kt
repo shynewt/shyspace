@@ -1,5 +1,7 @@
 package dev.shynewt.shyspace.notices
 
+import dev.shynewt.shyspace.MemoryKeyStore
+import dev.shynewt.shyspace.core.coreCall
 import dev.shynewt.shyspace.createAcme
 import dev.shynewt.shyspace.testCore
 import dev.shynewt.shyspace.unusedBucket
@@ -175,6 +177,28 @@ class NoticeHandlingTest {
         handling.swiped(SwipedMessage("ffff000011112222", MessageReceipt(general.id, stored)))
 
         assertTrue(inbox.arrived("ffff000011112222").isEmpty())
+    }
+
+    @Test
+    fun aSwipeInAWorkspaceThatWontOpenFailsAsTheCoreDoes() = runBlocking {
+        val phone = folder.newFolder()
+        val keys = MemoryKeyStore()
+        val before = testCore(phone, keys)
+        val acme = before.createAcme()
+        val workspaceId = acme.workspaceId()
+        val general = acme.channels().single()
+        val stored = acme.sendMessage(general.id, "lunch?", null)
+        before.app.closeAll()
+        acme.close()
+        before.app.close()
+        // Without its device key, the workspace can't open.
+        keys.secrets.clear()
+        val handling = NoticeHandling(testCore(phone, keys), inbox, FakeNotifications(), queue, ConversationOnScreen(), log = {})
+        val failures = mutableListOf<String>()
+
+        coreCall({ failures += it }) { handling.swiped(SwipedMessage(workspaceId, MessageReceipt(general.id, stored))) }
+
+        assertEquals(listOf("workspace $workspaceId didn't open: This workspace couldn't open. Home shows why."), failures)
     }
 
     @Test

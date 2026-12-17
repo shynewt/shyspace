@@ -8,6 +8,7 @@ import uniffi.shy_core.MessageReceipt
 import uniffi.shy_core.NoticeOutcome
 import uniffi.shy_core.NotificationsAfterSync
 import uniffi.shy_core.ShownNotice
+import uniffi.shy_ffi.ShyException
 import uniffi.shy_ffi.ShyWorkspace
 import uniffi.shy_ffi.noticeWireLen
 
@@ -151,7 +152,8 @@ class NoticeHandling(
     /**
      * A handle the caller closes, since one left open keeps the workspace from being removed. Null
      * for a workspace no longer on the phone, also one removed while it opened: a push still on its
-     * way for it is let go.
+     * way for it is let go. One still on the phone that won't open fails as the core does, so a
+     * caller's [coreCall] reports it.
      */
     private suspend fun openOnPhone(workspaceId: String): ShyWorkspace? {
         if (!isOnPhone(workspaceId)) return letGo(workspaceId)
@@ -161,7 +163,7 @@ class NoticeHandling(
             log("a workspace was removed during its check, which skipped it")
             return letGo(workspaceId)
         }
-        error("workspace $workspaceId didn't open: $failure")
+        throw ShyException.Failed("workspace $workspaceId didn't open: $failure")
     }
 
     private suspend fun isOnPhone(workspaceId: String) = core.app.workspaces().any { it.workspaceId == workspaceId }
