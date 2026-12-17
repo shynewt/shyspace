@@ -548,6 +548,21 @@ impl Forger<'_> {
     }
 }
 
+impl Forger<'_> {
+    /// Seals `bytes` into a private channel with `key`, as a sealed op
+    /// signed with `kind`: what a newer version writes for a kind of
+    /// private op this one doesn't know.
+    pub fn seal_private_bytes(&mut self, key: &StoredKey, bytes: &[u8], kind: SignatureKind) -> Envelope {
+        let slot = Slot {
+            workspace_id: &self.author.inner.config.workspace_id,
+            author: &self.author.me(),
+            seq: self.next_seq,
+        };
+        let payload = private::crypto::seal(key.labeled(), slot, bytes).unwrap();
+        self.seal_signed(9_000 + self.next_seq, Op::Sealed { payload }, kind)
+    }
+}
+
 /// Gives `member` an op sealed outside its author's log, as the author's
 /// own modified app would have written it: the author's device takes it in
 /// as one it wrote, anyone else's receives it.

@@ -67,4 +67,5 @@ mod succession;
 pub(crate) mod support;
 mod sync_failures;
 mod threads;
+mod unreadable_ops;
 mod workspaces;
