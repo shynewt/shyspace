@@ -11,6 +11,7 @@ mod files;
 mod files_per_message;
 mod fixture_bucket;
 mod fixture_check;
+mod fixture_coverage;
 mod fixture_forks;
 mod fixture_linking;
 mod fixture_meta_keys;
