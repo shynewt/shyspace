@@ -35,7 +35,14 @@ use crate::{
 
 /// What the scenario doesn't hold yet. Empty once the scenario is complete,
 /// and until then no release keeps a fixture.
-const NOT_IN_THE_SCENARIO_YET: &[&str] = &["meta recovery_oversized_generation"];
+const NOT_IN_THE_SCENARIO_YET: &[&str] = &[];
+
+/// What no fixture can hold, each with the reason.
+const NEVER_IN_A_FIXTURE: &[(&str, &str)] = &[(
+    "meta recovery_oversized_generation",
+    "set only once the recovery snapshot outgrows the 32 MiB a bucket object may hold, and then the \
+     recovery kit can't restore the workspace, which every check does",
+)];
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "run once from a release's tag, to keep that release's workspace (docs/development.md)"]
@@ -68,16 +75,46 @@ async fn the_scenario_fills_every_kept_table_and_meta_key() {
     make_fixture(&fixture).await.unwrap();
 
     let (kept, filled) = what_the_fixture_holds(&fixture).await.unwrap();
-    let needed = meta_keys_in_the_code()
+    let needed: BTreeSet<String> = meta_keys_in_the_code()
         .unwrap()
         .into_iter()
         .map(|key| format!("meta {key}"))
-        .chain(kept);
-    let unfilled: Vec<String> = needed.filter(|item| !is_filled(item, &filled)).collect();
+        .chain(kept)
+        .collect();
+    ensure_exceptions_hold(&needed, &filled, NEVER_IN_A_FIXTURE).unwrap();
+    let unfilled: Vec<&String> = needed
+        .iter()
+        .filter(|item| !is_filled(item, &filled))
+        .filter(|item| !NEVER_IN_A_FIXTURE.iter().any(|(never, _)| never == item))
+        .collect();
     assert_eq!(
         unfilled, NOT_IN_THE_SCENARIO_YET,
         "every table no rebuild refills and every meta key needs data in the scenario, \
          so later versions are checked against it"
+    );
+}
+
+/// An exception can't hide something the scenario fills, or outlive what
+/// it names, so the list can't grow quietly.
+#[test]
+fn an_exception_names_something_in_the_code_no_scenario_fills() {
+    let needed = BTreeSet::from(["meta outgrown".to_owned()]);
+    let exceptions = [("meta outgrown", "too large for a fixture")];
+
+    ensure_exceptions_hold(&needed, &BTreeSet::new(), &exceptions).unwrap();
+    let filled_now = ensure_exceptions_hold(&needed, &needed, &exceptions).unwrap_err();
+    let gone = ensure_exceptions_hold(&BTreeSet::new(), &BTreeSet::new(), &exceptions).unwrap_err();
+
+    assert!(
+        filled_now
+            .to_string()
+            .contains("the scenario fills meta outgrown"),
+        "{filled_now:#}"
+    );
+    assert!(
+        gone.to_string()
+            .contains("meta outgrown is no longer in the code"),
+        "{gone:#}"
     );
 }
 
@@ -376,6 +413,26 @@ async fn what_the_fixture_holds(fixture: &Path) -> Result<(BTreeSet<String>, BTr
         }
     }
     Ok((kept, filled))
+}
+
+/// Each exception still names something the code has, which the scenario
+/// doesn't fill.
+fn ensure_exceptions_hold(
+    needed: &BTreeSet<String>,
+    filled: &BTreeSet<String>,
+    exceptions: &[(&str, &str)],
+) -> Result<()> {
+    for (item, _) in exceptions {
+        ensure!(
+            needed.contains(*item),
+            "{item} is no longer in the code: take it off NEVER_IN_A_FIXTURE"
+        );
+        ensure!(
+            !is_filled(item, filled),
+            "the scenario fills {item}: take it off NEVER_IN_A_FIXTURE"
+        );
+    }
+    Ok(())
 }
 
 /// A key ending in `/` names a family, filled by any key in it.
