@@ -376,9 +376,10 @@ fn check_bytes(code: &LinkCode, check: &LinkCheck) -> Result<Vec<u8>> {
     Ok(postcard::to_stdvec(&(CHECK_LABEL, BoundCode::of(code), check))?)
 }
 
-/// Every field of a code its voucher set and the new device relies on,
-/// for the voucher to sign: a copy with any of them changed on the way (the
-/// admin's keys above all) fails the check and opens no hand-over.
+/// The fields of a code that say who is who, for the voucher to sign: a
+/// copy with any of them changed on the way (the admin's keys above all)
+/// fails the check and opens no hand-over. The rest of the code isn't
+/// signed; the new device holds to it itself.
 #[derive(Serialize)]
 pub(crate) struct BoundCode<'a> {
     workspace_id: &'a str,

@@ -14107,6 +14107,99 @@ mod versions_of_both_kinds {
         assert!(carol.state().store.rival(&bob.me(), place).unwrap().is_some());
     }
 
+    /// Carol learns a pair at Bob's rename's place, then junk signed as Bob
+    /// reaches her there, and keeping the pair's version fails: the junk
+    /// waits, with the failure showing, and the next pass takes in the
+    /// place with the rename counting.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn junk_at_a_known_pairs_place_that_fails_is_taken_in_at_the_next_pass() {
+        let (_root, bucket, admin, bob, carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        bob.rename_channel(&general, "renamed").unwrap();
+        let place = bob.state().store.last_seq(&bob.me()).unwrap();
+        let mut forger = Forger::new(&bob);
+        forger.next_seq = place;
+        let forged = forger.seal(message(&bob, &general, "forged"));
+        let proof = encode_fork_proof(&forged, &stored(&bob, place)).unwrap();
+        bucket.put_fork_proof(&bob.me(), place, proof).await.unwrap();
+        carol.sync().await;
+        assert!(
+            carol
+                .state()
+                .store
+                .pair_proof(&bob.me(), place)
+                .unwrap()
+                .is_some()
+        );
+        let (epoch, key) = current_key(&bob);
+        let not_an_op = postcard::to_stdvec("not an op").unwrap();
+        let junk = seal_bytes_as(&bob.inner.identity, &key, epoch, place, not_an_op).unwrap();
+        carol.state().store.execute_for_test(
+            "CREATE TRIGGER fail_keeping_a_rival BEFORE UPDATE OF rival ON ops
+             BEGIN SELECT RAISE(ABORT, 'a simulated full disk'); END;",
+        );
+        assert!(carol.receive(junk).is_err());
+        carol.sync().await;
+        assert!(carol.status().error.is_some());
+        assert!(!carol.state().store.is_applied(&bob.me(), place).unwrap());
+
+        carol
+            .state()
+            .store
+            .execute_for_test("DROP TRIGGER fail_keeping_a_rival");
+        carol.sync().await;
+
+        assert_eq!(carol.status().error, None);
+        assert!(carol.state().store.rival(&bob.me(), place).unwrap().is_some());
+        let name = carol
+            .channels()
+            .unwrap()
+            .into_iter()
+            .find(|listed| listed.id == general)
+            .unwrap()
+            .name;
+        assert_eq!(name, "renamed");
+    }
+
+    /// Junk Carol parked at a known pair's place fails again when she
+    /// retries what she parked: the admin's message parked behind it still
+    /// applies in that pass.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn junk_that_fails_again_doesnt_hold_up_the_ops_parked_behind_it() {
+        let (_root, bucket, admin, bob, carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        bob.rename_channel(&general, "renamed").unwrap();
+        let place = bob.state().store.last_seq(&bob.me()).unwrap();
+        let mut forger = Forger::new(&bob);
+        forger.next_seq = place;
+        let forged = forger.seal(message(&bob, &general, "forged"));
+        let proof = encode_fork_proof(&forged, &stored(&bob, place)).unwrap();
+        bucket.put_fork_proof(&bob.me(), place, proof).await.unwrap();
+        carol.sync().await;
+        let (epoch, key) = current_key(&bob);
+        let not_an_op = postcard::to_stdvec("not an op").unwrap();
+        let junk = seal_bytes_as(&bob.inner.identity, &key, epoch, place, not_an_op).unwrap();
+        carol.state().store.execute_for_test(
+            "CREATE TRIGGER fail_keeping_a_rival BEFORE UPDATE OF rival ON ops
+             BEGIN SELECT RAISE(ABORT, 'a simulated full disk'); END;",
+        );
+        assert!(carol.receive(junk).is_err());
+        admin.send_message(&general, "behind the junk", None).unwrap();
+        let admins_seq = admin.state().store.last_seq(&admin.me()).unwrap();
+        assert!(admins_seq > place, "retried after the junk");
+        carol
+            .inner
+            .fail_next_apply
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(carol.receive(stored(&admin, admins_seq)).is_err());
+
+        carol.sync().await;
+
+        assert!(carol.status().error.is_some());
+        assert!(!carol.state().store.is_applied(&bob.me(), place).unwrap());
+        assert!(texts(&carol, &general).contains(&"behind the junk".to_string()));
+    }
+
     /// Rows Carol writes taking in `renames` renames of Bob's, each with a
     /// forged Ed25519 version beside it that she learns of first.
     async fn row_writes_taking_in_paired_renames(renames: u64) -> usize {

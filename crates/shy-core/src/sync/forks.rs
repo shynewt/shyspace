@@ -18,7 +18,7 @@ use tracing::warn;
 
 pub(crate) use self::proof::encode_fork_proof;
 use self::proof::{ForkProof, Read};
-use super::receive::{AuthorKey, MAX_PENDING_EPOCHS_AHEAD, author_epoch_key, park, verify};
+use super::receive::{AuthorKey, MAX_PENDING_EPOCHS_AHEAD, author_epoch_key, open_with, park};
 use crate::{
     crypto::{self, SignedContent, Unreadable},
     ops::{Envelope, MAX_PAGE_UPDATE_BYTES, SignatureKind, now_ms},
@@ -161,7 +161,20 @@ impl Workspace {
     /// it, and shares the pair. Only its exact encoding is kept, as for any
     /// op stored; one too large for its kind keeps only its header.
     fn keep_rival(&self, state: &State, envelope: &Envelope, other: &Version) -> Result<SecondLook> {
-        let (number, is_kept_whole) = match verify(state, envelope) {
+        let refused = |reason: String| {
+            SecondLook::Refused(format!(
+                "another version of {}'s op {}: {reason}",
+                envelope.author, envelope.seq
+            ))
+        };
+        // Read apart from checking the version, so a store that fails here
+        // fails the step instead of passing the version over for good.
+        let key = match author_epoch_key(state, envelope)? {
+            AuthorKey::Ready(key) => key,
+            AuthorKey::NotYet => return Ok(SecondLook::NotYet),
+            AuthorKey::Refused(reason) => return Ok(refused(reason)),
+        };
+        let (number, is_kept_whole) = match open_with(state, envelope, &key) {
             Ok(Some(verified)) => (
                 verified.hybrid_number,
                 envelope.fits_size_limit(&verified.body.op),
@@ -172,12 +185,7 @@ impl Workspace {
                     unreadable.hybrid_number,
                     envelope.ciphertext.len() <= MAX_PAGE_UPDATE_BYTES,
                 ),
-                None => {
-                    return Ok(SecondLook::Refused(format!(
-                        "another version of {}'s op {}: {error:#}",
-                        envelope.author, envelope.seq
-                    )));
-                }
+                None => return Ok(refused(format!("{error:#}"))),
             },
         };
         let kept = match is_kept_whole {

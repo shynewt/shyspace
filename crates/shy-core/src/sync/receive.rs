@@ -234,7 +234,9 @@ impl Workspace {
         let verified = match verify_or_wait(state, envelope) {
             Err(error) => match error.downcast_ref::<Unreadable>() {
                 Some(unreadable) => {
-                    return self.skip_unreadable_with_known_pair(state, envelope, unreadable.hybrid_number);
+                    return self
+                        .skip_unreadable_with_known_pair(state, envelope, unreadable.hybrid_number)
+                        .map_err(|error| self.park_after_local_failure(state, envelope, error));
                 }
                 None => return Err(error),
             },
@@ -244,13 +246,7 @@ impl Workspace {
             Some(verified) if is_ready(state, &verified)? => {
                 match self.apply_with_alert(state, envelope, &verified) {
                     Ok(changes) => changes,
-                    Err(error) => {
-                        if let Err(not_kept) = self.keep_for_retry(state, envelope) {
-                            warn!("couldn't apply a teammate's change: {error:#}");
-                            return Err(not_kept.context(NotKept));
-                        }
-                        return Err(error.context(LocalFailure));
-                    }
+                    Err(error) => return Err(self.park_after_local_failure(state, envelope, error)),
                 }
             }
             // Not kept while it waits: gap repair reads it again once a
@@ -264,6 +260,22 @@ impl Workspace {
                 Vec::new()
             }
         })
+    }
+
+    /// Parks an op that failed locally, to be tried again on each sync, and
+    /// returns `failure` as a `LocalFailure`; one that can't even be parked
+    /// is `NotKept`, so whoever read it reads it again.
+    fn park_after_local_failure(
+        &self,
+        state: &State,
+        envelope: &Envelope,
+        failure: anyhow::Error,
+    ) -> anyhow::Error {
+        if let Err(not_kept) = self.keep_for_retry(state, envelope) {
+            warn!("couldn't apply a teammate's change: {failure:#}");
+            return not_kept.context(NotKept);
+        }
+        failure.context(LocalFailure)
     }
 
     fn keep_for_retry(&self, state: &State, envelope: &Envelope) -> Result<()> {
@@ -411,12 +423,17 @@ impl Workspace {
                     }
                     Ok(_) => {}
                     Err(ref error) if let Some(unreadable) = error.downcast_ref::<Unreadable>() => {
-                        changes.extend(self.skip_unreadable_with_known_pair(
-                            &state,
-                            &envelope,
-                            unreadable.hybrid_number,
-                        )?);
-                        state.store.delete_pending(&envelope)?;
+                        let skipped =
+                            self.skip_unreadable_with_known_pair(&state, &envelope, unreadable.hybrid_number);
+                        match skipped {
+                            Ok(more) => {
+                                changes.extend(more);
+                                state.store.delete_pending(&envelope)?;
+                            }
+                            Err(error) => {
+                                local_failure.get_or_insert(error.context(LocalFailure));
+                            }
+                        }
                     }
                     Err(error) if error.downcast_ref::<NewerFormat>().is_some() => {
                         // Only the op its author needs next blocks anything;
@@ -497,11 +514,17 @@ pub(super) fn verify(state: &State, envelope: &Envelope) -> Result<Option<Verifi
     match author_epoch_key(state, envelope)? {
         AuthorKey::NotYet => Ok(None),
         AuthorKey::Refused(reason) => bail!(reason),
-        AuthorKey::Ready(key) => match crypto::open(envelope, &key, state.store.pins()) {
-            Ok(verified) => Ok(Some(verified)),
-            Err(error) if error.downcast_ref::<NotPinned>().is_some() => Ok(None),
-            Err(error) => Err(error),
-        },
+        AuthorKey::Ready(key) => open_with(state, envelope, &key),
+    }
+}
+
+/// `envelope` opened with its epoch's `key` and checked; `Ok(None)` while
+/// its author's pin hasn't arrived.
+pub(super) fn open_with(state: &State, envelope: &Envelope, key: &EpochKey) -> Result<Option<VerifiedOp>> {
+    match crypto::open(envelope, key, state.store.pins()) {
+        Ok(verified) => Ok(Some(verified)),
+        Err(error) if error.downcast_ref::<NotPinned>().is_some() => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
