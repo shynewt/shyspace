@@ -88,7 +88,10 @@ pub async fn write_what_this_version_cant_read(
         let new_kind = postcard::to_stdvec("a kind of change a newer version added")?;
         let unreadable =
             crypto::seal_bytes(&ada.inner.signing_keys, &key, epoch, seq, Some(number), new_kind)?;
-        state.store.insert_applied(&unreadable, Some(number), false)?;
+        state.store.atomically(|store| {
+            store.insert_applied(&unreadable, Some(number), false)?;
+            store.place_new_op(&ada.me(), seq, Some(number))
+        })?;
     }
 
     let (epoch, key) = current_key(phone);

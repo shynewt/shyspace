@@ -60,8 +60,8 @@ pub async fn make_fixture(folder: &Path) -> Result<()> {
     stop_dan_before_his_name(&ada, folder, &bucket).await?;
     let phone = link_bobs_devices(folder, &ada, &bob, &bucket).await?;
     sign_as_the_phone(&ada, &bob, &phone, &bucket).await?;
-    push_notices_to_the_phone(&ada, &bob, &phone, &general, &welcome).await?;
     write_what_this_version_cant_read(&ada, &bob, &phone).await?;
+    push_notices_to_the_phone(&ada, &bob, &phone, &general, &welcome).await?;
     sync_all_with_one_warned(&[&ada, &bob], &phone).await;
     keep_device_settings(&ada, &bob, &general, &welcome)?;
     leave_work_to_retry(folder, &ada, &bob, &phone, &store, &bucket).await?;
