@@ -58,6 +58,18 @@ impl ChangeListener for ChangeChannel {
     fn on_change(&self, change: Change) {
         let _ = self.0.send(change);
     }
+
+    fn on_closed(&self) {}
+}
+
+struct ClosedSignal(Arc<tokio::sync::Notify>);
+
+impl ChangeListener for ClosedSignal {
+    fn on_change(&self, _change: Change) {}
+
+    fn on_closed(&self) {
+        self.0.notify_one();
+    }
 }
 
 fn app_in(dir: &tempfile::TempDir, keystore: &Arc<AppKeystore>) -> Arc<ShyApp> {
@@ -209,6 +221,22 @@ async fn a_failing_keystore_is_an_error_the_app_can_show() {
         .unwrap();
     let ShyError::Failed { reason } = error;
     assert!(reason.contains("the keystore is locked"), "{reason}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listener_hears_its_workspace_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_in(&dir, &Arc::new(AppKeystore::default()));
+    let acme = create_acme(&app).await;
+    let closed = Arc::new(tokio::sync::Notify::new());
+    let _subscription = acme.subscribe(Arc::new(ClosedSignal(closed.clone())));
+    drop(acme);
+
+    app.close_all().await.unwrap();
+
+    tokio::time::timeout(Duration::from_secs(5), closed.notified())
+        .await
+        .expect("the listener heard the workspace close");
 }
 
 #[tokio::test(flavor = "multi_thread")]

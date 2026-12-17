@@ -1,8 +1,8 @@
 import ShyCore
 
 extension ShyWorkspace {
-    /// The workspace's changes from now on, until the task reading them ends. Missed changes
-    /// arrive as one `.sync`: reload everything.
+    /// The workspace's changes from now on, until the task reading them ends or the workspace
+    /// closes. Missed changes arrive as one `.sync`: reload everything.
     nonisolated func changes() -> AsyncStream<Change> {
         AsyncStream { continuation in
             let subscription = subscribe(listener: ChangeForwarder(continuation))
@@ -23,8 +23,7 @@ private nonisolated final class ChangeForwarder: ChangeListener {
         continuation.yield(change)
     }
 
-    /// The core lets go of its listener when the workspace closes: the stream ends then too.
-    deinit {
+    func onClosed() {
         continuation.finish()
     }
 }

@@ -34,4 +34,18 @@ class ShyCoreChangesTest {
         assertEquals(general, next.channel)
         listening.cancel()
     }
+
+    @Test
+    fun changesEndOnceTheWorkspaceHasClosed() = runBlocking {
+        val core = testCore(folder.root)
+        val acme = core.createAcme()
+        val received = Channel<Change>(Channel.UNLIMITED)
+        val listening = launch(Dispatchers.Default) { core.changes(acme).collect { received.send(it) } }
+        assertEquals(Change.Sync, withTimeout(5_000) { received.receive() })
+
+        acme.close()
+        core.app.closeAll()
+
+        withTimeout(5_000) { listening.join() }
+    }
 }

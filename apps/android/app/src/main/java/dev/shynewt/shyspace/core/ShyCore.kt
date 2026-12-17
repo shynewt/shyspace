@@ -29,13 +29,18 @@ class ShyCore(val app: ShyApp) {
     /**
      * Every change in [workspace] while collected, none dropped when the collector is slow. It
      * starts with [Change.Sync] once listening: load on that, not before collecting, and no
-     * change can fall between the load and the first change heard.
+     * change can fall between the load and the first change heard. It ends once the workspace
+     * has closed.
      */
     fun changes(workspace: ShyWorkspace): Flow<Change> = callbackFlow {
         val subscription = workspace.subscribe(
             object : ChangeListener {
                 override fun onChange(change: Change) {
                     trySend(change)
+                }
+
+                override fun onClosed() {
+                    channel.close()
                 }
             },
         )

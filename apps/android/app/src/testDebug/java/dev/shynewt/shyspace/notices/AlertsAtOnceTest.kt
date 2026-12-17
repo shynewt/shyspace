@@ -22,6 +22,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import uniffi.shy_core.Change
+import uniffi.shy_ffi.ChangeListener
 import uniffi.shy_ffi.ShyException
 import uniffi.shy_ffi.ShyWorkspace
 import java.util.concurrent.CountDownLatch
@@ -29,21 +30,27 @@ import java.util.concurrent.Executors
 
 /** Subscriptions handed out instead of the core's, so a test can raise any change. */
 private class FakeSubscriptions {
-    private val listeners = mutableListOf<Pair<String, (Change) -> Unit>>()
+    private val listeners = mutableListOf<Pair<String, ChangeListener>>()
     var closed = 0
         private set
 
     val count get() = synchronized(this) { listeners.size }
 
-    fun subscribe(workspace: ShyWorkspace, onChange: (Change) -> Unit): AutoCloseable {
-        synchronized(this) { listeners += workspace.workspaceId() to onChange }
+    fun subscribe(workspace: ShyWorkspace, listener: ChangeListener): AutoCloseable {
+        synchronized(this) { listeners += workspace.workspaceId() to listener }
         return AutoCloseable { synchronized(this) { closed++ } }
     }
 
     /** Raises [change] in [workspaceId], as its latest subscription hears it. */
     fun raise(workspaceId: String, change: Change) {
         val listener = synchronized(this) { listeners.last { it.first == workspaceId }.second }
-        listener(change)
+        listener.onChange(change)
+    }
+
+    /** Tells the [index]th subscription to [workspaceId] that its instance closed, as the core does once it's gone. */
+    fun sayClosed(workspaceId: String, index: Int) {
+        val listener = synchronized(this) { listeners.filter { it.first == workspaceId }[index].second }
+        listener.onClosed()
     }
 }
 
@@ -190,6 +197,58 @@ class AlertsAtOnceTest {
 
         assertEquals(acme, nextCheck())
         assertEquals(2, subscriptions.count)
+    }
+
+    @Test
+    fun aWorkspaceOpenedAgainBeforeFollowingAgainIsFollowedAfreshOnceTheOldOneCloses() = runBlocking {
+        val core = testCore(folder.newFolder())
+        val acme = core.createAcme().use { it.workspaceId() }
+        val alertsAtOnce = following(core, acme)
+        core.app.closeAll()
+        core.app.openAll()
+        alertsAtOnce.follow()
+
+        subscriptions.sayClosed(acme, 0)
+
+        assertEquals(acme, nextCheck())
+        withTimeout(5_000) { while (subscriptions.closed < 1) delay(10) }
+        assertEquals(2, subscriptions.count)
+        subscriptions.raise(acme, alert)
+        assertEquals(acme, nextCheck())
+    }
+
+    @Test
+    fun anOldInstanceSayingLateThatItClosedLeavesTheNewOnesFollowerAlone() = runBlocking {
+        val core = testCore(folder.newFolder())
+        val acme = core.createAcme().use { it.workspaceId() }
+        val alertsAtOnce = following(core, acme)
+        core.app.closeAll()
+        alertsAtOnce.follow()
+        core.app.openAll()
+        alertsAtOnce.follow()
+        assertEquals(acme, nextCheck())
+
+        subscriptions.sayClosed(acme, 0)
+
+        noCheckFollows()
+        assertEquals(2, subscriptions.count)
+    }
+
+    @Test
+    fun theCoreSayingAWorkspaceClosedLetsItBeFollowedAgainOnceOpen() = runBlocking {
+        val core = testCore(folder.newFolder())
+        val acme = core.createAcme().use { it.workspaceId() }
+        val alertsAtOnce = AlertsAtOnce(core, { checked.send(it) }, scope, onFailure = { synchronized(failures) { failures += it } })
+        alertsAtOnce.follow()
+        assertEquals(acme, nextCheck())
+
+        core.app.closeAll()
+        core.app.openAll()
+        alertsAtOnce.follow()
+
+        assertEquals(acme, nextCheck())
+        noCheckFollows()
+        assertEquals(emptyList<String>(), synchronized(failures) { failures.toList() })
     }
 
     @Test

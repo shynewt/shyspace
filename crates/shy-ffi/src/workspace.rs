@@ -29,6 +29,10 @@ pub struct ShyWorkspace {
 #[uniffi::export(with_foreign)]
 pub trait ChangeListener: Send + Sync {
     fn on_change(&self, change: Change);
+
+    /// Told after the last change, once the workspace has closed. One opened
+    /// again is a new instance with changes of its own: subscribe to it anew.
+    fn on_closed(&self);
 }
 
 /// What stands in the way of syncing, for a status line. Removal has its
@@ -325,8 +329,9 @@ impl ShyWorkspace {
         run(async move { workspace.remove_my_device_and_its_links(&id).await }).await
     }
 
-    /// Tells `listener` of every change from now on. Missed changes (the
-    /// listener fell behind) arrive as one `Change::Sync`: reload everything.
+    /// Tells `listener` of every change from now on, then that the workspace
+    /// closed. Missed changes (the listener fell behind) arrive as one
+    /// `Change::Sync`: reload everything.
     pub fn subscribe(&self, listener: Arc<dyn ChangeListener>) -> Arc<Subscription> {
         let mut changes = self.inner.subscribe();
         let task = handle().spawn(async move {
@@ -338,6 +343,7 @@ impl ShyWorkspace {
                 };
                 listener.on_change(change);
             }
+            listener.on_closed();
         });
         Arc::new(Subscription {
             task: task.abort_handle(),
