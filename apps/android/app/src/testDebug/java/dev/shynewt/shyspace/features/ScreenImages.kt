@@ -226,13 +226,26 @@ class ScreenImages {
 
     @Test
     fun homeSyncProblem() = capture("home-sync-problem") {
+        homeWithSyncProblem("can't reach the workspace's storage: Connection refused")
+    }
+
+    @Test
+    fun homeLongSyncProblem() = capture("home-sync-problem-long") {
+        homeWithSyncProblem(
+            "Your admin key signed a change this device never made: another device is acting as admin, " +
+                "or this one was restored from an old recovery snapshot. Keep only one admin device.",
+        )
+    }
+
+    @Composable
+    private fun homeWithSyncProblem(reason: String) {
         HomeScreen(
             state = HomeState.Ready(
                 workspaceId = "w1",
                 workspaceName = "Acme",
                 channels = listOf(sampleChannel("general", unread = 4u), sampleChannel("design"), sampleChannel("notes", kind = ChannelKind.NOTES)),
                 openFailures = emptyList(),
-                syncLine = SyncLine.Problem("Couldn't reach the bucket. Check the connection; shyspace tries again on its own."),
+                syncLine = SyncLine.Problem(reason),
             ),
             onOpenChannel = { _, _ -> },
             onRetry = {},

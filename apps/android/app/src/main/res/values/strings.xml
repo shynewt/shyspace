@@ -110,6 +110,8 @@
     <string name="whose_three">%1$s\'s, %2$s\'s and %3$s\'s</string>
     <string name="signed_as_this_device">Someone signed as this device</string>
     <string name="signed_as_this_device_detail">Someone signed a change as this device that it never made. Messages you sent may not have arrived: check, and send again any that are missing. Membership and key changes are still safe.</string>
+    <string name="show_more">Show more</string>
+    <string name="show_less">Show less</string>
     <string name="privacy">Privacy</string>
     <string name="hide_screen_content">Hide screen content</string>
     <string name="setting_not_saved">Couldn\'t save this change; the setting stays as it was.</string>
