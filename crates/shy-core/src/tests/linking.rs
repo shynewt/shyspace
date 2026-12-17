@@ -353,7 +353,7 @@ async fn reading_device(
 
 /// `voucher`'s person confirms a new device in `dir`, which has its
 /// hand-over waiting.
-async fn handed_over(
+pub(super) async fn handed_over(
     voucher: &Workspace,
     dir: &std::path::Path,
     bucket: &Bucket,

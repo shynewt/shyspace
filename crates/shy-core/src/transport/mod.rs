@@ -11,3 +11,4 @@ mod member_tls;
 pub mod page_gossip;
 pub mod presigned;
 pub(crate) mod read_failures;
+pub(crate) mod server_text;

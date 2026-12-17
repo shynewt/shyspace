@@ -4,6 +4,7 @@
 
 pub(crate) mod alerts;
 mod check;
+mod failure_line;
 mod forks;
 mod gaps;
 mod heads;
@@ -687,16 +688,18 @@ impl Workspace {
                 Err(error) => errors.push(error),
             }
         }
-        {
-            let mut status = self.status_lock();
-            match (errors.first(), now_ms()) {
-                (None, Ok(now)) => {
+        if errors.is_empty() {
+            match now_ms() {
+                Ok(now) => {
+                    let mut status = self.status_lock();
                     status.last_sync_ms = Some(now);
                     status.error = None;
                 }
-                (Some(error), _) => status.error = Some(format!("{error:#}")),
-                (None, Err(error)) => status.error = Some(format!("{error:#}")),
+                Err(error) => errors.push(error),
             }
+        }
+        if !errors.is_empty() {
+            self.report_failure(&errors);
         }
         self.emit(Change::Sync);
         PassOutcome {
@@ -711,15 +714,16 @@ impl Workspace {
         let pulled = self.pull().await;
         let applied = self.apply_pending();
         let error = match (&pulled, &applied) {
-            (Err(error), _) | (Ok(_), Err(error)) => Some(format!("{error:#}")),
-            (Ok(_), Ok(pending)) => pending.local_failure.as_ref().map(|error| format!("{error:#}")),
+            (Err(error), _) | (Ok(_), Err(error)) => Some(error),
+            (Ok(_), Ok(pending)) => pending.local_failure.as_ref(),
         };
-        {
-            let mut status = self.status_lock();
-            if error.is_none() {
+        match error {
+            Some(error) => self.report_failure(std::slice::from_ref(error)),
+            None => {
+                let mut status = self.status_lock();
                 status.last_sync_ms = now_ms().ok();
+                status.error = None;
             }
-            status.error = error;
         }
         self.emit(Change::Sync);
         PassOutcome {

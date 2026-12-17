@@ -21,7 +21,7 @@ fn says_unreadable(cause: &(dyn std::error::Error + 'static)) -> bool {
 
 /// The status in object_store's request error, which it doesn't expose
 /// otherwise: "Server returned non-2xx status code: 400 Bad Request: …".
-fn status_of(cause: &(dyn std::error::Error + 'static)) -> Option<u16> {
+pub(crate) fn status_of(cause: &(dyn std::error::Error + 'static)) -> Option<u16> {
     let text = cause.to_string();
     let rest = text.strip_prefix("Server returned non-2xx status code: ")?;
     rest.get(..3)?.parse().ok()
@@ -32,13 +32,13 @@ fn is_client_error_worth_no_retry(status: u16) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{pin::Pin, time::Duration};
 
     use bytes::Bytes;
     use object_store::{
         ClientOptions, ObjectStoreExt, RetryConfig,
-        aws::AmazonS3Builder,
+        aws::{AmazonS3, AmazonS3Builder},
         client::{
             HttpClient, HttpConnector, HttpError, HttpErrorKind, HttpRequest, HttpResponse, HttpResponseBody,
             HttpService,
@@ -50,8 +50,12 @@ mod tests {
 
     /// Answers every request with one status, or fails it on the way.
     #[derive(Debug, Clone, Copy)]
-    enum Reply {
+    pub(crate) enum Reply {
         Status(u16),
+        /// A status with S3's error document for this code.
+        S3Error(u16, &'static str),
+        /// A redirect with nowhere to go, as for a bucket in another region.
+        BareRedirect,
         DroppedConnection,
     }
 
@@ -74,6 +78,20 @@ mod tests {
                         *response.status_mut() = status.try_into().unwrap();
                         Ok(response)
                     }
+                    Reply::S3Error(status, code) => {
+                        let body = format!(
+                            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>{code}</Code>\
+                             <Message>Something went wrong.</Message><RequestId>4442587FB7D0A2F9</RequestId></Error>"
+                        );
+                        let mut response = HttpResponse::new(HttpResponseBody::from(Bytes::from(body)));
+                        *response.status_mut() = status.try_into().unwrap();
+                        Ok(response)
+                    }
+                    Reply::BareRedirect => {
+                        let mut response = HttpResponse::new(HttpResponseBody::from(Bytes::new()));
+                        *response.status_mut() = 301.try_into().unwrap();
+                        Ok(response)
+                    }
                     Reply::DroppedConnection => Err(HttpError::new(
                         HttpErrorKind::Connect,
                         std::io::Error::from(std::io::ErrorKind::ConnectionReset),
@@ -90,8 +108,27 @@ mod tests {
     }
 
     /// What the real S3 client returns for a read answered with `reply`.
-    async fn read_failure(reply: Reply) -> anyhow::Error {
-        let s3 = AmazonS3Builder::new()
+    pub(crate) async fn read_failure(reply: Reply) -> anyhow::Error {
+        let failed = answering(reply)
+            .get(&Path::from("mls/commit/1"))
+            .await
+            .err()
+            .unwrap();
+        anyhow::Error::from(failed).context("reading a commit slot")
+    }
+
+    /// What the real S3 client returns for a copy answered with `reply`.
+    pub(crate) async fn copy_failure(reply: Reply) -> anyhow::Error {
+        let failed = answering(reply)
+            .copy(&Path::from("files/a"), &Path::from("files/b"))
+            .await
+            .err()
+            .unwrap();
+        anyhow::Error::from(failed).context("copying a file")
+    }
+
+    fn answering(reply: Reply) -> AmazonS3 {
+        AmazonS3Builder::new()
             .with_endpoint("http://bucket.test")
             .with_allow_http(true)
             .with_region("us-east-1")
@@ -105,9 +142,7 @@ mod tests {
             })
             .with_http_connector(reply)
             .build()
-            .unwrap();
-        let failed = s3.get(&Path::from("mls/commit/1")).await.err().unwrap();
-        anyhow::Error::from(failed).context("reading a commit slot")
+            .unwrap()
     }
 
     #[tokio::test]

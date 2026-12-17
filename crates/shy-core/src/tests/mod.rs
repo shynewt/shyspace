@@ -56,5 +56,6 @@ mod size_attacks;
 mod storage;
 mod succession;
 pub(crate) mod support;
+mod sync_failures;
 mod threads;
 mod workspaces;
