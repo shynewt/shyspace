@@ -233,7 +233,7 @@ async fn a_linking_devices_store_is_checked_like_a_members() {
     let dir = tempfile::tempdir().unwrap();
     let fixture = dir.path().join("fixture");
     make_fixture(&fixture).await.unwrap();
-    let linking = make_linking_store(&fixture, "phone").await;
+    let linking = data_dir(&fixture.join("tablet")).linking();
     let db = open_database(&linking, "shy.db").await.unwrap();
 
     db.execute_batch("CREATE INDEX stray ON meta (value)").unwrap();
@@ -251,7 +251,7 @@ async fn a_linking_devices_store_is_checked_like_a_members() {
     drop(db);
 
     assert!(
-        format!("{other_schema:#}").contains("phone.linking: the upgraded store has another schema"),
+        format!("{other_schema:#}").contains("tablet.linking: the upgraded store has another schema"),
         "{other_schema:#}"
     );
     assert!(
@@ -259,6 +259,28 @@ async fn a_linking_devices_store_is_checked_like_a_members() {
         "{real_key_kept:#}"
     );
     check_fixture(&fixture).await.unwrap();
+}
+
+/// A link a release left in progress either goes on or ends with nothing
+/// of it left, never stuck on what the older version kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_left_in_progress_goes_on_or_ends_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = dir.path().join("fixture");
+    make_fixture(&fixture).await.unwrap();
+    check_fixture(&fixture).await.unwrap();
+    let tablet = data_dir(&fixture.join("tablet")).linking();
+    let db = open_database(&tablet, "shy.db").await.unwrap();
+
+    db.execute_batch("DELETE FROM meta WHERE key = 'link_started_ms'")
+        .unwrap();
+    drop(db);
+    let stuck = check_fixture(&fixture).await.unwrap_err();
+
+    assert!(
+        format!("{stuck:#}").contains("tablet: the link neither goes on nor ends"),
+        "{stuck:#}"
+    );
 }
 
 /// A store no member opens here, such as the tablet's, which waits for its

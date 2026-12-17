@@ -1,7 +1,8 @@
 //! How every later version checks a kept workspace: the admin restores from
 //! the recovery kit and the untouched bucket, every store opens and
-//! upgrades (a member's as their workspace), each member sees what they
-//! saw, syncs and writes, and the admin restores again.
+//! upgrades (a member's as their workspace), each link in progress goes on
+//! or ends cleanly, each member sees what they saw, syncs and writes, and
+//! the admin restores again.
 
 use std::{collections::BTreeSet, path::Path};
 
@@ -13,9 +14,14 @@ use super::{
     fixture_scenario::{WELCOME, kinds_as_json},
     fixture_snapshots::check_sees,
     fixture_stores::{copy_files, fresh_schema, load_bucket, stores_in},
-    support::{channel_id, data_dir, texts_in},
+    support::{BucketLinkMailbox, channel_id, data_dir, texts_in},
 };
-use crate::{Networking, Workspace, ops::tests::KINDS_AT_EACH_VIEW_RULES, transport::bucket::Connector};
+use crate::{
+    Networking, Workspace,
+    ops::tests::KINDS_AT_EACH_VIEW_RULES,
+    transport::bucket::{Bucket, Connector, read_only::ReadingConnector},
+    workspace::{DeviceLinking, ResumedLink, linking_store::LINKING_SUFFIX},
+};
 
 pub async fn check_fixture(kept: &Path) -> Result<()> {
     // Opening upgrades a store in place, and git keeps no empty folders.
@@ -48,7 +54,8 @@ pub async fn check_fixture(kept: &Path) -> Result<()> {
             .await
             .with_context(|| format!("opening {}", store.path.display()))?;
     }
-    let connect = fake_settings_only(&load_bucket(&fixture.join("bucket")).await?);
+    let bucket = load_bucket(&fixture.join("bucket")).await?;
+    let connect = fake_settings_only(&bucket);
     let mut opened = Vec::new();
     for (name, seen) in members {
         let changed = changed_on_open(&expected, name)?;
@@ -58,6 +65,7 @@ pub async fn check_fixture(kept: &Path) -> Result<()> {
         check_sees(name, &member, seen, "once opened")?;
         opened.push((name, member, seen));
     }
+    resume_links(&fixture, &bucket).await?;
     // Everyone is compared before anyone writes, so no one sees another's
     // new message.
     for (name, member, seen) in &opened {
@@ -84,6 +92,57 @@ pub async fn check_fixture(kept: &Path) -> Result<()> {
         );
     }
     restored.shutdown().await
+}
+
+/// Picks up each link in progress as a later version's app does once its
+/// workspaces are open.
+async fn resume_links(fixture: &Path, bucket: &Bucket) -> Result<()> {
+    for store in stores_in(fixture)? {
+        let Some(folder) = store
+            .path
+            .to_str()
+            .and_then(|path| path.strip_suffix(LINKING_SUFFIX))
+        else {
+            continue;
+        };
+        resume_link(Path::new(folder), bucket)
+            .await
+            .with_context(|| format!("resuming the link into {folder}"))?;
+    }
+    Ok(())
+}
+
+/// A link goes on, waiting or reading, or ends with its store gone, so the
+/// next start doesn't trip over it again.
+async fn resume_link(folder: &Path, bucket: &Bucket) -> Result<()> {
+    let mailbox_bucket = bucket.clone();
+    let resumed = DeviceLinking::resume_with(
+        data_dir(folder),
+        move |code| BucketLinkMailbox {
+            bucket: mailbox_bucket,
+            token: code.token,
+        },
+        ReadingConnector::over(fake_settings_only(bucket)),
+    )
+    .await;
+    let ending = match resumed {
+        Ok(Some(ResumedLink::Waiting(mut linking))) => match linking.check_after_restart().await {
+            Ok(_) => return Ok(()),
+            Err(error) => format!(": {error:#}"),
+        },
+        Ok(Some(ResumedLink::Reading(linking, reading))) => {
+            drop(linking);
+            return reading.shutdown().await;
+        }
+        Ok(None) => String::new(),
+        Err(error) => format!(": {error:#}"),
+    };
+    let name = folder.file_name().unwrap_or_default().to_string_lossy();
+    ensure!(
+        !data_dir(folder).linking().store_path().try_exists()?,
+        "{name}: the link neither goes on nor ends{ending}"
+    );
+    Ok(())
 }
 
 /// Syncing shows no problem, and only a device someone else signed as, as
