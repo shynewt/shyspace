@@ -723,21 +723,29 @@ async fn each_kind_must_carry_the_signature_it_needs() {
     admin.receive(second).unwrap();
     assert!(!is_forked(&admin, &bob.me(), first));
     assert_eq!(texts_in(&admin, &general), ["the kept"]);
-    let deletes = [
-        Forger::new(&bob)
-            .signing_as(SignatureKind::Hybrid)
-            .seal(Op::Delete {
-                id: bobs_message.clone(),
-            }),
-        Forger::new(&admin)
-            .signing_as(SignatureKind::Ed25519)
-            .seal(Op::Delete { id: bobs_message }),
-    ];
+    let admins_delete = Forger::new(&admin)
+        .signing_as(SignatureKind::Ed25519)
+        .seal(Op::Delete {
+            id: bobs_message.clone(),
+        });
     let shown_before = [&admin, &bob].map(|member| texts_in(member, &general));
     for member in [&admin, &bob] {
-        for delete in &deletes {
-            take_in(member, delete);
-        }
+        // The admin counted "the second" at Bob's next number, which Bob
+        // never saw, so each side gets the number it takes in order.
+        let in_order = member.state().store.next_hybrid_number(&bob.me()).unwrap();
+        let bobs_delete = Forger::new(&bob)
+            .signing_as(SignatureKind::Hybrid)
+            .numbered(in_order)
+            .seal(Op::Delete {
+                id: bobs_message.clone(),
+            });
+        take_in(member, &bobs_delete);
+        take_in(member, &admins_delete);
+        assert_eq!(
+            member.state().store.next_hybrid_number(&bob.me()).unwrap(),
+            in_order + 1,
+            "counted in order, so only its kind keeps it from applying"
+        );
     }
     for (member, shown) in [&admin, &bob].into_iter().zip(shown_before) {
         assert!(shown.contains(&"the kept".to_string()));
