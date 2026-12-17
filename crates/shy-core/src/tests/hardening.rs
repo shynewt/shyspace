@@ -3032,6 +3032,53 @@ async fn a_reply_naming_a_root_elsewhere_still_alerts_under_that_roots_thread() 
     assert!(alert.is_loud);
 }
 
+/// A reply naming a message in another channel joins no thread there, so
+/// it can't alert as a reply in a thread its reader follows.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_naming_a_message_in_another_channel_joins_no_thread_there() {
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    let general = channel_id(&admin, "general");
+    let other = admin.create_channel("other").unwrap();
+    let mine = admin.send_message(&other, "my thread", None).unwrap();
+    for channel in [&general, &other] {
+        admin
+            .set_notify_level(channel, crate::views::NotifyLevel::Mentions)
+            .unwrap();
+    }
+    sync_all(&[&admin, &bob]).await;
+    let mut forger = Forger::new(&bob);
+    let mut reply_to_mine = |channel: &str| {
+        let id = crate::ops::new_owned_id(&bob.me());
+        admin
+            .receive(forger.seal(Op::Message {
+                id: id.clone(),
+                channel: channel.to_owned(),
+                text: "about yours".into(),
+                reply_to: Some(mine.clone()),
+            }))
+            .unwrap();
+        id
+    };
+    let in_my_thread = reply_to_mine(&other);
+    let from_general = reply_to_mine(&general);
+
+    let after = admin.notifications_after_sync(&[], &[], None).unwrap();
+
+    let alerted: Vec<&String> = after
+        .alerts
+        .alerts
+        .iter()
+        .filter_map(|alert| match &alert.subject {
+            crate::views::AlertSubject::Message { message, .. } => Some(message),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(alerted, [&in_my_thread], "{after:?}");
+    let thread_root_of = |id: &str| admin.linked_message(id).unwrap().unwrap().thread_root;
+    assert_eq!(thread_root_of(&in_my_thread), Some(mine.clone()));
+    assert_eq!(thread_root_of(&from_general), None);
+}
+
 /// Times come from their authors; arithmetic on extreme ones must not
 /// overflow (a debug build would panic while holding the state lock).
 #[tokio::test(flavor = "multi_thread")]
