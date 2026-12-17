@@ -9,6 +9,7 @@ use object_store::memory::InMemory;
 use serde_json::{Value, json};
 
 use super::{
+    fixture_linking::link_bobs_devices,
     fixture_snapshots::snapshot,
     fixture_stores::save_bucket,
     support::{channel_id, create_admin_with, join, start_cancellable_join, sync_all, wait_for_request},
@@ -46,6 +47,7 @@ pub async fn make_fixture(folder: &Path) -> Result<()> {
     share_files(&ada, &bob, &general).await?;
     talk_privately(&ada, &bob).await?;
     come_and_go(&ada, &bob, &bucket, &general).await?;
+    let phone = link_bobs_devices(folder, &ada, &bob, &bucket).await?;
     keep_device_settings(&ada, &bob, &general, &welcome)?;
     ensure!(
         bob.sync_once(Duration::from_secs(30)).await?,
@@ -55,7 +57,11 @@ pub async fn make_fixture(folder: &Path) -> Result<()> {
     std::fs::write(folder.join("recovery-kit"), ada.recovery_kit().await?.as_bytes())?;
     let expected = json!({
         "admin": "ada",
-        "members": { "ada": snapshot(&ada)?, "bob": snapshot(&bob)? },
+        "members": {
+            "ada": snapshot(&ada)?,
+            "bob": snapshot(&bob)?,
+            "phone": snapshot(&phone)?,
+        },
         "view_rules": VIEW_RULES,
         "kinds": kinds_as_json(&kinds_now()),
     });
@@ -63,7 +69,7 @@ pub async fn make_fixture(folder: &Path) -> Result<()> {
         folder.join("expected.json"),
         serde_json::to_vec_pretty(&expected)?,
     )?;
-    for member in [ada, bob] {
+    for member in [ada, bob, phone] {
         member.shutdown().await?;
     }
     save_bucket(&objects, &folder.join("bucket")).await
