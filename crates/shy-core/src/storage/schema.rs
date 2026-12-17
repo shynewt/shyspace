@@ -17,7 +17,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::crypto::{OLDEST_OP_FORMAT, OP_FORMAT};
 
-/// Every step in order; the first is the schema as of v0.1.0.
+/// Every step in order. Until 0.1.8, when stores were set up again on
+/// each update, the first was edited in place.
 const MIGRATIONS: &[&str] = &[
     FIRST_SCHEMA,
     WORKSPACE_LOOK,
@@ -36,6 +37,17 @@ const MIGRATIONS: &[&str] = &[
     NOTICE_SEEN,
     SHOWN_ALERTS,
 ];
+
+/// The schema each release shipped: its version, how many steps it had,
+/// and their fingerprint, which no later change to the steps or to how a
+/// fingerprint is taken may alter. Each release's kept fixture holds the
+/// same.
+#[cfg(test)]
+pub(crate) const RELEASED_SCHEMAS: &[(&str, usize, &str)] = &[(
+    "0.1.8",
+    16,
+    "4c7d0ff2aeec3c21319c73fc30bf752c0624da9ecd02d97efac64a169025bb9f",
+)];
 
 /// Each message's files in log order, so a reader ranks only that
 /// message's first few. Files outside a message stay out, so a page's are
@@ -555,6 +567,18 @@ mod tests {
     fn version(db: &Connection) -> i32 {
         db.pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap()
+    }
+
+    #[test]
+    fn every_released_schema_is_still_where_ours_begins() {
+        for (version, steps, fingerprint) in RELEASED_SCHEMAS {
+            let ours = blake3::Hash::from_bytes(schema_fingerprint(&MIGRATIONS[..*steps]));
+            assert_eq!(
+                ours.to_hex().as_str(),
+                *fingerprint,
+                "{version}: a step it shipped, or how the fingerprint is taken, changed"
+            );
+        }
     }
 
     #[test]

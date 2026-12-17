@@ -12,7 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
 use super::{
@@ -20,10 +20,10 @@ use super::{
     fixture_coverage::{NOT_IN_THE_SCENARIO_YET, keep_fixture},
     fixture_opening::KEY_ROTATION_META,
     fixture_scenario::make_fixture,
-    fixture_stores::{copy_files, open_database, set_meta_value},
+    fixture_stores::{copy_files, open_database, schema_made_under, set_meta_value, stores_in},
     support::data_dir,
 };
-use crate::storage::VIEW_RULES;
+use crate::storage::{RELEASED_SCHEMAS, Store, VIEW_RULES};
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "run once from a release's tag, to keep that release's workspace (docs/development.md)"]
@@ -39,6 +39,102 @@ async fn every_kept_fixture_opens_and_shows_what_it_showed() {
             .await
             .unwrap_or_else(|error| panic!("{}: {error:#}", fixture.display()));
     }
+}
+
+/// So a kept fixture and the schema its release pinned can't drift apart.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_kept_fixture_was_made_under_its_releases_schema() {
+    for fixture in fixtures_in(&kept_fixtures_folder()).unwrap() {
+        ensure_made_under_its_releases_schema(&fixture, RELEASED_SCHEMAS)
+            .await
+            .unwrap_or_else(|error| panic!("{}: {error:#}", fixture.display()));
+    }
+}
+
+/// A release pins its schema before it is tagged and keeps its fixture
+/// after, so from the next version on, one without a fixture is missing.
+#[test]
+fn every_earlier_release_keeps_a_fixture() {
+    let kept: Vec<String> = fixtures_in(&kept_fixtures_folder())
+        .unwrap()
+        .iter()
+        .filter_map(|fixture| Some(fixture.file_name()?.to_str()?.to_string()))
+        .collect();
+    let missing = releases_missing_a_fixture(RELEASED_SCHEMAS, &kept, env!("CARGO_PKG_VERSION")).unwrap();
+    assert!(missing.is_empty(), "no fixture kept for {missing:?}");
+}
+
+/// A release is pinned before it is tagged, so a version newer than every
+/// pin is one whose bump didn't add its own.
+#[test]
+fn this_version_is_no_newer_than_every_pin() {
+    let version = env!("CARGO_PKG_VERSION");
+    let is_unpinned = is_newer_than_every_pin(RELEASED_SCHEMAS, version).unwrap();
+    assert!(!is_unpinned, "{version} has no pin in RELEASED_SCHEMAS");
+}
+
+#[test]
+fn a_version_past_the_newest_pin_is_unpinned() {
+    let released = [("0.1.8", 16, "pinned"), ("0.1.10", 17, "pinned")];
+
+    assert!(!is_newer_than_every_pin(&released, "0.1.9").unwrap());
+    assert!(!is_newer_than_every_pin(&released, "0.1.10").unwrap());
+    assert!(is_newer_than_every_pin(&released, "0.1.11").unwrap());
+    assert!(is_newer_than_every_pin(&[], "0.1.8").unwrap());
+}
+
+#[test]
+fn only_a_release_older_than_this_version_needs_a_fixture() {
+    let released = [("0.1.8", 16, "pinned"), ("0.1.10", 17, "pinned")];
+    let kept = ["0.1.8".to_string()];
+
+    assert!(
+        releases_missing_a_fixture(&released, &[], "0.1.8")
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        releases_missing_a_fixture(&released, &[], "0.1.9").unwrap(),
+        ["0.1.8"]
+    );
+    assert_eq!(
+        releases_missing_a_fixture(&released, &kept, "0.1.11").unwrap(),
+        ["0.1.10"]
+    );
+    assert!(releases_missing_a_fixture(&released, &kept, "0.1.9-beta").is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fixture_made_under_another_schema_than_its_release_pinned_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = dir.path().join("9.9.9");
+    let store = data_dir(&fixture.join("ada"));
+    std::fs::create_dir_all(&store.path).unwrap();
+    let device_key = store.keys.load_or_create(&store.path).await.unwrap();
+    drop(Store::open(&store.path.join("shy.db"), &device_key.database_key("shy.db")).unwrap());
+    let (steps, fingerprint) = schema_made_under(&store).await.unwrap();
+
+    let pinned = [("9.9.9", steps, fingerprint.as_str())];
+    let pinned_otherwise = [("9.9.9", steps, "00")];
+    let pinned_for_another_release = [("9.9.8", steps, fingerprint.as_str())];
+
+    ensure_made_under_its_releases_schema(&fixture, &pinned)
+        .await
+        .unwrap();
+    let otherwise = ensure_made_under_its_releases_schema(&fixture, &pinned_otherwise)
+        .await
+        .unwrap_err();
+    let unpinned = ensure_made_under_its_releases_schema(&fixture, &pinned_for_another_release)
+        .await
+        .unwrap_err();
+    assert!(
+        otherwise.to_string().contains("not its release's"),
+        "{otherwise:#}"
+    );
+    assert!(
+        unpinned.to_string().contains("no schema in RELEASED_SCHEMAS"),
+        "{unpinned:#}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -311,6 +407,72 @@ fn fixtures_in(folder: &Path) -> Result<Vec<PathBuf>> {
     }
     fixtures.sort();
     Ok(fixtures)
+}
+
+/// The releases in `released` older than `this_version` with no fixture
+/// among `kept`.
+fn releases_missing_a_fixture(
+    released: &[(&str, usize, &str)],
+    kept: &[String],
+    this_version: &str,
+) -> Result<Vec<String>> {
+    let this_version = version_numbers(this_version)?;
+    let mut missing = Vec::new();
+    for (release, ..) in released {
+        if version_numbers(release)? < this_version && !kept.iter().any(|name| name == release) {
+            missing.push(release.to_string());
+        }
+    }
+    Ok(missing)
+}
+
+fn is_newer_than_every_pin(released: &[(&str, usize, &str)], this_version: &str) -> Result<bool> {
+    let this_version = version_numbers(this_version)?;
+    for (release, ..) in released {
+        if version_numbers(release)? >= this_version {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn version_numbers(version: &str) -> Result<Vec<u64>> {
+    let not_a_version = || format!("{version} isn't a version like 0.1.8");
+    let numbers = version
+        .split('.')
+        .map(|part| part.parse().with_context(not_a_version))
+        .collect::<Result<Vec<u64>>>()?;
+    ensure!(numbers.len() == 3, not_a_version());
+    Ok(numbers)
+}
+
+/// Every store in `fixture` was made with the steps and fingerprint
+/// `released` pins for the version the fixture's folder is named after.
+async fn ensure_made_under_its_releases_schema(
+    fixture: &Path,
+    released: &[(&str, usize, &str)],
+) -> Result<()> {
+    let version = fixture
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("a fixture's folder name isn't text")?;
+    let (_, steps, fingerprint) = released
+        .iter()
+        .find(|(released, ..)| *released == version)
+        .with_context(|| format!("{version} has no schema in RELEASED_SCHEMAS"))?;
+    // Even reading a store writes beside it, and other checks copy the same
+    // kept folder at the same time.
+    let dir = tempfile::tempdir()?;
+    copy_files(fixture, dir.path())?;
+    for store in stores_in(dir.path())? {
+        let made_under = schema_made_under(&store).await?;
+        ensure!(
+            made_under == (*steps, fingerprint.to_string()),
+            "{} was made under {made_under:?}, not its release's",
+            store.path.file_name().unwrap_or_default().display()
+        );
+    }
+    Ok(())
 }
 
 fn write_expected(fixture: &Path, expected: &Value) {

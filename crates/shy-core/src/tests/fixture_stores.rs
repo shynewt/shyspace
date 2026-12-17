@@ -38,6 +38,17 @@ pub async fn open_database(store: &DataDir, database: &str) -> Result<Connection
     open_encrypted(&store.path.join(database), &device_key.database_key(database))
 }
 
+/// How many schema steps a store ran, and their fingerprint as hex.
+pub async fn schema_made_under(store: &DataDir) -> Result<(usize, String)> {
+    let db = open_database(store, "shy.db").await?;
+    let steps: usize = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let fingerprint: [u8; 32] = meta_value(&db, SCHEMA_META)?
+        .context("no schema fingerprint")?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("a damaged schema fingerprint"))?;
+    Ok((steps, blake3::Hash::from_bytes(fingerprint).to_hex().to_string()))
+}
+
 /// Every store in a fixture: each member's, and any other device's, such as
 /// a linking device's beside the folder it will finish in.
 pub fn stores_in(fixture: &Path) -> Result<Vec<DataDir>> {

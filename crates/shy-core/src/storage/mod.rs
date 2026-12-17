@@ -67,7 +67,7 @@ pub(crate) use rebuild::SHARED_VIEW_TABLES;
 pub use revisions::ItemKind;
 pub use schema::StoreVersionRefusal;
 #[cfg(test)]
-pub(crate) use schema::{OP_FORMAT_META, SCHEMA_META};
+pub(crate) use schema::{OP_FORMAT_META, RELEASED_SCHEMAS, SCHEMA_META};
 pub(crate) use schema::{VIEW_RULES, VIEW_RULES_META};
 pub use sealed::WaitingSealed;
 pub use sealing::{CountedKey, SecretKind};
