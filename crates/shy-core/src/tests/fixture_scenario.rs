@@ -14,8 +14,8 @@ use super::{
     fixture_snapshots::snapshot,
     fixture_stores::save_bucket,
     support::{
-        channel_id, create_admin_with, join, start_cancellable_join, sync_all, sync_all_with_one_warned,
-        wait_for_request,
+        channel_id, connector, create_admin_with, data_dir, join, start_cancellable_join, sync_all,
+        sync_all_with_one_warned, wait_for_request,
     },
 };
 use crate::{
@@ -31,20 +31,24 @@ use crate::{
 
 pub const WELCOME: &str = "Welcome to the fixture";
 
-/// Ada makes the workspace, Bob joins, and both write. Each member's folder
-/// keeps its key file beside it, as `data_dir` does.
+/// Ada makes the workspace, Bob joins, and both write; Ada loses her laptop
+/// and goes on from her recovery kit. Each member's folder keeps its key
+/// file beside it, as `data_dir` does.
 pub async fn make_fixture(folder: &Path) -> Result<()> {
     ensure!(!folder.exists(), "{} exists already", folder.display());
     std::fs::create_dir_all(folder)?;
     let objects = Arc::new(InMemory::new());
     let bucket = Bucket::without_signing(objects.clone());
     let with_audio = WorkspaceOptions::from(Networking::Offline).with_media(Arc::new(FakeMedia::default()));
-    let ada = create_admin_with(&folder.join("ada"), &bucket, with_audio).await;
-    let bob = join(&ada, &folder.join("bob"), &bucket, "Bob", false).await;
-    let general = channel_id(&ada, "general");
-    let welcome = ada.send_message(&general, WELCOME, None)?;
-    sync_all(&[&ada, &bob]).await;
+    let lost = tempfile::tempdir()?;
+    let first_laptop = create_admin_with(&lost.path().join("ada"), &bucket, with_audio.clone()).await;
+    let bob = join(&first_laptop, &folder.join("bob"), &bucket, "Bob", false).await;
+    let general = channel_id(&first_laptop, "general");
+    let welcome = first_laptop.send_message(&general, WELCOME, None)?;
+    sync_all(&[&first_laptop, &bob]).await;
     bob.send_message(&general, "Glad to be here", Some(welcome.clone()))?;
+    sync_all(&[&first_laptop, &bob]).await;
+    let ada = restore_on_a_new_laptop(first_laptop, &folder.join("ada"), &bucket, with_audio).await?;
     sync_all(&[&ada, &bob]).await;
 
     share_a_page_mentioning(&ada, &bob).await?;
@@ -61,7 +65,9 @@ pub async fn make_fixture(folder: &Path) -> Result<()> {
         "Bob's background check didn't finish"
     );
 
-    std::fs::write(folder.join("recovery-kit"), ada.recovery_kit().await?.as_bytes())?;
+    let kit = ada.recovery_kit().await?;
+    std::fs::write(folder.join("recovery-kit"), kit.as_bytes())?;
+    begin_restoring(&folder.join("ada-restoring"), &kit, &bucket).await?;
     let expected = json!({
         "admin": "ada",
         "members": {
@@ -81,6 +87,31 @@ pub async fn make_fixture(folder: &Path) -> Result<()> {
         member.shutdown().await?;
     }
     save_bucket(&objects, &folder.join("bucket")).await
+}
+
+/// The store Ada goes on with was restored from her kit.
+async fn restore_on_a_new_laptop(
+    lost: Workspace,
+    folder: &Path,
+    bucket: &Bucket,
+    options: WorkspaceOptions,
+) -> Result<Workspace> {
+    let kit = lost.recovery_kit().await?;
+    lost.shutdown().await?;
+    Workspace::restore_with(&data_dir(folder), &kit, connector(bucket), options).await
+}
+
+/// Ada starts restoring on yet another laptop, and the app stops before it
+/// has read her own changes back.
+async fn begin_restoring(folder: &Path, kit: &str, bucket: &Bucket) -> Result<()> {
+    let restoring = Workspace::restore_without_catching_up(
+        &data_dir(folder),
+        kit,
+        connector(bucket),
+        Networking::Offline,
+    )
+    .await?;
+    restoring.shutdown().await
 }
 
 /// Bob writes a page mentioning Ada, which waits in her inbox.

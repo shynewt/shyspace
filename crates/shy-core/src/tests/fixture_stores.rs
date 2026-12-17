@@ -38,8 +38,8 @@ pub async fn open_database(store: &DataDir, database: &str) -> Result<Connection
     open_encrypted(&store.path.join(database), &device_key.database_key(database))
 }
 
-/// Every store in a fixture: each member's, and a linking device's beside
-/// the folder it will finish in.
+/// Every store in a fixture: each member's, and any other device's, such as
+/// a linking device's beside the folder it will finish in.
 pub fn stores_in(fixture: &Path) -> Result<Vec<DataDir>> {
     let mut stores = Vec::new();
     for entry in std::fs::read_dir(fixture).with_context(|| format!("listing {}", fixture.display()))? {

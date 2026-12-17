@@ -1,6 +1,6 @@
 //! How every later version checks a kept workspace: the admin restores from
-//! the recovery kit and the untouched bucket, each linking device's store
-//! and each member's stores open and upgrade, each member sees what they
+//! the recovery kit and the untouched bucket, every store opens and
+//! upgrades (a member's as their workspace), each member sees what they
 //! saw, syncs and writes, and the admin restores again.
 
 use std::{collections::BTreeSet, path::Path};
@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value};
 
 use super::{
-    fixture_opening::{changed_on_open, fake_settings_only, is_linking, open_linking_store, open_member},
+    fixture_opening::{changed_on_open, fake_settings_only, open_member, open_store_only},
     fixture_scenario::{WELCOME, kinds_as_json},
     fixture_snapshots::check_sees,
     fixture_stores::{copy_files, fresh_schema, load_bucket, stores_in},
@@ -39,10 +39,14 @@ pub async fn check_fixture(kept: &Path) -> Result<()> {
     check_sees(admin, &restored, seen_by_admin, "once restored")?;
     restored.shutdown().await?;
 
-    for linking in stores_in(&fixture)?.into_iter().filter(is_linking) {
-        open_linking_store(&linking, &fresh_schema)
+    let member_folders: Vec<_> = members.keys().map(|name| fixture.join(name)).collect();
+    for store in stores_in(&fixture)? {
+        if member_folders.contains(&store.path) {
+            continue;
+        }
+        open_store_only(&store, &fresh_schema)
             .await
-            .with_context(|| format!("opening {}", linking.path.display()))?;
+            .with_context(|| format!("opening {}", store.path.display()))?;
     }
     let connect = fake_settings_only(&load_bucket(&fixture.join("bucket")).await?);
     let mut opened = Vec::new();

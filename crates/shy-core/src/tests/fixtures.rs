@@ -1,11 +1,11 @@
 //! Workspaces a release made, kept in `tests/fixtures/<version>/`, and what
 //! every later version must still do with them: restore the admin from the
-//! recovery kit, open and upgrade each member's stores and a linking
-//! device's, keep what no rebuild can make again, end with the schema a new
-//! store has, show each member what they saw, sync, write, and restore
-//! again. Each fixture also pins the kinds an op could hold under its view
-//! rules. A release's fixture is made from its tag by the ignored
-//! `make_this_versions_fixture` (see `docs/development.md`).
+//! recovery kit, open and upgrade every store, keep what no rebuild can make
+//! again, end with the schema a new store has, show each member what they
+//! saw, sync, write, and restore again. Each fixture also pins the kinds an
+//! op could hold under its view rules. A release's fixture is made from its
+//! tag by the ignored `make_this_versions_fixture` (see
+//! `docs/development.md`).
 //!
 //! A fixture holds fake bucket settings and an in-memory bucket's objects,
 //! never real credentials.
@@ -36,11 +36,9 @@ use crate::{
 /// What the scenario doesn't hold yet. Empty once the scenario is complete,
 /// and until then no release keeps a fixture.
 const NOT_IN_THE_SCENARIO_YET: &[&str] = &[
-    "meta catching_up_after_restore",
     "meta key_only_commit_owed",
     "meta pending_profile",
     "meta recovery_oversized_generation",
-    "meta restored_from_kit",
     "meta unknown_author_notice_syncs",
     "meta unsettled_commit",
     "table blob_removals",
@@ -264,6 +262,31 @@ async fn a_linking_devices_store_is_checked_like_a_members() {
         "{real_key_kept:#}"
     );
     check_fixture(&fixture).await.unwrap();
+}
+
+/// A store no member opens here, such as the tablet's, which waits for its
+/// link, or a restore that hadn't caught up, still opens and upgrades.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_store_opens_not_only_the_members() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = dir.path().join("fixture");
+    make_fixture(&fixture).await.unwrap();
+    let mut refusals = Vec::new();
+    for store in ["tablet", "ada-restoring"] {
+        let db = open_database(&data_dir(&fixture.join(store)), "shy.db")
+            .await
+            .unwrap();
+        db.execute_batch("CREATE INDEX stray ON meta (value)").unwrap();
+        refusals.push(check_fixture(&fixture).await.unwrap_err());
+        db.execute_batch("DROP INDEX stray").unwrap();
+    }
+
+    for (store, refused) in ["tablet", "ada-restoring"].iter().zip(refusals) {
+        assert!(
+            format!("{refused:#}").contains(&format!("{store}: the upgraded store has another schema")),
+            "{refused:#}"
+        );
+    }
 }
 
 /// Someone signed as the phone, which warns it for good: a later version

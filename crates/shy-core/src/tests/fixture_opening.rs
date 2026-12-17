@@ -1,5 +1,5 @@
 //! Opening a kept store as a later version does, and what that may
-//! change: each member's stores and a linking device's open and upgrade,
+//! change: each member's stores and every other store open and upgrade,
 //! keep what no rebuild can make again apart from what opening uses up,
 //! hold only the fake bucket keys, and end with the schema a new store has.
 
@@ -18,13 +18,14 @@ use crate::{
     BucketConfig, Networking, Workspace,
     storage::Store,
     transport::bucket::{Bucket, Connector},
-    workspace::{DataDir, linking_store::LINKING_SUFFIX},
+    workspace::DataDir,
 };
 
 /// The databases in a member's folder, with the tables a newer version may
 /// add to: the MLS one records its own migrations.
 const MEMBER_DATABASES: &[(&str, &[&str])] = &[("shy.db", &[]), ("mls.db", &["refinery_schema_history"])];
-const LINKING_DATABASES: &[(&str, &[&str])] = &[("shy.db", &[])];
+/// What opening a store alone touches.
+const STORE_ONLY_DATABASES: &[(&str, &[&str])] = &[("shy.db", &[])];
 
 const LAMPORT: &str = "meta lamport";
 
@@ -87,14 +88,23 @@ pub async fn open_member(
     Ok(member)
 }
 
-/// Opens a linking device's store, as a later version does before it
-/// resumes the link or ends it, checked as [`check_opening`] does.
-pub async fn open_linking_store(store: &DataDir, fresh_schema: &Schema) -> Result<()> {
+/// Opens a store no member opens here, as a later version does before it
+/// resumes, ends or catches up with what it holds (a linking device's, the
+/// enrollment it will finish in, a restore that hadn't caught up), checked
+/// as [`check_opening`] does.
+pub async fn open_store_only(store: &DataDir, fresh_schema: &Schema) -> Result<()> {
     let opening = async {
         let device_key = store.keys.load(&store.path).await?;
         Store::open(&store.path.join("shy.db"), &device_key.database_key("shy.db")).map(drop)
     };
-    check_opening(store, LINKING_DATABASES, opening, fresh_schema, &BTreeSet::new()).await
+    check_opening(
+        store,
+        STORE_ONLY_DATABASES,
+        opening,
+        fresh_schema,
+        &BTreeSet::new(),
+    )
+    .await
 }
 
 /// Runs `opening` on `store`, checking it kept only fake bucket keys, kept
@@ -134,10 +144,6 @@ async fn check_opening<T>(
         "the upgraded store has another schema than a new one"
     );
     Ok(opened)
-}
-
-pub fn is_linking(store: &DataDir) -> bool {
-    store.path.to_string_lossy().ends_with(LINKING_SUFFIX)
 }
 
 /// What a fixture says opening may change in `member`'s stores, such as a
