@@ -61,6 +61,7 @@ class NoticeHandling(
     private val queue: NoticeQueue,
     private val onScreen: ConversationOnScreen,
     private val log: (String) -> Unit,
+    private val openWorkspace: suspend (workspaceId: String, onFailure: (String) -> Unit) -> ShyWorkspace? = core::openWorkspace,
 ) {
     /**
      * One at a time: judging during a check could keep a notice the check had already read past,
@@ -158,7 +159,7 @@ class NoticeHandling(
     private suspend fun openOnPhone(workspaceId: String): ShyWorkspace? {
         if (!isOnPhone(workspaceId)) return letGo(workspaceId)
         var failure = ""
-        core.openWorkspace(workspaceId) { failure = it }?.let { return it }
+        openWorkspace(workspaceId) { failure = it }?.let { return it }
         if (!isOnPhone(workspaceId)) {
             log("a workspace was removed during its check, which skipped it")
             return letGo(workspaceId)

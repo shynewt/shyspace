@@ -273,22 +273,28 @@ class AlertsAtOnceTest {
         val core = testCore(folder.newFolder())
         val acme = core.createAcme().use { it.workspaceId() }
         val notes = mutableListOf<String>()
+        val opens = Channel<Unit>(Channel.UNLIMITED)
         val handling = NoticeHandling(
             core, NoticeInbox(folder.newFolder()), FakeNotifications(), FakeQueue(), ConversationOnScreen(),
             log = { synchronized(notes) { notes += it } },
+            openWorkspace = { workspaceId, onFailure ->
+                opens.send(Unit)
+                core.openWorkspace(workspaceId, onFailure)
+            },
         )
         alertsAtOnce(core) { workspaceId ->
             handling.showSavedAlerts(workspaceId)
             checked.send(workspaceId)
         }.follow()
         assertEquals(acme, nextCheck())
+        opens.receive()
         // Removing waits for every handle to close, after it took the workspace out of those open.
         val held = checkNotNull(core.app.workspace(acme))
         val leaving = scope.async { core.app.leave(acme) }
         withTimeout(5_000) { while (core.app.workspace(acme)?.use { true } == true) delay(10) }
 
         subscriptions.raise(acme, alert)
-        delay(300)
+        withTimeout(5_000) { opens.receive() }
         held.close()
         withTimeout(10_000) { leaving.await() }
         withTimeout(5_000) {
