@@ -114,8 +114,8 @@ async fn a_workspace_name_past_the_limit_is_refused_and_one_at_it_can_be_joined(
     assert_eq!(bob.name(), longest);
 }
 
-/// A longer name would keep the new member's link codes from fitting a QR
-/// code, so the invite is refused before the admin is asked.
+/// The workspace name an invite brings is bounded like any other, so one
+/// past the limit is refused before the admin is asked.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_invite_naming_the_workspace_past_the_limit_is_refused_before_asking() {
     let root = tempfile::tempdir().unwrap();

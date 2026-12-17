@@ -3,7 +3,7 @@
 //!
 //! Layout under the workspace prefix:
 //!   ops/<author>/<last seq>-<first seq>-<nonce>-<hash>   segments of envelopes
-//!   ops/forks/<author>/<seq>/<hash>-<random> proof an author signed two versions of one op
+//!   ops/forks/<author>/<seq>/<hash>-<random> two versions of one op signed as its author
 //!   mls/commit/<from epoch>               admin-signed commits, one per epoch
 //!   invites/<token>/request               a joiner's request (via presigned link)
 //!   invites/<token>/answer                the admin's answer (via presigned link)

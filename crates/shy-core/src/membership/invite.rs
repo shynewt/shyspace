@@ -78,7 +78,8 @@ impl Invite {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct JoinRequest {
     pub key_package: Vec<u8>,
-    /// The joiner's identity-key signature over their MLS signature key.
+    /// The joiner's hybrid signature over their whole key package
+    /// (`mls::identity_binding`).
     pub binding: Vec<u8>,
     /// Shown to the admin when deciding; the joiner's profile op sets it for real.
     pub name: String,

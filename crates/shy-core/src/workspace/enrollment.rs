@@ -75,7 +75,8 @@ pub struct DeviceEnrollment {
 pub struct DeviceRequest {
     pub device: PublicKey,
     pub key_package: Vec<u8>,
-    /// The device's identity-key signature over its MLS signature key.
+    /// The device's hybrid signature over its whole key package
+    /// (`mls::identity_binding`).
     pub binding: Vec<u8>,
     /// The device's signature agreeing to belong to the person.
     pub acceptance: Vec<u8>,

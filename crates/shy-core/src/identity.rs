@@ -1,5 +1,7 @@
-//! A member's identity: one ed25519 key that is their network address, signs
-//! their ops, and names them in the MLS group. It lives in the encrypted store.
+//! A member's identity: one Ed25519 key, their network address, and an
+//! ML-DSA-65 key derived from it for hybrid signatures (`signing.rs`). Their
+//! MLS credential names the Ed25519 key and the ML-DSA key's hash. Only the
+//! Ed25519 key is kept, in the encrypted store.
 
 use anyhow::{Context, Result};
 use iroh::SecretKey;

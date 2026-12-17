@@ -303,8 +303,8 @@ impl Op {
 }
 
 /// How an op is signed. Ops that hand over keys, change devices, run a
-/// private channel or rename anyone or anything are hybrid, so forging
-/// Ed25519 alone can't make one. The kinds written many times a day stay
+/// private channel or name a person, a channel or the workspace are hybrid,
+/// so forging Ed25519 alone can't make one. The kinds written many times a day stay
 /// Ed25519 alone: forging one only puts words in someone's mouth.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignatureKind {
