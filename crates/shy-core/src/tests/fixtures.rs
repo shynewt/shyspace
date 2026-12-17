@@ -38,10 +38,7 @@ use crate::{
 const NOT_IN_THE_SCENARIO_YET: &[&str] = &[
     "meta pending_profile",
     "meta recovery_oversized_generation",
-    "meta unknown_author_notice_syncs",
     "meta unsettled_commit",
-    "table notice_seen",
-    "table shown_alerts",
 ];
 
 #[tokio::test(flavor = "multi_thread")]

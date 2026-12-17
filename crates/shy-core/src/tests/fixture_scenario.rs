@@ -11,6 +11,7 @@ use super::{
     fixture_bucket::RefusingStore,
     fixture_forks::{sign_as_the_phone, write_what_this_version_cant_read},
     fixture_linking::link_bobs_devices,
+    fixture_notices::push_notices_to_the_phone,
     fixture_retries::leave_work_to_retry,
     fixture_snapshots::snapshot,
     fixture_stores::save_bucket,
@@ -58,6 +59,7 @@ pub async fn make_fixture(folder: &Path) -> Result<()> {
     come_and_go(&ada, &bob, &bucket, &general).await?;
     let phone = link_bobs_devices(folder, &ada, &bob, &bucket).await?;
     sign_as_the_phone(&ada, &bob, &phone, &bucket).await?;
+    push_notices_to_the_phone(&ada, &bob, &phone, &general, &welcome).await?;
     write_what_this_version_cant_read(&ada, &bob, &phone).await?;
     sync_all_with_one_warned(&[&ada, &bob], &phone).await;
     keep_device_settings(&ada, &bob, &general, &welcome)?;

@@ -14,6 +14,7 @@ mod fixture_check;
 mod fixture_forks;
 mod fixture_linking;
 mod fixture_meta_keys;
+mod fixture_notices;
 mod fixture_opening;
 mod fixture_retries;
 mod fixture_scenario;
