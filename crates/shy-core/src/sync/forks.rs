@@ -22,6 +22,7 @@ use super::receive::{AuthorKey, MAX_PENDING_EPOCHS_AHEAD, author_epoch_key, open
 use crate::{
     crypto::{self, SignedContent, Unreadable},
     ops::{Envelope, MAX_PAGE_UPDATE_BYTES, SignatureKind, now_ms},
+    signing::NotPinned,
     storage::{CheckedFork, NewerClaim, ProofKind, Store, Version},
     transport::bucket::{ListedProof, MAX_FORK_PROOF_BYTES, fork_proof_name_hash},
     views::Change,
@@ -729,6 +730,9 @@ fn look_at(state: &State, version: &Envelope) -> Result<Look> {
             Err(error) if error.downcast_ref::<crypto::NewerFormat>().is_some() => {
                 Look::Newer(NewerClaim::Op(version.format))
             }
+            // Waits as an op does. Pins come with or before a member's epoch
+            // keys, so only a damaged store waits here.
+            Err(error) if error.downcast_ref::<NotPinned>().is_some() => Look::NotYet(version.epoch),
             Err(error) => Look::Refused(format!("{error:#}")),
         },
     })

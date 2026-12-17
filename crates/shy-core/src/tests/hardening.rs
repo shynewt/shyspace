@@ -14720,6 +14720,53 @@ mod versions_of_both_kinds {
         }
     }
 
+    /// Carol reads a pair proof for Bob's rename while she holds no pin
+    /// for him, as can't happen but for a damaged store: it waits for the
+    /// pin, as an op does, rather than being passed over for good.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pair_proof_read_without_its_authors_pin_is_read_again_once_it_comes() {
+        let (_root, bucket, admin, bob, carol) = bob_and_carol().await;
+        let general = channel_id(&admin, "general");
+        bob.rename_channel(&general, "renamed").unwrap();
+        let place = bob.state().store.last_seq(&bob.me()).unwrap();
+        sync_all(&[&admin, &bob, &carol]).await;
+        carol.state().store.execute_for_test(&format!(
+            "DELETE FROM member_signing_keys WHERE member = x'{}'",
+            hex::encode(bob.me().as_bytes())
+        ));
+        let mut forger = Forger::new(&bob);
+        forger.next_seq = place;
+        let forged = forger.seal(message(&bob, &general, "forged"));
+        let proof = encode_fork_proof(&forged, &stored(&bob, place)).unwrap();
+        bucket.put_fork_proof(&bob.me(), place, proof).await.unwrap();
+        carol.sync().await;
+        assert!(
+            carol
+                .state()
+                .store
+                .pair_proof(&bob.me(), place)
+                .unwrap()
+                .is_none()
+        );
+
+        carol
+            .state()
+            .store
+            .pin_signing_key(&signer_of(&bob.inner.identity))
+            .unwrap();
+        carol.sync().await;
+
+        assert!(
+            carol
+                .state()
+                .store
+                .pair_proof(&bob.me(), place)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(name_of(&carol, &general), "renamed");
+    }
+
     /// Bob's next place gets `first` and a `real` op, Admin in that order
     /// and Carol the other way round, then Bob's next hybrid op after it,
     /// renaming #general to "next". What each shows at that place (taken,
