@@ -93,6 +93,8 @@ test("a muted workspace, or the pause, holds its notifications back", async ({ p
 
   await page.getByRole("button", { name: /^Ada\b/ }).click();
   await page.getByRole("menuitem", { name: /^Resume notifications/ }).click();
+  // A menu runs its choice once it has closed, so the pause lifts a moment after the click.
+  await expect(page.getByRole("img", { name: "Notifications paused" })).toBeHidden();
   await page.evaluate((id) => window.fake.alertFrom(id, "Grace", "design", "Back on"), team);
   await expect.poll(() => page.evaluate(() => window.fake.alertsShown.map((alert) => alert.body))).toEqual(["Back on"]);
 });
