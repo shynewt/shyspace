@@ -682,11 +682,10 @@ mod tests {
         let names = ["envelope_v3_ed25519.bin", "envelope_v3_hybrid.bin"];
         for (name, (hybrid_number, body)) in names.into_iter().zip(stored_ops()) {
             let envelope = seal(&author, &STORED_EPOCH_KEY, 4, 9, hybrid_number, &body).unwrap();
-            std::fs::write(
-                format!("{}/src/crypto/{name}", env!("CARGO_MANIFEST_DIR")),
-                postcard::to_stdvec(&envelope).unwrap(),
-            )
-            .unwrap();
+            crate::tests::samples::write_new_sample(
+                &format!("{}/src/crypto/{name}", env!("CARGO_MANIFEST_DIR")),
+                &postcard::to_stdvec(&envelope).unwrap(),
+            );
         }
     }
 }

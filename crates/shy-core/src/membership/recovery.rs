@@ -848,10 +848,73 @@ mod tests {
             bucket: stored_kit_bucket(),
             recovery_key: [9; 32],
         };
-        std::fs::write(
+        crate::tests::samples::write_new_sample(
             concat!(env!("CARGO_MANIFEST_DIR"), "/src/membership/recovery/kit_v3.txt"),
-            kit.encode().unwrap().as_str(),
+            kit.encode().unwrap().as_bytes(),
+        );
+    }
+
+    fn stored_snapshot() -> Snapshot {
+        Snapshot {
+            epoch: 2,
+            device_key: [4; 32],
+            workspace_json: b"a stored workspace.json".to_vec(),
+            store_db: b"a stored database".to_vec(),
+            mls_db: b"a stored mls database".to_vec(),
+        }
+    }
+
+    const STORED_NOTE: Outgrown = Outgrown {
+        epoch: 3,
+        snapshot_bytes: 40_000_000,
+    };
+
+    /// A snapshot and an outgrown note sealed once with the stored kit's
+    /// key and kept: restore reads them from the bucket, so every later
+    /// version must open them the same way.
+    #[test]
+    fn a_stored_snapshot_and_note_keep_opening() {
+        let snapshot = open_snapshot(
+            &[9; 32],
+            "workspace-1",
+            include_bytes!("recovery/snapshot_v1.bin"),
         )
         .unwrap();
+        let note = open_outgrown(
+            &[9; 32],
+            "workspace-1",
+            include_bytes!("recovery/outgrown_v1.bin"),
+        )
+        .unwrap();
+
+        let expected = stored_snapshot();
+        assert_eq!(
+            (snapshot.epoch, snapshot.device_key, snapshot.workspace_json),
+            (expected.epoch, expected.device_key, expected.workspace_json)
+        );
+        assert_eq!(
+            (snapshot.store_db, snapshot.mls_db),
+            (expected.store_db, expected.mls_db)
+        );
+        assert_eq!(
+            (note.epoch, note.snapshot_bytes),
+            (STORED_NOTE.epoch, STORED_NOTE.snapshot_bytes)
+        );
+    }
+
+    /// Writes the stored snapshot's and note's files. Run by hand only,
+    /// once per format.
+    #[test]
+    #[ignore = "writes the stored snapshot's and note's files"]
+    fn write_the_stored_snapshot_and_note() {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/src/membership/recovery");
+        crate::tests::samples::write_new_sample(
+            &format!("{folder}/snapshot_v1.bin"),
+            &seal_snapshot(&[9; 32], "workspace-1", &stored_snapshot()).unwrap(),
+        );
+        crate::tests::samples::write_new_sample(
+            &format!("{folder}/outgrown_v1.bin"),
+            &seal_outgrown(&[9; 32], "workspace-1", &STORED_NOTE).unwrap(),
+        );
     }
 }

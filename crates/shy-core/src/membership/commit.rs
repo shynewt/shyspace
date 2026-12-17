@@ -279,7 +279,7 @@ mod tests {
     use iroh::SecretKey;
 
     use super::*;
-    use crate::membership::device::{DeviceCertificate, accept};
+    use crate::membership::device::{BoundFreeze, DeviceCertificate, DeviceRecord, accept, map_digest};
 
     fn admin() -> SigningKeys {
         SigningKeys::derive(&SecretKey::generate()).unwrap()
@@ -508,7 +508,8 @@ mod tests {
     }
 
     /// A commit made once and kept: every later version must open it the
-    /// same way, as a restore or a slow member may meet it.
+    /// same way, and digest the map for it under the rules it was made
+    /// under, as a restore or a slow member may meet it.
     #[test]
     fn a_stored_commit_keeps_verifying() {
         let stored = include_bytes!("commit/commit_v5.bin");
@@ -527,6 +528,61 @@ mod tests {
         assert_eq!(certificates.len(), 1);
         certificates[0].verify("workspace-1").unwrap();
         assert_eq!(certificates[0].certificate.epoch, 2);
+        assert_eq!(verified.rules, 2);
+        assert_eq!(
+            stored_map_digest(&verified),
+            *include_bytes!("commit/map_digest_rules_2.bin")
+        );
+    }
+
+    /// A device map digest under the stored commit's rules (2), from fixed
+    /// inputs: its certificate already in the map and its freeze bound.
+    fn stored_map_digest(verified: &VerifiedCommit) -> [u8; 32] {
+        let admin = SigningKeys::derive(&SecretKey::from_bytes(&[3; 32])).unwrap();
+        let records: Vec<DeviceRecord> = verified
+            .certificates(3, &[5; 32])
+            .unwrap()
+            .into_iter()
+            .map(|carried| DeviceRecord {
+                certificate: carried.certificate,
+                added_epoch: 2,
+            })
+            .collect();
+        let freezes: Vec<BoundFreeze> = verified
+            .frozen
+            .iter()
+            .map(|author| BoundFreeze {
+                member: author.member,
+                last_seq: author.last_seq,
+                hybrid_count: author.hybrid_count,
+                epoch: 4,
+            })
+            .collect();
+        map_digest(
+            verified.rules,
+            "workspace-1",
+            &records,
+            &freezes,
+            &[admin.signer_id()],
+            &[8; 32],
+        )
+        .unwrap()
+    }
+
+    /// Writes the stored commit's map digest. Run by hand only, once per
+    /// device rules.
+    #[test]
+    #[ignore = "writes the stored commit's map digest"]
+    fn write_the_stored_map_digest() {
+        let admin = SigningKeys::derive(&SecretKey::from_bytes(&[3; 32])).unwrap();
+        let verified = verify(include_bytes!("commit/commit_v5.bin"), 3, &admin.signer_id()).unwrap();
+        crate::tests::samples::write_new_sample(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/membership/commit/map_digest_rules_2.bin"
+            ),
+            &stored_map_digest(&verified),
+        );
     }
 
     /// Writes the stored commit's file. Run by hand only, once per format.
@@ -560,11 +616,10 @@ mod tests {
             &[certificate],
         )
         .unwrap();
-        std::fs::write(
+        crate::tests::samples::write_new_sample(
             concat!(env!("CARGO_MANIFEST_DIR"), "/src/membership/commit/commit_v5.bin"),
-            signed,
-        )
-        .unwrap();
+            &signed,
+        );
     }
 
     #[test]

@@ -1568,6 +1568,49 @@ mod tests {
         assert!(error.downcast_ref::<NewerSegment>().is_some(), "{error:#}");
     }
 
+    fn stored_envelopes() -> Vec<Envelope> {
+        [
+            include_bytes!("../crypto/envelope_v3_ed25519.bin").as_slice(),
+            include_bytes!("../crypto/envelope_v3_hybrid.bin").as_slice(),
+        ]
+        .into_iter()
+        .map(|bytes| postcard::from_bytes(bytes).unwrap())
+        .collect()
+    }
+
+    /// A segment written once and kept, of the two stored envelopes: every
+    /// later version must read it the same way, as the bucket holds
+    /// segments for good.
+    #[test]
+    fn a_stored_segment_keeps_reading() {
+        let stored = include_bytes!("bucket/segment_v1.bin");
+
+        assert_eq!(postcard::take_from_bytes::<u32>(stored).unwrap().0, 1);
+        assert_eq!(decode_segment(stored).unwrap(), stored_envelopes());
+    }
+
+    /// While segments are in format 1, this version writes the stored one
+    /// byte for byte; raising the format keeps a sample of the new one and
+    /// moves this test to it.
+    #[test]
+    fn this_version_writes_segments_as_the_stored_one() {
+        assert_eq!(SEGMENT_FORMAT, 1);
+        assert_eq!(
+            encode_segment(&stored_envelopes()).unwrap(),
+            include_bytes!("bucket/segment_v1.bin")
+        );
+    }
+
+    /// Writes the stored segment's file. Run by hand only, once per format.
+    #[test]
+    #[ignore = "writes the stored segment's file"]
+    fn write_the_stored_segment() {
+        crate::tests::samples::write_new_sample(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/src/transport/bucket/segment_v1.bin"),
+            &encode_segment(&stored_envelopes()).unwrap(),
+        );
+    }
+
     #[test]
     fn a_segment_with_bytes_after_its_ops_is_refused() {
         let author = iroh::SecretKey::generate().public();

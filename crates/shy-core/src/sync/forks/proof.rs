@@ -116,10 +116,9 @@ mod tests {
     #[ignore = "writes the stored proof's file"]
     fn write_the_stored_proof() {
         let [first, second] = stored_versions();
-        std::fs::write(
-            format!("{}/src/sync/forks/fork_proof_v1.bin", env!("CARGO_MANIFEST_DIR")),
-            encode_fork_proof(&first, &second).unwrap(),
-        )
-        .unwrap();
+        crate::tests::samples::write_new_sample(
+            &format!("{}/src/sync/forks/fork_proof_v1.bin", env!("CARGO_MANIFEST_DIR")),
+            &encode_fork_proof(&first, &second).unwrap(),
+        );
     }
 }
