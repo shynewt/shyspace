@@ -312,6 +312,17 @@ pub enum SignatureKind {
     Hybrid,
 }
 
+impl SignatureKind {
+    /// How an op carrying `hybrid_number` is signed: only a hybrid one has
+    /// a number.
+    pub fn of(hybrid_number: Option<u64>) -> Self {
+        match hybrid_number {
+            Some(_) => Self::Hybrid,
+            None => Self::Ed25519,
+        }
+    }
+}
+
 /// What the author signs and the epoch key encrypts.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpBody {
@@ -377,10 +388,7 @@ pub struct VerifiedOp {
 
 impl VerifiedOp {
     pub fn signature_kind(&self) -> SignatureKind {
-        match self.hybrid_number {
-            Some(_) => SignatureKind::Hybrid,
-            None => SignatureKind::Ed25519,
-        }
+        SignatureKind::of(self.hybrid_number)
     }
 }
 

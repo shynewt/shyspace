@@ -25,10 +25,7 @@ pub(crate) struct Version {
 
 impl Version {
     pub(crate) fn signature_kind(&self) -> SignatureKind {
-        match self.hybrid_number {
-            Some(_) => SignatureKind::Hybrid,
-            None => SignatureKind::Ed25519,
-        }
+        SignatureKind::of(self.hybrid_number)
     }
 }
 

@@ -216,10 +216,7 @@ pub struct SignedContent {
 
 impl SignedContent {
     pub fn signature_kind(&self) -> SignatureKind {
-        match self.hybrid_number {
-            Some(_) => SignatureKind::Hybrid,
-            None => SignatureKind::Ed25519,
-        }
+        SignatureKind::of(self.hybrid_number)
     }
 }
 
@@ -250,11 +247,8 @@ fn parse_body(body_bytes: &[u8]) -> Option<OpBody> {
 /// Sealed ops and deletes take either kind here: the private op inside, or
 /// whose item goes, decides when they apply.
 fn is_signed_as_its_kind_needs(op: &Op, hybrid_number: Option<u64>) -> bool {
-    let signed_as = match hybrid_number {
-        Some(_) => SignatureKind::Hybrid,
-        None => SignatureKind::Ed25519,
-    };
-    op.signature_kind().is_none_or(|required| required == signed_as)
+    op.signature_kind()
+        .is_none_or(|required| required == SignatureKind::of(hybrid_number))
 }
 
 enum Encoding {
