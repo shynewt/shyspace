@@ -15,27 +15,19 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, ensure};
-use serde_json::{Map, Value, json};
+use anyhow::{Result, ensure};
+use serde_json::{Value, json};
 
 use super::{
+    fixture_check::{check_fixture, expected_in},
     fixture_meta_keys::meta_keys_in_the_code,
-    fixture_opening::{
-        KEY_ROTATION_META, changed_on_open, fake_settings_only, is_linking, open_linking_store, open_member,
-    },
-    fixture_scenario::{WELCOME, kinds_as_json, make_fixture},
-    fixture_snapshots::check_sees,
-    fixture_stores::{
-        copy_files, fresh_schema, kept_tables, load_bucket, open_database, read_rows, set_meta_keys,
-        set_meta_value, stores_in,
-    },
-    support::{channel_id, data_dir, texts_in},
+    fixture_opening::KEY_ROTATION_META,
+    fixture_scenario::make_fixture,
+    fixture_stores::{kept_tables, open_database, read_rows, set_meta_keys, set_meta_value, stores_in},
+    support::data_dir,
 };
 use crate::{
-    Networking, Workspace,
-    ops::tests::KINDS_AT_EACH_VIEW_RULES,
     storage::{Store, VIEW_RULES},
-    transport::bucket::Connector,
     workspace::DataDir,
 };
 
@@ -298,89 +290,6 @@ async fn keep_fixture(folder: &Path, not_in_the_scenario: &[&str]) -> Result<()>
     make_fixture(folder).await
 }
 
-async fn check_fixture(kept: &Path) -> Result<()> {
-    // Opening upgrades a store in place, and git keeps no empty folders.
-    let dir = tempfile::tempdir()?;
-    let fixture = dir.path().join("fixture");
-    copy_files(kept, &fixture)?;
-    let expected = expected_in(&fixture)?;
-    ensure_kinds_kept_in_history(&expected)?;
-    let members = members_in(&expected)?;
-    let admin = expected["admin"]
-        .as_str()
-        .context("expected.json names no admin")?;
-    let fresh_schema = fresh_schema(dir.path())?;
-
-    // First from the bucket as the release left it, before a member's newer
-    // version writes to it.
-    let untouched = fake_settings_only(&load_bucket(&fixture.join("bucket")).await?);
-    let restored = restore_admin(&fixture, &dir.path().join("restored-first"), untouched).await?;
-    let seen_by_admin = members.get(admin).context("the admin isn't a member")?;
-    check_sees(admin, &restored, seen_by_admin, "once restored")?;
-    restored.shutdown().await?;
-
-    for linking in stores_in(&fixture)?.into_iter().filter(is_linking) {
-        open_linking_store(&linking, &fresh_schema)
-            .await
-            .with_context(|| format!("opening {}", linking.path.display()))?;
-    }
-    let connect = fake_settings_only(&load_bucket(&fixture.join("bucket")).await?);
-    let mut opened = Vec::new();
-    for (name, seen) in members {
-        let changed = changed_on_open(&expected, name)?;
-        let member = open_member(&fixture.join(name), &connect, &fresh_schema, &changed)
-            .await
-            .with_context(|| format!("opening {name}'s workspace"))?;
-        check_sees(name, &member, seen, "once opened")?;
-        opened.push((name, member, seen));
-    }
-    // Everyone is compared before anyone writes, so no one sees another's
-    // new message.
-    for (name, member, seen) in &opened {
-        member.sync().await;
-        ensure!(member.status().error.is_none(), "{name} doesn't sync");
-        check_sees(name, member, seen, "after syncing")?;
-    }
-    for (name, member, _) in &opened {
-        let general = channel_id(member, "general");
-        member.send_message(&general, &format!("{name} wrote after updating"), None)?;
-        member.sync().await;
-        ensure!(member.status().error.is_none(), "{name} doesn't upload");
-    }
-    for (_, member, _) in opened {
-        member.shutdown().await?;
-    }
-
-    let restored = restore_admin(&fixture, &dir.path().join("restored"), connect).await?;
-    let texts = texts_in(&restored, &channel_id(&restored, "general"));
-    for text in [WELCOME.to_owned(), format!("{admin} wrote after updating")] {
-        ensure!(
-            texts.contains(&text),
-            "the restored admin lacks {text:?}: {texts:?}"
-        );
-    }
-    restored.shutdown().await
-}
-
-/// The history's entry for the view rules a fixture was made under must
-/// still hold the kinds it recorded: an entry a release used never changes,
-/// so new kinds come in a new entry with raised view rules.
-fn ensure_kinds_kept_in_history(expected: &Value) -> Result<()> {
-    let rules = expected["view_rules"]
-        .as_u64()
-        .context("expected.json records no view rules")?;
-    let (_, kinds) = KINDS_AT_EACH_VIEW_RULES
-        .iter()
-        .find(|(entry, _)| u64::from(*entry) == rules)
-        .with_context(|| format!("view rules {rules} left the history, though a release used them"))?;
-    ensure!(
-        expected["kinds"] == kinds_as_json(kinds),
-        "the kinds at view rules {rules} changed since a release used them: add new kinds in a new \
-         entry, with VIEW_RULES raised to it"
-    );
-    Ok(())
-}
-
 /// Every table no rebuild refills, and every table and meta key that holds
 /// something, across every store in the fixture.
 async fn what_the_fixture_holds(fixture: &Path) -> Result<(BTreeSet<String>, BTreeSet<String>)> {
@@ -407,13 +316,6 @@ fn is_filled(item: &str, filled: &BTreeSet<String>) -> bool {
         true => filled.iter().any(|key| key.starts_with(item)),
         false => filled.contains(item),
     }
-}
-
-async fn restore_admin(fixture: &Path, folder: &Path, connect: Connector) -> Result<Workspace> {
-    let kit = std::fs::read_to_string(fixture.join("recovery-kit"))?;
-    Workspace::restore_with(&data_dir(folder), &kit, connect, Networking::Offline)
-        .await
-        .context("restoring from the recovery kit")
 }
 
 fn kept_fixtures_folder() -> PathBuf {
@@ -453,15 +355,4 @@ async fn make_linking_store(fixture: &Path, device: &str) -> DataDir {
     let store = Store::open(&linking.path.join("shy.db"), &device_key.database_key("shy.db")).unwrap();
     store.set_meta("link_code", b"a code").unwrap();
     linking
-}
-
-fn expected_in(fixture: &Path) -> Result<Value> {
-    let bytes = std::fs::read(fixture.join("expected.json")).context("reading expected.json")?;
-    Ok(serde_json::from_slice(&bytes)?)
-}
-
-fn members_in(expected: &Value) -> Result<&Map<String, Value>> {
-    expected["members"]
-        .as_object()
-        .context("expected.json lists no members")
 }
