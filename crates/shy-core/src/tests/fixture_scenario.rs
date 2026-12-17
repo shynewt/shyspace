@@ -4,23 +4,24 @@
 
 use std::{path::Path, sync::Arc, time::Duration};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use object_store::memory::InMemory;
 use serde_json::{Value, json};
 
 use super::{
     fixture_snapshots::snapshot,
     fixture_stores::save_bucket,
-    support::{channel_id, create_admin_with, join, sync_all},
+    support::{channel_id, create_admin_with, join, start_cancellable_join, sync_all, wait_for_request},
 };
 use crate::{
-    Networking, Workspace, WorkspaceOptions,
+    JoinCancel, Networking, Workspace, WorkspaceOptions,
     huddle::media::{DeviceChoice, fake::FakeMedia},
     ops::tests::{KindsOf, kinds_now},
     pages::Edit,
     storage::VIEW_RULES,
     transport::bucket::Bucket,
     views::NotifyLevel,
+    workspace::{FileSource, NewFile, StorageUpdate},
 };
 
 pub const WELCOME: &str = "Welcome to the fixture";
@@ -42,6 +43,9 @@ pub async fn make_fixture(folder: &Path) -> Result<()> {
     sync_all(&[&ada, &bob]).await;
 
     share_a_page_mentioning(&ada, &bob).await?;
+    share_files(&ada, &bob, &general).await?;
+    talk_privately(&ada, &bob).await?;
+    come_and_go(&ada, &bob, &bucket, &general).await?;
     keep_device_settings(&ada, &bob, &general, &welcome)?;
     ensure!(
         bob.sync_once(Duration::from_secs(30)).await?,
@@ -75,6 +79,84 @@ async fn share_a_page_mentioning(ada: &Workspace, bob: &Workspace) -> Result<()>
     bob.edit_page(&page, Edit::Append(&format!("Ask {mention} about keys")))?;
     sync_all(&[ada, bob]).await;
     Ok(())
+}
+
+/// Ada shows her face, sends two notes in one message and puts an image
+/// on a page; Bob opens a note, so his device keeps a copy.
+async fn share_files(ada: &Workspace, bob: &Workspace, general: &str) -> Result<()> {
+    let picture = |text: &str| [b"\x89PNG\r\n\x1a\n".as_slice(), text.as_bytes()].concat();
+    ada.set_profile_picture(Some(picture("ada"))).await?;
+    let note = |name: &str, text: &str| NewFile {
+        name: name.into(),
+        media_type: "text/plain".into(),
+        source: FileSource::Bytes(text.as_bytes().to_vec()),
+    };
+    let notes = vec![note("first.txt", "One"), note("second.txt", "Two")];
+    ada.send_files(general, "Two notes", None, notes).await?;
+    let page = ada.create_page("Photos", None)?;
+    let image = NewFile {
+        name: "dot.png".into(),
+        media_type: "image/png".into(),
+        source: FileSource::Bytes(picture("dot")),
+    };
+    let image = ada.share_page_file(&page, image).await?;
+    ada.edit_page(&page, Edit::Append(&format!("![](shy://file/{image})")))?;
+    sync_all(&[ada, bob]).await;
+    let first = bob
+        .files()?
+        .into_iter()
+        .find(|file| file.name == "first.txt")
+        .context("Bob doesn't see Ada's note")?;
+    bob.file_bytes(&first.id).await?;
+    Ok(())
+}
+
+/// Ada and Bob write where only they can read.
+async fn talk_privately(ada: &Workspace, bob: &Workspace) -> Result<()> {
+    let keys = ada.create_private_channel("keys", &[bob.my_id()])?;
+    ada.send_message(&keys, "Only for the two of us", None)?;
+    let direct = bob.open_dm(&[ada.my_id()])?;
+    bob.send_message(&direct, "Just between us", None)?;
+    sync_all(&[ada, bob]).await;
+    Ok(())
+}
+
+/// Carol joins, writes and is removed, and Ada changes the bucket key as
+/// that asks. Erin's join is approved after she stopped waiting, so her
+/// answer stays owed, and Frank's invite is still open.
+async fn come_and_go(ada: &Workspace, bob: &Workspace, bucket: &Bucket, general: &str) -> Result<()> {
+    let elsewhere = tempfile::tempdir()?;
+    let carol = join(ada, &elsewhere.path().join("carol"), bucket, "Carol", false).await;
+    sync_all(&[ada, bob, &carol]).await;
+    carol.send_message(general, "Carol was here", None)?;
+    sync_all(&[ada, bob, &carol]).await;
+    ada.remove_member(&carol.my_id()).await?;
+    carol.shutdown().await?;
+    sync_all(&[ada, bob]).await;
+    ada.update_storage(StorageUpdate {
+        region: "us-east-1",
+        access_key_id: "changed-key",
+        secret_access_key: "changed-key-secret",
+    })
+    .await?;
+    approve_after_the_joiner_stopped(ada, &elsewhere.path().join("erin"), bucket).await?;
+    ada.create_test_invite("Frank", Duration::from_secs(7 * 24 * 60 * 60))?;
+    sync_all(&[ada, bob]).await;
+    Ok(())
+}
+
+async fn approve_after_the_joiner_stopped(ada: &Workspace, folder: &Path, bucket: &Bucket) -> Result<()> {
+    let invite = ada.create_test_invite("Erin", Duration::from_secs(600))?;
+    let token = invite.token.clone();
+    let cancel = JoinCancel::new();
+    let joining = start_cancellable_join(invite, folder, bucket, "Erin", false, cancel.clone());
+    wait_for_request(ada, &token).await;
+    cancel.cancel();
+    ensure!(
+        joining.await?.is_err(),
+        "Erin's join went on after she stopped it"
+    );
+    ada.approve_invite(&token).await
 }
 
 /// What each device keeps for itself: how it shows and sounds, and what

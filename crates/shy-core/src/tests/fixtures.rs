@@ -42,7 +42,6 @@ use crate::{
 /// What the scenario doesn't hold yet. Empty once the scenario is complete,
 /// and until then no release keeps a fixture.
 const NOT_IN_THE_SCENARIO_YET: &[&str] = &[
-    "meta bucket_config_lamport",
     "meta catching_up_after_restore",
     "meta key_only_commit_owed",
     "meta link_code",
@@ -56,11 +55,9 @@ const NOT_IN_THE_SCENARIO_YET: &[&str] = &[
     "meta recovery_oversized_generation",
     "meta restored_from_kit",
     "meta signed_as_this_device",
-    "meta storage_rotation",
     "meta unknown_author_notice_syncs",
     "meta unsettled_commit",
     "table blob_removals",
-    "table deliveries",
     "table device_changes_acted",
     "table device_notices",
     "table device_platforms",
@@ -70,13 +67,11 @@ const NOT_IN_THE_SCENARIO_YET: &[&str] = &[
     "table fork_proof_failures",
     "table fork_proofs_checked",
     "table forks",
-    "table frozen_authors",
     "table link_deliveries",
     "table notice_seen",
     "table pending_links",
     "table pending_ops",
     "table pending_outcomes",
-    "table rekeyed_for",
     "table shown_alerts",
     "table shown_link_codes",
 ];
