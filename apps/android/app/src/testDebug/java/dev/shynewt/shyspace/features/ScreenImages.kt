@@ -10,6 +10,7 @@ import org.robolectric.RuntimeEnvironment
 import android.content.pm.PackageManager
 import android.Manifest
 import androidx.compose.runtime.Composable
+import android.provider.Settings
 import com.github.takahirom.roborazzi.captureRoboImage
 import dev.shynewt.shyspace.features.channel.ChannelScreen
 import dev.shynewt.shyspace.features.activity.ActivityScreen
@@ -37,6 +38,10 @@ import dev.shynewt.shyspace.ui.BadgeTone
 import dev.shynewt.shyspace.ui.CountBadge
 import dev.shynewt.shyspace.ui.DayDivider
 import dev.shynewt.shyspace.ui.SectionLabel
+import dev.shynewt.shyspace.ui.NoticeAction
+import dev.shynewt.shyspace.ui.NoticeIconAction
+import dev.shynewt.shyspace.ui.NoticeCard
+import dev.shynewt.shyspace.ui.NoticeTone
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -62,6 +67,7 @@ import dev.shynewt.shyspace.sampleChannel
 import dev.shynewt.shyspace.sampleMember
 import dev.shynewt.shyspace.sampleMessage
 import dev.shynewt.shyspace.ui.theme.ShyTheme
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -87,6 +93,12 @@ import dev.shynewt.shyspace.features.channel.PrivateMembersContent
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "w412dp-h892dp-xxhdpi")
 class ScreenImages {
+    @Before
+    fun turnAnimationsOff() {
+        // As on a phone with animations off. Nothing else stops a spinner here: it turns until the heap runs out.
+        Settings.Global.putFloat(RuntimeEnvironment.getApplication().contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
+    }
+
     private fun capture(name: String, content: @Composable () -> Unit) {
         for (isDark in listOf(false, true)) {
             val theme = if (isDark) "dark" else "light"
@@ -382,6 +394,46 @@ class ScreenImages {
                 Switch(checked = true, onCheckedChange = {})
             }
             OutlinedTextField(value = "", onValueChange = {}, label = { Text("Bucket address") })
+        }
+    }
+
+    /** The notice card in its tones and states. */
+    @Test
+    fun galleryNotices() = capture("gallery-notices") {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize().background(LocalShyColors.current.palette.bg).padding(16.dp),
+        ) {
+            SectionLabel("NoticeCard: WARNING, an icon action, a long detail cut")
+            NoticeCard(
+                message = "New messages may not arrive until this is fixed.",
+                tone = NoticeTone.WARNING,
+                detail = "can't reach the workspace's storage: Connection refused (os error 111), after asking at " +
+                    "http://localhost:9000/shyspace/0123456789abcdef/heads/ for the third time in a row",
+                iconAction = { NoticeIconAction("Try again", painterResource(R.drawable.ic_refresh), onClick = {}) },
+            )
+            SectionLabel("NoticeCard: WARNING, its icon action at work")
+            NoticeCard(
+                message = "New messages may not arrive until this is fixed.",
+                tone = NoticeTone.WARNING,
+                detail = "can't reach the workspace's storage: Connection refused",
+                iconAction = { NoticeIconAction("Trying…", painterResource(R.drawable.ic_refresh), onClick = {}, isWorking = true) },
+            )
+            SectionLabel("NoticeCard: INFO, a destructive text action")
+            NoticeCard(
+                message = "This phone was removed from Acme. You're still in it on your other devices.",
+                tone = NoticeTone.INFO,
+                actions = { NoticeAction("Delete from this phone", onClick = {}, isDestructive = true) },
+            )
+            SectionLabel("NoticeCard: INFO, two text actions")
+            NoticeCard(
+                message = "Notifications can be hours late while your phone is idle.",
+                tone = NoticeTone.INFO,
+                actions = {
+                    NoticeAction("Not now", onClick = {})
+                    NoticeAction("Get them sooner", onClick = {})
+                },
+            )
         }
     }
 
