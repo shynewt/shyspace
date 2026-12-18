@@ -261,6 +261,14 @@ impl ShyWorkspace {
         self.inner.status().likely_removed
     }
 
+    /// Whether this device followed a removal that left its person in: only
+    /// this device was removed, and they're still in on their others. False
+    /// while it's in, and when it can't tell.
+    pub async fn is_only_this_device_removed(&self) -> Result<bool, ShyError> {
+        let workspace = self.inner.clone();
+        run_blocking(move || workspace.is_only_this_device_removed()).await
+    }
+
     pub fn sync_problems(&self) -> SyncProblems {
         self.inner.status().into()
     }

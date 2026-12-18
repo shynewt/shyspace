@@ -1,5 +1,6 @@
 package dev.shynewt.shyspace.features.settings
 
+import dev.shynewt.shyspace.core.Removal
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -9,6 +10,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -55,6 +57,42 @@ class AppSettingsTest {
             withTimeout(5_000) { settings.hidesNotificationText.first { it } }
         }
         withSettings { settings -> assertTrue(settings.hidesNotificationText.value) }
+    }
+
+    @Test
+    fun theRemovalYouKeptReadingUnderIsKeptForEachWorkspaceAfterARestart() {
+        withSettings { settings ->
+            assertEquals(emptyMap<String, Removal>(), settings.keptReading.value)
+            settings.setKeptReading("acme", Removal.LIKELY_REMOVED)
+            withTimeout(5_000) { settings.keptReading.first { it["acme"] == Removal.LIKELY_REMOVED } }
+            settings.setKeptReading("team", Removal.YOU_REMOVED)
+            withTimeout(5_000) { settings.keptReading.first { it.size == 2 } }
+            settings.setKeptReading("acme", Removal.PHONE_REMOVED)
+            withTimeout(5_000) { settings.keptReading.first { it["acme"] == Removal.PHONE_REMOVED } }
+        }
+        withSettings { settings ->
+            assertEquals(mapOf("acme" to Removal.PHONE_REMOVED, "team" to Removal.YOU_REMOVED), settings.keptReading.value)
+        }
+    }
+
+    @Test
+    fun aForgottenWorkspaceLeavesTheOthersKept() {
+        withSettings { settings ->
+            settings.setKeptReading("acme", Removal.YOU_REMOVED)
+            withTimeout(5_000) { settings.keptReading.first { it.isNotEmpty() } }
+            settings.setKeptReading("team", Removal.YOU_REMOVED)
+            withTimeout(5_000) { settings.keptReading.first { it.size == 2 } }
+
+            settings.setKeptReading("acme", null)
+
+            withTimeout(5_000) { settings.keptReading.first { it == mapOf("team" to Removal.YOU_REMOVED) } }
+        }
+    }
+
+    @Test
+    fun aDamagedFileKeepsNoRemovalSoHomeAsksAgain() {
+        file.writeBytes(byteArrayOf(0x13, 0x37, 0x00, 0x7f, 0x2a))
+        withSettings { settings -> assertEquals(emptyMap<String, Removal>(), settings.keptReading.value) }
     }
 
     @Test

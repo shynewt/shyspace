@@ -1,11 +1,14 @@
 package dev.shynewt.shyspace.features.settings
 
+import android.util.Log
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.preferencesOf
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import dev.shynewt.shyspace.core.Removal
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
@@ -43,9 +46,37 @@ class AppSettings(file: File, private val scope: CoroutineScope) {
     /** Whether the last change couldn't be written; the setting then stays as it was. */
     val saveFailed: StateFlow<Boolean> = mutableSaveFailed.asStateFlow()
 
+    /**
+     * By workspace id, the removal you chose Keep reading under, so Home asks once per removal
+     * rather than at each start. A file that can't be read keeps none, so Home asks again.
+     */
+    val keptReading: StateFlow<Map<String, Removal>> = run {
+        val kept = store.data
+            .map { keptReadingIn(it) }
+            .catch { error -> if (error is IOException) emit(emptyMap()) else throw error }
+        kept.stateIn(scope, SharingStarted.Eagerly, runBlocking { kept.first() })
+    }
+
     fun setHidesScreenContent(hides: Boolean) = save(HIDES_SCREEN_CONTENT, hides)
 
     fun setHidesNotificationText(hides: Boolean) = save(HIDES_NOTIFICATION_TEXT, hides)
+
+    /**
+     * Keeps [removal] as the one you read on under in [workspaceId], or forgets it when null. One
+     * that can't be written is only logged: Home then asks again at the next start.
+     */
+    fun setKeptReading(workspaceId: String, removal: Removal?) {
+        scope.launch {
+            try {
+                store.edit { preferences ->
+                    val others = preferences[KEPT_READING].orEmpty().filterNot { workspaceOf(it) == workspaceId }.toSet()
+                    preferences[KEPT_READING] = if (removal == null) others else others + "${removal.name}:$workspaceId"
+                }
+            } catch (error: IOException) {
+                Log.w(LOG_TAG, "keeping a removal you read on under failed: ${error.message}")
+            }
+        }
+    }
 
     private fun hiding(key: Preferences.Key<Boolean>): StateFlow<Boolean> {
         val hides = store.data
@@ -66,7 +97,20 @@ class AppSettings(file: File, private val scope: CoroutineScope) {
     }
 
     private companion object {
+        const val LOG_TAG = "shyspace"
         val HIDES_SCREEN_CONTENT = booleanPreferencesKey("hides_screen_content")
         val HIDES_NOTIFICATION_TEXT = booleanPreferencesKey("hides_notification_text")
+
+        /** Each entry is a [Removal]'s name, a colon, then the workspace id. */
+        val KEPT_READING = stringSetPreferencesKey("kept_reading_after_removal")
+
+        fun workspaceOf(entry: String): String = entry.substringAfter(':')
+
+        /** Entries of a kind this version doesn't know are left out, so Home asks. */
+        fun keptReadingIn(preferences: Preferences): Map<String, Removal> =
+            preferences[KEPT_READING].orEmpty().mapNotNull { entry ->
+                val kind = Removal.entries.find { it.name == entry.substringBefore(':') } ?: return@mapNotNull null
+                workspaceOf(entry) to kind
+            }.toMap()
     }
 }

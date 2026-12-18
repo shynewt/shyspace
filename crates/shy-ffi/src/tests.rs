@@ -564,6 +564,7 @@ async fn a_workspace_made_here_is_neither_removed_nor_likely_removed() {
 
     assert!(!acme.is_removed());
     assert!(!acme.is_likely_removed());
+    assert!(!acme.is_only_this_device_removed().await.unwrap());
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -38,9 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,7 +52,12 @@ import dev.shynewt.shyspace.features.sync.SyncLine
 import dev.shynewt.shyspace.features.sync.SyncStatus
 import dev.shynewt.shyspace.ui.Avatar
 import dev.shynewt.shyspace.ui.BadgeTone
+import dev.shynewt.shyspace.ui.ConfirmDialog
+import dev.shynewt.shyspace.ui.ConfirmTone
 import dev.shynewt.shyspace.ui.CountBadge
+import dev.shynewt.shyspace.ui.NoticeAction
+import dev.shynewt.shyspace.ui.NoticeCard
+import dev.shynewt.shyspace.ui.NoticeTone
 import dev.shynewt.shyspace.ui.SectionLabel
 import dev.shynewt.shyspace.ui.displayName
 import dev.shynewt.shyspace.ui.theme.LocalShyColors
@@ -77,12 +80,15 @@ fun HomeScreen(
     noWorkspaceContent: @Composable (HomeState.NoWorkspace) -> Unit,
     /** Above the channels: what helps notifications arrive, when something does. */
     notice: @Composable () -> Unit = {},
+    /** By workspace id, the removal Keep reading was chosen under, so Home doesn't ask about it again. */
+    keptReading: Map<String, Removal> = emptyMap(),
+    onKeptReadingChange: (workspaceId: String, removal: Removal?) -> Unit = { _, _ -> },
 ) {
     when (state) {
         HomeState.Loading -> Centered { CircularProgressIndicator() }
         is HomeState.NoWorkspace -> noWorkspaceContent(state)
         is HomeState.Failed -> OpenFailed(state, onRetry, onRemoveFromDevice)
-        is HomeState.Ready -> ChannelList(state, onOpenChannel, onTryAgain, onRemoveFromDevice, bottomBar, notice)
+        is HomeState.Ready -> ChannelList(state, onOpenChannel, onTryAgain, onRemoveFromDevice, bottomBar, notice, keptReading, onKeptReadingChange)
     }
 }
 
@@ -104,9 +110,15 @@ private fun ChannelList(
     onRemoveFromDevice: (workspaceId: String) -> Unit,
     bottomBar: @Composable () -> Unit,
     notice: @Composable () -> Unit,
+    keptReading: Map<String, Removal>,
+    onKeptReadingChange: (workspaceId: String, removal: Removal?) -> Unit,
 ) {
     val background = LocalShyColors.current.palette.bg
-    var isConfirmingRemove by remember { mutableStateOf(false) }
+    val keptReadingHere = keptReading[state.workspaceId]
+    // Asked once per removal, until Keep reading; a different removal asks again, and the card asks on a tap.
+    var isRemovalQuestionOpen by rememberSaveable(state.workspaceId, state.removal, keptReadingHere) {
+        mutableStateOf(state.removal != null && state.removal != keptReadingHere)
+    }
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
     val joined = state.channels.filter { it.isMember }
     val channels = joined.filter { it.kind == ChannelKind.PUBLIC || it.kind == ChannelKind.PRIVATE }
@@ -147,7 +159,7 @@ private fun ChannelList(
                     )
                 }
             }
-            (privateAccessLine(state.privateAccess) ?: removalLine(state.removal))?.let { line ->
+            privateAccessLine(state.privateAccess)?.let { line ->
                 item {
                     Text(
                         stringResource(line),
@@ -157,17 +169,22 @@ private fun ChannelList(
                     )
                 }
             }
+            if (state.removal != null && !isRemovalQuestionOpen) {
+                item {
+                    NoticeCard(
+                        message = removalCopy(state.removal, state.workspaceName).card,
+                        tone = NoticeTone.INFO,
+                        modifier = Modifier.padding(horizontal = CARD_INSET, vertical = 12.dp),
+                        actions = {
+                            NoticeAction(stringResource(R.string.delete_from_phone), onClick = { isRemovalQuestionOpen = true }, isDestructive = true)
+                        },
+                    )
+                }
+            }
             state.syncLine?.let { line ->
                 // A card lines up with the cards around it, a quiet line with the text.
                 val inset = if (line is SyncLine.Problem && line.isLasting) CARD_INSET else 12.dp
                 item { SyncStatus(line, onTryAgain, Modifier.padding(horizontal = inset, vertical = 12.dp)) }
-            }
-            if (state.privateAccess == PrivateAccess.REMOVED || state.removal != null) {
-                item {
-                    OutlinedButton(onClick = { isConfirmingRemove = true }, modifier = Modifier.padding(horizontal = 12.dp)) {
-                        Text(stringResource(R.string.remove_from_device), color = LocalShyColors.current.palette.dangerText)
-                    }
-                }
             }
             item { notice() }
             item { SectionLabel(stringResource(R.string.channels), modifier = Modifier.padding(horizontal = 12.dp)) }
@@ -178,23 +195,17 @@ private fun ChannelList(
             items(direct, key = { it.id }) { channel -> ChannelRow(channel, state.members, onOpen = onOpenChannel) }
         }
     }
-    // Shown once for each state; dismissed, the line and button above stay.
-    var dismissedRemoval by rememberSaveable(state.workspaceId) { mutableStateOf<Removal?>(null) }
-    if (state.removal != null && state.removal != dismissedRemoval && !isConfirmingRemove) {
-        RemovedNotice(
-            removal = state.removal,
-            onRemove = { isConfirmingRemove = true },
-            onKeepReading = { dismissedRemoval = state.removal },
-        )
-    }
-    if (isConfirmingRemove) {
-        ConfirmRemoveFromDevice(
-            workspaceName = state.workspaceName,
-            onConfirm = {
-                isConfirmingRemove = false
+    if (state.removal != null && isRemovalQuestionOpen) {
+        RemovalQuestion(
+            copy = removalCopy(state.removal, state.workspaceName),
+            onDelete = {
+                isRemovalQuestionOpen = false
                 onRemoveFromDevice(state.workspaceId)
             },
-            onDismiss = { isConfirmingRemove = false },
+            onKeepReading = {
+                isRemovalQuestionOpen = false
+                onKeptReadingChange(state.workspaceId, state.removal)
+            },
         )
     }
 }
@@ -283,9 +294,9 @@ private fun OpenFailed(state: HomeState.Failed, onRetry: () -> Unit, onRemove: (
             OutlinedButton(onClick = { confirming = workspace }) {
                 Text(
                     if (state.removable.size == 1) {
-                        stringResource(R.string.remove_from_device)
+                        stringResource(R.string.delete_from_phone)
                     } else {
-                        stringResource(R.string.remove_named_from_device, workspace.name)
+                        stringResource(R.string.delete_named_from_phone, workspace.name)
                     },
                     color = colors.dangerText,
                 )
@@ -302,48 +313,64 @@ private fun OpenFailed(state: HomeState.Failed, onRetry: () -> Unit, onRemove: (
         }
     }
     confirming?.let { workspace ->
-        ConfirmRemoveFromDevice(
-            workspaceName = workspace.name,
+        ConfirmDialog(
+            title = stringResource(R.string.delete_from_phone_title, workspace.name),
+            confirmLabel = stringResource(R.string.delete_from_phone),
             onConfirm = {
                 confirming = null
                 onRemove(workspace.workspaceId)
             },
-            onDismiss = { confirming = null },
-        )
+            cancelLabel = stringResource(R.string.cancel),
+            onCancel = { confirming = null },
+            tone = ConfirmTone.DANGER,
+        ) {
+            Text(stringResource(R.string.delete_from_phone_detail))
+        }
     }
 }
 
-/** Says this phone was, or most likely was, removed, and offers to remove the workspace from it, so a new invite can bring it back. */
+/** What Home says about a removal: in the question it asks once, then on the card that stays. */
+private class RemovalCopy(val title: String, val detail: String, val wayBack: String, val card: String)
+
 @Composable
-private fun RemovedNotice(removal: Removal, onRemove: () -> Unit, onKeepReading: () -> Unit) {
-    val (title, detail) = when (removal) {
-        Removal.REMOVED -> R.string.removed_title to R.string.removed_detail
-        Removal.LIKELY_REMOVED -> R.string.likely_removed_title to R.string.likely_removed_detail
-    }
-    AlertDialog(
-        onDismissRequest = onKeepReading,
-        title = { Text(stringResource(title)) },
-        text = { Text(stringResource(detail)) },
-        confirmButton = {
-            TextButton(onClick = onRemove) {
-                Text(stringResource(R.string.remove_from_device), color = LocalShyColors.current.palette.dangerText)
-            }
-        },
-        dismissButton = { TextButton(onClick = onKeepReading) { Text(stringResource(R.string.keep_reading)) } },
+private fun removalCopy(removal: Removal, workspaceName: String): RemovalCopy = when (removal) {
+    Removal.PHONE_REMOVED -> RemovalCopy(
+        title = stringResource(R.string.removed_phone_title),
+        detail = stringResource(R.string.removed_phone_detail, workspaceName),
+        wayBack = stringResource(R.string.removed_phone_way_back, workspaceName),
+        card = stringResource(R.string.removed_phone_card, workspaceName),
+    )
+    Removal.YOU_REMOVED -> RemovalCopy(
+        title = stringResource(R.string.removed_you_title, workspaceName),
+        detail = stringResource(R.string.removed_you_detail),
+        wayBack = stringResource(R.string.removed_you_way_back, workspaceName),
+        card = stringResource(R.string.removed_you_card, workspaceName),
+    )
+    Removal.LIKELY_REMOVED -> RemovalCopy(
+        title = stringResource(R.string.likely_removed_title),
+        detail = stringResource(R.string.likely_removed_reason),
+        wayBack = stringResource(R.string.likely_removed_way_back, workspaceName),
+        card = stringResource(R.string.likely_removed_card, workspaceName),
     )
 }
 
+/**
+ * Says this phone was, or most likely was, removed, and offers to delete the workspace from it at once, the way back
+ * to linking again or joining with a new invite. The dialog says what deleting does, so no second one follows.
+ */
 @Composable
-private fun ConfirmRemoveFromDevice(workspaceName: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.remove_from_device_title, workspaceName)) },
-        text = { Text(stringResource(R.string.remove_from_device_detail)) },
-        confirmButton = {
-            TextButton(onClick = onConfirm) { Text(stringResource(R.string.remove), color = LocalShyColors.current.palette.dangerText) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
-    )
+private fun RemovalQuestion(copy: RemovalCopy, onDelete: () -> Unit, onKeepReading: () -> Unit) {
+    ConfirmDialog(
+        title = copy.title,
+        confirmLabel = stringResource(R.string.delete_from_phone),
+        onConfirm = onDelete,
+        cancelLabel = stringResource(R.string.keep_reading),
+        onCancel = onKeepReading,
+        tone = ConfirmTone.DANGER,
+    ) {
+        Text(copy.detail)
+        Text(copy.wayBack)
+    }
 }
 
 @Composable
@@ -357,19 +384,12 @@ typealias WorkspaceCreator = @Composable (
     onCreate: (workspaceName: String, memberName: String, bucket: BucketSettings) -> Unit,
 ) -> Unit
 
-/** What Home says while this phone may have been removed; the removal it followed has its own line (see [privateAccessLine]). */
-internal fun removalLine(removal: Removal?): Int? = when (removal) {
-    Removal.LIKELY_REMOVED -> R.string.phone_likely_removed
-    Removal.REMOVED, null -> null
-}
-
 /** As far in as the ntfy card puts itself, so the cards on Home line up. */
 private val CARD_INSET = 8.dp
 
-/** What Home says while this phone waits for its private channels and direct messages; null once it has them. */
+/** What Home says while this phone waits for its private channels and direct messages; null once it has them, or once it was removed, which the removal card says. */
 internal fun privateAccessLine(access: PrivateAccess): Int? = when (access) {
     PrivateAccess.NOT_ADDED -> R.string.private_arrive_once_added
     PrivateAccess.AWAITING_SECRETS -> R.string.private_arrive_shortly
-    PrivateAccess.REMOVED -> R.string.phone_removed
-    PrivateAccess.READY -> null
+    PrivateAccess.REMOVED, PrivateAccess.READY -> null
 }

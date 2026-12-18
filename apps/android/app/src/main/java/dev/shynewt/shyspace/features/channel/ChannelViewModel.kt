@@ -176,8 +176,9 @@ class ChannelViewModel(
     private suspend fun loadAround(workspace: ShyWorkspace): Around {
         val channel = workspace.channels().find { it.id == channelId }
         val people = workspace.members()
-        val gate = writeGate(channel, people, workspace.removal())
-        val syncLine = syncRetry.shown(workspace.syncLine(people))
+        val removal = workspace.removal()
+        val gate = writeGate(channel, people, removal)
+        val syncLine = syncRetry.shown(workspace.syncLine(people, removal))
         if (channel?.kind != ChannelKind.PRIVATE || !channel.isMember) return Around(channel, people, gate, syncLine, members = null)
         val members = workspace.privateMembers(channelId)
         val devices = if (members.management is Management.Elsewhere) workspace.myDevices() else emptyList()

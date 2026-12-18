@@ -655,9 +655,17 @@ class ChannelScreenTest {
 
     @Test
     fun aRemovedPhoneSaysSoInsteadOfTheMessageBox() {
-        showGated(WriteGate.REMOVED)
+        showGated(WriteGate.PHONE_REMOVED)
 
         compose.onNodeWithText("This phone was removed from the workspace, so it can't post here.").assertExists()
+        compose.onNodeWithContentDescription("Message #plans").assertDoesNotExist()
+    }
+
+    @Test
+    fun aPersonRemovedWithAllTheirDevicesIsToldSoInsteadOfTheMessageBox() {
+        showGated(WriteGate.YOU_REMOVED)
+
+        compose.onNodeWithText("You were removed from the workspace, so you can't post here.").assertExists()
         compose.onNodeWithContentDescription("Message #plans").assertDoesNotExist()
     }
 
@@ -673,7 +681,7 @@ class ChannelScreenTest {
     fun aRemovedPhoneOffersNoReactionsEditsOrDeletes() {
         val thumbs = Reaction(emoji = "👍", count = 2u, mine = true)
         showAsking(mine("1", "lunch?").copy(reactions = listOf(thumbs)))
-        shown = shown.copy(writeGate = WriteGate.REMOVED)
+        shown = shown.copy(writeGate = WriteGate.PHONE_REMOVED)
 
         compose.onNodeWithContentDescription("👍, 2 reactions").performClick()
         compose.onNodeWithText("lunch?").performTouchInput { longClick() }

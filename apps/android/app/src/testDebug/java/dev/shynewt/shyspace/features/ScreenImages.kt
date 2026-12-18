@@ -571,42 +571,13 @@ class ScreenImages {
     }
 
     @Test
-    fun homeRemoved() = capture("home-removed") {
-        HomeScreen(
-            state = HomeState.Ready(
-                workspaceId = "w1",
-                workspaceName = "Acme",
-                channels = listOf(sampleChannel("general"), sampleChannel("design")),
-                openFailures = emptyList(),
-                privateAccess = PrivateAccess.REMOVED,
-            ),
-            onOpenChannel = { _, _ -> },
-            onRetry = {},
-            onTryAgain = {},
-            onRemoveFromDevice = {},
-            bottomBar = { MainTabBar(MainTab.HOME, activityCount = 0, onSelect = {}) },
-            noWorkspaceContent = {},
-        )
-    }
+    fun removalDialogPhone() = capture("removal-dialog-phone") { RemovedHome(Removal.PHONE_REMOVED) }
 
     @Test
-    fun homeLikelyRemoved() = capture("home-likely-removed") {
-        HomeScreen(
-            state = HomeState.Ready(
-                workspaceId = "w1",
-                workspaceName = "Acme",
-                channels = listOf(sampleChannel("general"), sampleChannel("design")),
-                openFailures = emptyList(),
-                removal = Removal.LIKELY_REMOVED,
-            ),
-            onOpenChannel = { _, _ -> },
-            onRetry = {},
-            onTryAgain = {},
-            onRemoveFromDevice = {},
-            bottomBar = { MainTabBar(MainTab.HOME, activityCount = 0, onSelect = {}) },
-            noWorkspaceContent = {},
-        )
-    }
+    fun removalDialogYou() = capture("removal-dialog-you") { RemovedHome(Removal.YOU_REMOVED) }
+
+    @Test
+    fun homeLikelyRemoved() = capture("home-likely-removed") { RemovedHome(Removal.LIKELY_REMOVED) }
 
     @Test
     fun channelMissingKey() = capture("channel-missing-key") {
@@ -680,4 +651,25 @@ class ScreenImages {
             }
         }
     }
+}
+
+/** Home after [removal], asking about it first. */
+@Composable
+internal fun RemovedHome(removal: Removal) {
+    HomeScreen(
+        state = HomeState.Ready(
+            workspaceId = "w1",
+            workspaceName = "Acme",
+            channels = listOf(sampleChannel("general"), sampleChannel("design")),
+            openFailures = emptyList(),
+            privateAccess = if (removal == Removal.LIKELY_REMOVED) PrivateAccess.READY else PrivateAccess.REMOVED,
+            removal = removal,
+        ),
+        onOpenChannel = { _, _ -> },
+        onRetry = {},
+        onTryAgain = {},
+        onRemoveFromDevice = {},
+        bottomBar = { MainTabBar(MainTab.HOME, activityCount = 0, onSelect = {}) },
+        noWorkspaceContent = {},
+    )
 }

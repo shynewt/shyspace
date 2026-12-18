@@ -158,18 +158,21 @@ class HomeViewModel(private val core: ShyCore) : ViewModel() {
     }
 
     private suspend fun showReady(workspace: ShyWorkspace, failures: List<OpenFailure>) {
-        val channels = coreCall(::fail) { workspace.channels() } ?: return
-        val members = coreCall(::fail) { workspace.members() } ?: return
-        val privateAccess = coreCall(::fail) { workspace.privateAccess() } ?: return
-        mutableState.value = HomeState.Ready(
+        mutableState.value = coreCall(::fail) { readyState(workspace, failures) } ?: return
+    }
+
+    private suspend fun readyState(workspace: ShyWorkspace, failures: List<OpenFailure>): HomeState.Ready {
+        val members = workspace.members()
+        val removal = workspace.removal()
+        return HomeState.Ready(
             workspaceId = workspace.workspaceId(),
             workspaceName = workspace.name(),
-            channels = channels,
+            channels = workspace.channels(),
             members = members,
             openFailures = failures,
-            privateAccess = privateAccess,
-            removal = workspace.removal(),
-            syncLine = syncRetry.shown(workspace.syncLine(members)),
+            privateAccess = workspace.privateAccess(),
+            removal = removal,
+            syncLine = syncRetry.shown(workspace.syncLine(members, removal)),
         )
     }
 

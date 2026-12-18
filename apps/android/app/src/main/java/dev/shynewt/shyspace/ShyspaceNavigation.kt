@@ -154,6 +154,7 @@ fun ShyspaceNavigation(core: ShyCore, settings: AppSettings, linkKeeper: LinkKee
             onScreen = notices.onScreen,
             entryProvider = entryProvider {
                 entry<Route.Home> {
+                    val keptReading by settings.keptReading.collectAsStateWithLifecycle()
                     HomeScreen(
                         state = homeState,
                         onOpenChannel = { channel, title ->
@@ -163,7 +164,10 @@ fun ShyspaceNavigation(core: ShyCore, settings: AppSettings, linkKeeper: LinkKee
                         onTryAgain = home::tryAgain,
                         onRemoveFromDevice = { workspaceId ->
                             activity.stopFollowing()
-                            home.removeFromDevice(workspaceId, onRemoved = notices.onWorkspacesChanged)
+                            home.removeFromDevice(workspaceId) {
+                                settings.setKeptReading(workspaceId, null)
+                                notices.onWorkspacesChanged()
+                            }
                         },
                         bottomBar = { tabBar(MainTab.HOME) },
                         notice = {
@@ -171,6 +175,8 @@ fun ShyspaceNavigation(core: ShyCore, settings: AppSettings, linkKeeper: LinkKee
                                 GetNtfyCard(onGetNtfy = notices.onGetNtfy, onNotNow = notices.onPutNtfyCardAway)
                             }
                         },
+                        keptReading = keptReading,
+                        onKeptReadingChange = settings::setKeptReading,
                         noWorkspaceContent = { noWorkspace ->
                             WelcomeScreen(
                                 onLinkThisPhone = {

@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import dev.shynewt.shyspace.core.ShyCore
 import dev.shynewt.shyspace.core.WorkspaceHandle
 import dev.shynewt.shyspace.core.coreCall
+import dev.shynewt.shyspace.core.removal
 import dev.shynewt.shyspace.features.sync.SyncLine
 import dev.shynewt.shyspace.features.sync.SyncRetry
 import dev.shynewt.shyspace.features.sync.syncLine
@@ -117,18 +118,26 @@ class ThreadViewModel(
             return
         }
         val plain = coreCall(::showError) { workspace.plainTexts(thread.map { it.text }) } ?: return
-        val gate = coreCall(::showError) { workspace.writeGateOf(channelId) } ?: return
-        val members = coreCall(::showError) { workspace.members() } ?: return
+        val around = coreCall(::showError) { loadAround(workspace) } ?: return
         mutableState.value = ThreadState(
             root = thread.firstOrNull(),
             replies = thread.drop(1).asReversed(),
             plainTexts = thread.map { it.id }.zip(plain).toMap(),
             isLoading = false,
             isReadingOnly = workspace.isReadingOnly(),
-            writeGate = gate,
-            syncLine = syncRetry.shown(workspace.syncLine(members)),
+            writeGate = around.writeGate,
+            syncLine = around.syncLine,
         )
     }
+
+    private suspend fun loadAround(workspace: ShyWorkspace): Around {
+        val members = workspace.members()
+        val removal = workspace.removal()
+        val gate = writeGate(workspace.channels().find { it.id == channelId }, members, removal)
+        return Around(gate, syncRetry.shown(workspace.syncLine(members, removal)))
+    }
+
+    private data class Around(val writeGate: WriteGate, val syncLine: SyncLine?)
 
     private fun showError(reason: String) {
         mutableState.update { it.copy(isLoading = false, error = reason) }

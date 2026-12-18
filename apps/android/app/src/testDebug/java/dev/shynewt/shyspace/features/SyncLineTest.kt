@@ -100,6 +100,7 @@ class SyncLineTest {
         )
 
         assertEquals(null, syncLine(refused, members = emptyList(), removal = Removal.LIKELY_REMOVED))
-        assertEquals(null, syncLine(refused, members = emptyList(), removal = Removal.REMOVED))
+        assertEquals(null, syncLine(refused, members = emptyList(), removal = Removal.PHONE_REMOVED))
+        assertEquals(null, syncLine(refused, members = emptyList(), removal = Removal.YOU_REMOVED))
     }
 }

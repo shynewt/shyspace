@@ -33,9 +33,14 @@ import org.robolectric.annotation.Config
 import dev.shynewt.shyspace.R
 import dev.shynewt.shyspace.features.home.privateAccessLine
 import dev.shynewt.shyspace.core.Removal
-import dev.shynewt.shyspace.features.home.removalLine
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isFocused
+import androidx.compose.ui.test.isHeading
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.onAllNodesWithText
+import dev.shynewt.shyspace.ui.pressBackOnDialog
+import dev.shynewt.shyspace.ui.tapBesideDialog
 import uniffi.shy_core.PrivateAccess
 import androidx.compose.ui.semantics.LiveRegionMode
 import dev.shynewt.shyspace.features.sync.SyncLine
@@ -116,26 +121,42 @@ class HomeScreenTest {
     }
 
     @Test
-    fun aWorkspaceThatWontOpenIsRemovedOnlyAfterAConfirm() {
-        val removed = mutableListOf<String>()
-        showFailed(listOf(Removable("acme-id", "Acme")), onRemove = { removed += it })
+    fun aWorkspaceThatWontOpenIsDeletedFromThePhoneOnlyAfterAConfirm() {
+        val deleted = mutableListOf<String>()
+        showFailed(listOf(Removable("acme-id", "Acme")), onRemove = { deleted += it })
 
-        compose.onNodeWithText("Remove from this device").performClick()
-        compose.onNodeWithText("Remove Acme from this device?").assertIsDisplayed()
-        compose.onNodeWithText("Cancel").performClick()
-        assertEquals(emptyList<String>(), removed)
+        compose.onNodeWithText("Delete from this phone").performClick()
+        compose.onNode(inDialog("Delete Acme from this phone?")).assertIsDisplayed()
+        compose.onNode(inDialog("Cancel")).performClick()
+        assertEquals(emptyList<String>(), deleted)
 
-        compose.onNodeWithText("Remove from this device").performClick()
-        compose.onNodeWithText("Remove").performClick()
-        assertEquals(listOf("acme-id"), removed)
+        compose.onNodeWithText("Delete from this phone").performClick()
+        compose.onNode(inDialog("Delete from this phone")).performClick()
+        assertEquals(listOf("acme-id"), deleted)
+    }
+
+    @Test
+    fun theDeleteQuestionForAWorkspaceThatWontOpenIsADialogThatBackAndATapBesideItCancel() {
+        val deleted = mutableListOf<String>()
+        showFailed(listOf(Removable("acme-id", "Acme")), onRemove = { deleted += it })
+
+        for (leave in listOf({ compose.pressBackOnDialog() }, { compose.tapBesideDialog() })) {
+            compose.onNodeWithText("Delete from this phone").performClick()
+            compose.onNode(inDialog("Delete Acme from this phone?")).assert(isHeading())
+            compose.onAllNodes(isFocused() and hasAnyAncestor(isDialog())).assertCountEquals(0)
+            leave()
+            compose.onNodeWithText("Delete Acme from this phone?").assertDoesNotExist()
+        }
+
+        assertEquals(emptyList<String>(), deleted)
     }
 
     @Test
     fun severalWorkspacesThatWontOpenAreEachNamed() {
         showFailed(listOf(Removable("acme-id", "Acme"), Removable("beta-id", "Beta")), onRemove = {})
 
-        compose.onNodeWithText("Remove Acme from this device").assertIsDisplayed()
-        compose.onNodeWithText("Remove Beta from this device").assertIsDisplayed()
+        compose.onNodeWithText("Delete Acme from this phone").assertIsDisplayed()
+        compose.onNodeWithText("Delete Beta from this phone").assertIsDisplayed()
     }
 
     private fun showFailed(removable: List<Removable>, onRemove: (String) -> Unit) {
@@ -223,11 +244,27 @@ class HomeScreenTest {
 
     private var shown by mutableStateOf<HomeState>(HomeState.Loading)
 
+    private var keptReading by mutableStateOf(emptyMap<String, Removal>())
+    private val keptReadingChanges = mutableListOf<Pair<String, Removal?>>()
+
     private fun showHomeWith(channels: List<Channel>, members: List<Member>, onRemove: (String) -> Unit = {}) {
         shown = HomeState.Ready("w1", "Acme", channels = channels, members = members, openFailures = emptyList())
         compose.setContent {
             ShyTheme(isDark = false) {
-                HomeScreen(state = shown, onOpenChannel = { _, _ -> }, onRetry = {}, onTryAgain = {}, onRemoveFromDevice = onRemove, bottomBar = {}, noWorkspaceContent = {})
+                HomeScreen(
+                    state = shown,
+                    onOpenChannel = { _, _ -> },
+                    onRetry = {},
+                    onTryAgain = {},
+                    onRemoveFromDevice = onRemove,
+                    bottomBar = {},
+                    noWorkspaceContent = {},
+                    keptReading = keptReading,
+                    onKeptReadingChange = { workspaceId, removal ->
+                        keptReadingChanges += workspaceId to removal
+                        keptReading = if (removal == null) keptReading - workspaceId else keptReading + (workspaceId to removal)
+                    },
+                )
             }
         }
     }
@@ -242,69 +279,145 @@ class HomeScreenTest {
         compose.onNodeWithText("Private channels and DMs arrive shortly.").assertExists()
     }
 
-    @Test
-    fun aRemovedPhoneCanRemoveTheWorkspaceFromItselfAfterAConfirm() {
-        val removed = mutableListOf<String>()
-        showHomeWith(listOf(sampleChannel("general")), emptyList(), onRemove = { removed += it })
-        compose.onNodeWithText("Remove from this device").assertDoesNotExist()
-
-        shown = (shown as HomeState.Ready).copy(privateAccess = PrivateAccess.REMOVED)
-        compose.onNodeWithText("This phone was removed from the workspace.").assertExists()
-        compose.onNodeWithText("Remove from this device").performClick()
-        compose.onNodeWithText("Remove Acme from this device?").assertIsDisplayed()
-        compose.onNodeWithText("Cancel").performClick()
-        assertEquals(emptyList<String>(), removed)
-
-        compose.onNodeWithText("Remove from this device").performClick()
-        compose.onNodeWithText("Remove").performClick()
-        assertEquals(listOf("w1"), removed)
-    }
-
     private fun inDialog(text: String) = hasText(text) and hasAnyAncestor(isDialog())
 
-    @Test
-    fun aRemovedPhoneIsToldOnceAndCanKeepReading() {
-        showHomeWith(listOf(sampleChannel("general")), emptyList())
+    private fun showRemoved(removal: Removal, onRemove: (String) -> Unit = {}) {
+        showHomeWith(listOf(sampleChannel("general")), emptyList(), onRemove)
+        compose.onNodeWithText("Delete from this phone").assertDoesNotExist()
+        val access = if (removal == Removal.LIKELY_REMOVED) PrivateAccess.READY else PrivateAccess.REMOVED
+        shown = (shown as HomeState.Ready).copy(privateAccess = access, removal = removal)
+    }
 
-        shown = (shown as HomeState.Ready).copy(privateAccess = PrivateAccess.REMOVED, removal = Removal.REMOVED)
-        compose.onNodeWithText("You were removed from this workspace").assertIsDisplayed()
+    @Test
+    fun aRemovedPhoneIsAskedOnceAndDeletesTheWorkspaceInOneTap() {
+        val deleted = mutableListOf<String>()
+        showRemoved(Removal.PHONE_REMOVED, onRemove = { deleted += it })
+
+        compose.onNode(inDialog("This phone was removed")).assertIsDisplayed()
+        compose.onAllNodesWithText("Delete from this phone").assertCountEquals(1)
+        compose.onNode(inDialog("Delete from this phone")).performClick()
+
+        assertEquals(listOf("w1"), deleted)
+        compose.onNodeWithText("This phone was removed").assertDoesNotExist()
+    }
+
+    @Test
+    fun keepReadingLeavesOneCardThatAsksTheSameQuestionAgain() {
+        val deleted = mutableListOf<String>()
+        showRemoved(Removal.PHONE_REMOVED, onRemove = { deleted += it })
+
+        compose.onNodeWithText("Keep reading").performClick()
+        compose.onNodeWithText("This phone was removed").assertDoesNotExist()
+        compose.onNodeWithText("This phone was removed from Acme. You're still in it on your other devices.").assertIsDisplayed()
+        compose.onNodeWithText("This phone was removed from the workspace.").assertDoesNotExist()
+        compose.onAllNodesWithText("Delete from this phone").assertCountEquals(1)
+
+        compose.onNodeWithText("Delete from this phone").performClick()
+        compose.onNode(inDialog("This phone was removed")).assertIsDisplayed()
+        compose.onAllNodesWithText("Delete from this phone").assertCountEquals(1)
+        compose.onNode(inDialog("Delete from this phone")).performClick()
+
+        assertEquals(listOf("w1"), deleted)
+    }
+
+    @Test
+    fun backAndATapBesideTheRemovalQuestionKeepReading() {
+        val deleted = mutableListOf<String>()
+        showRemoved(Removal.YOU_REMOVED, onRemove = { deleted += it })
+
+        for (leave in listOf({ compose.pressBackOnDialog() }, { compose.tapBesideDialog() })) {
+            compose.onNode(inDialog("You were removed from Acme")).assert(isHeading())
+            compose.onAllNodes(isFocused() and hasAnyAncestor(isDialog())).assertCountEquals(0)
+            leave()
+            compose.onNodeWithText("You were removed from Acme").assertDoesNotExist()
+            compose.onNodeWithText("You were removed from Acme. This phone keeps what it had.").assertIsDisplayed()
+            compose.onNodeWithText("Delete from this phone").performClick()
+        }
+
+        assertEquals(emptyList<String>(), deleted)
+    }
+
+    private data class RemovalCopy(val title: String, val detail: String, val wayBack: String, val card: String)
+
+    @Test
+    fun eachRemovalSaysWhoseItWasAndHowToComeBack() {
+        showHomeWith(listOf(sampleChannel("general")), emptyList())
+        val copies = mapOf(
+            Removal.PHONE_REMOVED to RemovalCopy(
+                title = "This phone was removed",
+                detail = "You're still in Acme on your other devices. This phone keeps what it had but gets nothing new.",
+                wayBack = "To use Acme here again, delete it from this phone, then link the phone again. Only this phone's copy is deleted.",
+                card = "This phone was removed from Acme. You're still in it on your other devices.",
+            ),
+            Removal.YOU_REMOVED to RemovalCopy(
+                title = "You were removed from Acme",
+                detail = "This phone keeps what it had but gets nothing new.",
+                wayBack = "To come back, delete Acme from this phone, then join with a new invite. Only this phone's copy is deleted.",
+                card = "You were removed from Acme. This phone keeps what it had.",
+            ),
+            Removal.LIKELY_REMOVED to RemovalCopy(
+                title = "This phone may have been removed",
+                detail = "The admin's device no longer accepts this phone, so it stopped syncing. It keeps what it had.",
+                wayBack = "To use Acme here again, delete it from this phone, then link the phone again or join with a new invite. " +
+                    "Only this phone's copy is deleted.",
+                card = "This phone may have been removed from Acme, so it stopped syncing.",
+            ),
+        )
+
+        for ((removal, copy) in copies) {
+            shown = (shown as HomeState.Ready).copy(removal = removal)
+            compose.onNode(inDialog(copy.title)).assertIsDisplayed()
+            compose.onNode(inDialog(copy.detail)).assertIsDisplayed()
+            compose.onNode(inDialog(copy.wayBack)).assertIsDisplayed()
+            compose.onNodeWithText("Keep reading").performClick()
+            compose.onNodeWithText(copy.card).assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun keepReadingIsKeptForThatWorkspaceAndRemoval() {
+        showRemoved(Removal.LIKELY_REMOVED)
+
         compose.onNodeWithText("Keep reading").performClick()
 
-        compose.onNodeWithText("You were removed from this workspace").assertDoesNotExist()
-        compose.onNodeWithText("This phone was removed from the workspace.").assertExists()
-        compose.onNodeWithText("Remove from this device").assertExists()
+        assertEquals(listOf("w1" to Removal.LIKELY_REMOVED), keptReadingChanges)
+        compose.onNodeWithText("This phone may have been removed").assertDoesNotExist()
     }
 
     @Test
-    fun aPhoneThatMayHaveBeenRemovedCanRemoveTheWorkspaceFromTheNotice() {
-        val removed = mutableListOf<String>()
-        showHomeWith(listOf(sampleChannel("general")), emptyList(), onRemove = { removed += it })
+    fun aRemovalYouKeptReadingUnderIsntAskedAgainButItsCardAsks() {
+        keptReading = mapOf("w1" to Removal.PHONE_REMOVED)
+        showRemoved(Removal.PHONE_REMOVED)
 
-        shown = (shown as HomeState.Ready).copy(removal = Removal.LIKELY_REMOVED)
-        compose.onNodeWithText("This phone may have been removed").assertIsDisplayed()
-        compose.onNode(inDialog("Remove from this device")).performClick()
-        compose.onNodeWithText("Remove Acme from this device?").assertIsDisplayed()
-        compose.onNodeWithText("Remove").performClick()
-
-        assertEquals(listOf("w1"), removed)
+        compose.onNodeWithText("This phone was removed").assertDoesNotExist()
+        compose.onNodeWithText("This phone was removed from Acme. You're still in it on your other devices.").assertIsDisplayed()
+        compose.onNodeWithText("Delete from this phone").performClick()
+        compose.onNode(inDialog("This phone was removed")).assertIsDisplayed()
     }
 
     @Test
-    fun aDismissedNoticeShowsAgainOnceTheRemovalIsFollowed() {
+    fun aRemovalOtherThanTheOneKeptIsAsked() {
+        keptReading = mapOf("w1" to Removal.LIKELY_REMOVED, "w2" to Removal.PHONE_REMOVED)
+        showRemoved(Removal.PHONE_REMOVED)
+
+        compose.onNode(inDialog("This phone was removed")).assertIsDisplayed()
+    }
+
+    @Test
+    fun aLikelyRemovalKeptStaysKeptThroughAStartThatHasntBeenTurnedAwayYet() {
+        keptReading = mapOf("w1" to Removal.LIKELY_REMOVED)
         showHomeWith(listOf(sampleChannel("general")), emptyList())
+        compose.waitForIdle()
+
         shown = (shown as HomeState.Ready).copy(removal = Removal.LIKELY_REMOVED)
-        compose.onNodeWithText("Keep reading").performClick()
-        compose.onNodeWithText("This phone may have been removed from the workspace.").assertExists()
 
-        shown = (shown as HomeState.Ready).copy(privateAccess = PrivateAccess.REMOVED, removal = Removal.REMOVED)
-
-        compose.onNodeWithText("You were removed from this workspace").assertIsDisplayed()
+        compose.onNode(inDialog("This phone may have been removed")).assertDoesNotExist()
+        compose.onNodeWithText("Delete from this phone").assertIsDisplayed()
+        assertEquals(emptyList<Pair<String, Removal?>>(), keptReadingChanges)
     }
 
-    private val announcedPolitely = SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
-
     @Test
-    fun theSyncCardLinesUpWithTheNtfyCardAndTheQuietLineWithTheLabels() {
+    fun theSyncAndRemovalCardsLineUpWithTheNtfyCardAndTheQuietLineWithTheLabels() {
         shown = HomeState.Ready("w1", "Acme", channels = listOf(sampleChannel("general")), openFailures = emptyList())
         compose.setContent {
             ShyTheme(isDark = false) {
@@ -326,9 +439,28 @@ class HomeScreenTest {
         shown = (shown as HomeState.Ready).copy(syncLine = SyncLine.Problem("The bucket can't be reached.", isLasting = true))
         assertEquals(ntfy, leftOf("New messages may not arrive until this is fixed."), 0.5f)
 
-        shown = (shown as HomeState.Ready).copy(syncLine = SyncLine.Problem("The bucket can't be reached.", isLasting = false))
+        shown = (shown as HomeState.Ready).copy(syncLine = null, removal = Removal.YOU_REMOVED)
+        compose.onNodeWithText("Keep reading").performClick()
+        assertEquals(ntfy, leftOf("You were removed from Acme. This phone keeps what it had."), 0.5f)
+
+        shown = (shown as HomeState.Ready).copy(syncLine = SyncLine.Problem("The bucket can't be reached.", isLasting = false), removal = null)
         assertEquals(leftOf("Channels"), leftOf("Sync problem"), 0.5f)
     }
+
+    @Test
+    fun theRemovalQuestionShowsOnceForEachRemoval() {
+        showRemoved(Removal.LIKELY_REMOVED)
+        compose.onNodeWithText("Keep reading").performClick()
+
+        shown = (shown as HomeState.Ready).copy(channels = listOf(sampleChannel("general"), sampleChannel("design")))
+        compose.onNodeWithText("design").assertIsDisplayed()
+        compose.onNodeWithText("This phone may have been removed").assertDoesNotExist()
+
+        shown = (shown as HomeState.Ready).copy(privateAccess = PrivateAccess.REMOVED, removal = Removal.PHONE_REMOVED)
+        compose.onNode(inDialog("This phone was removed")).assertIsDisplayed()
+    }
+
+    private val announcedPolitely = SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
 
     @Test
     fun aSyncProblemSaysWhyInOneLineAScreenReaderAnnounces() {
@@ -371,17 +503,10 @@ class HomeScreenTest {
     }
 
     @Test
-    fun eachRemovalSaysWhatHappened() {
-        assertEquals(R.string.phone_likely_removed, removalLine(Removal.LIKELY_REMOVED))
-        assertEquals(null, removalLine(Removal.REMOVED))
-        assertEquals(null, removalLine(null))
-    }
-
-    @Test
     fun eachWaitSaysWhatItWaitsFor() {
         assertEquals(R.string.private_arrive_once_added, privateAccessLine(PrivateAccess.NOT_ADDED))
         assertEquals(R.string.private_arrive_shortly, privateAccessLine(PrivateAccess.AWAITING_SECRETS))
-        assertEquals(R.string.phone_removed, privateAccessLine(PrivateAccess.REMOVED))
+        assertEquals(null, privateAccessLine(PrivateAccess.REMOVED))
         assertEquals(null, privateAccessLine(PrivateAccess.READY))
     }
 

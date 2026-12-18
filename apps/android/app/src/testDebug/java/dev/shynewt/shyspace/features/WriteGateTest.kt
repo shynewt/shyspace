@@ -40,9 +40,11 @@ class WriteGateTest {
 
     @Test
     fun aRemovedPhoneCanWriteNowhereWhateverTheChannel() {
-        assertEquals(WriteGate.REMOVED, writeGate(sampleChannel("general"), listOf(grace), Removal.REMOVED))
+        assertEquals(WriteGate.PHONE_REMOVED, writeGate(sampleChannel("general"), listOf(grace), Removal.PHONE_REMOVED))
+        assertEquals(WriteGate.YOU_REMOVED, writeGate(sampleChannel("general"), listOf(grace), Removal.YOU_REMOVED))
         assertEquals(WriteGate.LIKELY_REMOVED, writeGate(sampleChannel("general"), listOf(grace), Removal.LIKELY_REMOVED))
-        assertEquals(WriteGate.REMOVED, writeGate(sampleChannel("plans").copy(isMember = false), listOf(grace), Removal.REMOVED))
+        assertEquals(WriteGate.PHONE_REMOVED, writeGate(sampleChannel("plans").copy(isMember = false), listOf(grace), Removal.PHONE_REMOVED))
+        assertEquals(WriteGate.YOU_REMOVED, writeGate(sampleChannel("plans").copy(isMember = false), listOf(grace), Removal.YOU_REMOVED))
         assertEquals(WriteGate.OPEN, writeGate(sampleChannel("general"), listOf(grace), removal = null))
     }
 }

@@ -22,7 +22,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import dev.shynewt.shyspace.R
 import dev.shynewt.shyspace.core.Removal
-import dev.shynewt.shyspace.core.removal
 import dev.shynewt.shyspace.ui.displayName
 import dev.shynewt.shyspace.ui.theme.LocalShyColors
 import uniffi.shy_core.Member
@@ -58,7 +57,7 @@ internal fun syncLine(problems: SyncProblems, members: List<Member>, removal: Re
     return if (problems.signedAsThisDevice) SyncLine.SignedAsThisDevice else null
 }
 
-internal fun ShyWorkspace.syncLine(members: List<Member>): SyncLine? = syncLine(syncProblems(), members, removal())
+internal fun ShyWorkspace.syncLine(members: List<Member>, removal: Removal?): SyncLine? = syncLine(syncProblems(), members, removal)
 
 private const val SHORT_DETAIL_LINES = 2
 
