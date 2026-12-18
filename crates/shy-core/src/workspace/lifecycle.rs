@@ -735,6 +735,8 @@ impl Workspace {
                 #[cfg(test)]
                 fail_next_apply: Default::default(),
                 #[cfg(test)]
+                pretend_slept: Default::default(),
+                #[cfg(test)]
                 fail_next_park: Default::default(),
                 #[cfg(test)]
                 fail_after_keeping_alert: Default::default(),

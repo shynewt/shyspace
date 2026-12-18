@@ -457,6 +457,9 @@ pub(crate) struct Inner {
     /// Makes the next apply fail as a full disk would.
     #[cfg(test)]
     pub fail_next_apply: std::sync::atomic::AtomicBool,
+    /// Makes the next wait for a check end as if the device slept through it.
+    #[cfg(test)]
+    pub pretend_slept: std::sync::atomic::AtomicBool,
     /// Makes the next alert fail just after its row is written.
     #[cfg(test)]
     pub fail_after_keeping_alert: std::sync::atomic::AtomicBool,

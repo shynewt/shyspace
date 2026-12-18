@@ -580,9 +580,10 @@ async fn a_segment_cut_short_is_read_again_whole() {
 /// A bucket whose listings under `ops/` wait while the gate is closed, as
 /// a long catch-up would.
 #[derive(Debug)]
-struct GatedStore {
-    inner: InMemory,
-    gate: tokio::sync::watch::Sender<bool>,
+pub(super) struct GatedStore {
+    pub(super) inner: InMemory,
+    /// Closed while true.
+    pub(super) gate: tokio::sync::watch::Sender<bool>,
 }
 
 impl std::fmt::Display for GatedStore {

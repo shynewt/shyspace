@@ -99,6 +99,13 @@ pub struct SyncStatus {
     pub peers: usize,
     pub last_sync_ms: Option<i64>,
     pub error: Option<String>,
+    /// When the current run of failed passes began: set by the first, kept
+    /// by the ones after, cleared by a pass that succeeds.
+    pub failing_since_ms: Option<i64>,
+    /// When the latest pass of that run failed, cleared with it. How long
+    /// the run spans tells a lasting problem from a blip: a single failure
+    /// spans none, however long the device has been idle since.
+    pub last_failed_ms: Option<i64>,
     pub removed: bool,
     /// The bucket refuses this device's key, and the admin's device refused
     /// it as not a member: most likely it was removed while away.
@@ -290,6 +297,7 @@ impl Workspace {
                     NextCheck::Slept => {
                         pacing.wake();
                         is_sweep_due = true;
+                        syncer.start_new_failure_run();
                     }
                     NextCheck::Stopped => break,
                 }
@@ -335,8 +343,7 @@ impl Workspace {
                     tokio::time::sleep(PUSH_DEBOUNCE).await;
                     // After a resume, a neighbour coming back often wakes us
                     // first; it still counts as having slept.
-                    let wall_elapsed = started_wall.elapsed().unwrap_or_default();
-                    if has_slept(wall_elapsed, started.elapsed()) {
+                    if self.has_slept_since(started, started_wall) {
                         return NextCheck::Slept;
                     }
                     return NextCheck::Woken;
@@ -347,14 +354,26 @@ impl Workspace {
             if started.elapsed() >= wait {
                 return NextCheck::Due;
             }
-            let wall_elapsed = started_wall.elapsed().unwrap_or_default();
-            if has_slept(wall_elapsed, started.elapsed()) {
+            if self.has_slept_since(started, started_wall) {
                 return NextCheck::Slept;
             }
             if self.found_join_request().await {
                 return NextCheck::Woken;
             }
         }
+    }
+
+    fn has_slept_since(&self, started: tokio::time::Instant, started_wall: std::time::SystemTime) -> bool {
+        #[cfg(test)]
+        if self
+            .inner
+            .pretend_slept
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return true;
+        }
+        let wall_elapsed = started_wall.elapsed().unwrap_or_default();
+        has_slept(wall_elapsed, started.elapsed())
     }
 
     /// Reads only the open invites' request slots, so a joiner isn't kept
@@ -694,6 +713,8 @@ impl Workspace {
                     let mut status = self.status_lock();
                     status.last_sync_ms = Some(now);
                     status.error = None;
+                    status.failing_since_ms = None;
+                    status.last_failed_ms = None;
                 }
                 Err(error) => errors.push(error),
             }
@@ -723,6 +744,8 @@ impl Workspace {
                 let mut status = self.status_lock();
                 status.last_sync_ms = now_ms().ok();
                 status.error = None;
+                status.failing_since_ms = None;
+                status.last_failed_ms = None;
             }
         }
         self.emit(Change::Sync);

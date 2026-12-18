@@ -576,6 +576,8 @@ async fn a_workspace_made_here_has_no_sync_problems() {
         acme.sync_problems(),
         SyncProblems {
             error: None,
+            failing_since_ms: None,
+            last_failed_ms: None,
             needs_update: false,
             needs_update_from: Vec::new(),
             signed_as_this_device: false,
@@ -587,6 +589,8 @@ async fn a_workspace_made_here_has_no_sync_problems() {
 fn sync_problems_carry_the_cores_reason_whose_apps_need_an_update_and_the_signed_as_warning() {
     let status = SyncStatus {
         error: Some("The bucket can't be reached.".into()),
+        failing_since_ms: Some(1_000),
+        last_failed_ms: Some(2_000),
         needs_update: true,
         needs_update_from: vec!["bob".into()],
         signed_as_this_device: true,
@@ -597,6 +601,8 @@ fn sync_problems_carry_the_cores_reason_whose_apps_need_an_update_and_the_signed
         SyncProblems::from(status),
         SyncProblems {
             error: Some("The bucket can't be reached.".into()),
+            failing_since_ms: Some(1_000),
+            last_failed_ms: Some(2_000),
             needs_update: true,
             needs_update_from: vec!["bob".into()],
             signed_as_this_device: true,

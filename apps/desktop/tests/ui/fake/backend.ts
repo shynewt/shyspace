@@ -910,6 +910,8 @@ export class FakeBackend {
           peers: 1,
           last_sync_ms: Date.now(),
           error: null,
+          failing_since_ms: null,
+          last_failed_ms: null,
           removed: this.removedFrom !== null && this.removedFrom === this.session?.workspace_id,
           likely_removed: this.likelyRemovedFrom !== null && this.likelyRemovedFrom === this.session?.workspace_id,
           needs_update: false,

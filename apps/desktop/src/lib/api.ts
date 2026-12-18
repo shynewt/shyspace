@@ -375,6 +375,10 @@ export type SyncStatus = {
   peers: number;
   last_sync_ms: number | null;
   error: string | null;
+  /** When the current run of failed passes began; null once one succeeds. */
+  failing_since_ms: number | null;
+  /** When the latest pass of that run failed. How long the run spans tells a lasting problem from a blip. */
+  last_failed_ms: number | null;
   removed: boolean;
   /** The admin's device refused this device as not a member and its bucket key stopped working; it stopped syncing until it opens again. */
   likely_removed: boolean;

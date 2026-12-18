@@ -338,7 +338,7 @@ async fn linking_is_refused_before_any_code_when_the_person_has_five_devices() {
 
 /// `voucher`'s person links a new device in `dir`, which opens its
 /// reading store from the hand-over.
-async fn reading_device(
+pub(super) async fn reading_device(
     voucher: &Workspace,
     dir: &std::path::Path,
     bucket: &Bucket,

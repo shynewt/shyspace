@@ -2,13 +2,20 @@
 
 use std::{sync::Arc, time::Duration};
 
-use object_store::{RetryConfig, aws::AmazonS3Builder};
+use object_store::{RetryConfig, aws::AmazonS3Builder, memory::InMemory};
 use tokio::net::TcpSocket;
 
-use super::{linking::handed_over, support::*};
+use super::{
+    collaboration::GatedStore,
+    linking::{handed_over, reading_device},
+    support::*,
+};
 use crate::{
     Networking, Workspace,
+    ops::now_ms,
+    sync::Cadence,
     transport::bucket::{Bucket, read_only::ReadingConnector},
+    views::Change,
     workspace::JoinCancel,
 };
 
@@ -74,4 +81,152 @@ async fn a_reading_device_that_cant_reach_the_bucket_says_so_in_one_line() {
         reading.status().error.as_deref(),
         Some("can't reach the workspace's storage: Connection refused")
     );
+}
+
+fn fail_next_apply(member: &Workspace) {
+    member
+        .inner
+        .fail_next_apply
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// A run of failed passes is dated from its first to its latest: a screen
+/// can tell a lasting problem from a blip by how long the run spans, not by
+/// the last success, which may be hours old on a device left alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_of_failed_passes_is_dated_from_its_first_to_its_latest_until_one_succeeds() {
+    let (_root, _bucket, admin, bob) = admin_and_bob().await;
+    let general = channel_id(&admin, "general");
+    bob.send_message(&general, "kept back while the disk is full", None)
+        .unwrap();
+    bob.sync().await;
+    assert_eq!(admin.status().failing_since_ms, None);
+
+    let before = now_ms().unwrap();
+    fail_next_apply(&admin);
+    admin.sync().await;
+    let after = now_ms().unwrap();
+    let began = admin
+        .status()
+        .failing_since_ms
+        .expect("dated at the first failed pass");
+    assert!((before..=after).contains(&began));
+    assert_eq!(admin.status().last_failed_ms, Some(began));
+
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    fail_next_apply(&admin);
+    admin.sync().await;
+    assert!(admin.status().error.is_some(), "the second pass failed too");
+    assert_eq!(admin.status().failing_since_ms, Some(began));
+    let latest = admin
+        .status()
+        .last_failed_ms
+        .expect("dated at the latest failed pass");
+    assert!(latest > began);
+
+    admin.sync().await;
+    assert_eq!(admin.status().error, None);
+    assert_eq!(admin.status().failing_since_ms, None);
+    assert_eq!(admin.status().last_failed_ms, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reading_device_dates_a_run_of_failed_passes_until_one_succeeds() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let general = channel_id(&admin, "general");
+    let (_code, _linking, reading) = reading_device(&bob, &root.path().join("phone"), &bucket).await;
+    bob.send_message(&general, "kept back while the disk is full", None)
+        .unwrap();
+    bob.sync().await;
+
+    fail_next_apply(&reading);
+    reading.sync().await;
+    assert!(reading.status().error.is_some());
+    assert!(reading.status().failing_since_ms.is_some());
+    assert_eq!(reading.status().last_failed_ms, reading.status().failing_since_ms);
+
+    reading.sync().await;
+    assert_eq!(reading.status().error, None);
+    assert_eq!(reading.status().failing_since_ms, None);
+    assert_eq!(reading.status().last_failed_ms, None);
+}
+
+fn pretend_slept(member: &Workspace) {
+    member
+        .inner
+        .pretend_slept
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// A pass that failed just before the device slept and one that fails just
+/// after it wakes, often while the network is still coming back, aren't one
+/// run hours long: waking starts a new run. Its line stays until a pass
+/// says otherwise.
+#[tokio::test(flavor = "multi_thread")]
+async fn waking_from_sleep_starts_a_new_run_of_failed_passes() {
+    let store = Arc::new(GatedStore {
+        inner: InMemory::new(),
+        gate: tokio::sync::watch::Sender::new(false),
+    });
+    let bucket = Bucket::without_signing(store.clone());
+    let root = tempfile::tempdir().unwrap();
+    let admin = create_admin(&root.path().join("ada"), &bucket).await;
+    let bob = join(&admin, &root.path().join("bob"), &bucket, "Bob", false).await;
+    sync_all(&[&admin, &bob]).await;
+    bob.send_message(
+        &channel_id(&admin, "general"),
+        "kept back while the disk is full",
+        None,
+    )
+    .unwrap();
+    bob.sync().await;
+    // Checks at least five minutes apart: the pass after the first is the
+    // one waking asks for.
+    admin.set_cadence(Cadence::Background);
+    let mut changes = admin.subscribe();
+    fail_next_apply(&admin);
+    admin.go_online().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(30), next_pass(&mut changes))
+        .await
+        .expect("going online syncs at once");
+    let line = admin.status().error.expect("the pass before the sleep failed");
+    let failed_before_sleep = admin.status().last_failed_ms.expect("dated");
+    bob.send_message(&channel_id(&admin, "general"), "sent while Ada slept", None)
+        .unwrap();
+    bob.sync().await;
+
+    store.gate.send_replace(true);
+    pretend_slept(&admin);
+    admin.inner.wake.notify_one();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while store.gate.receiver_count() == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the pass after waking reads the bucket");
+    assert_eq!(admin.status().error.as_ref(), Some(&line));
+    assert_eq!(admin.status().failing_since_ms, None);
+    assert_eq!(admin.status().last_failed_ms, None);
+
+    fail_next_apply(&admin);
+    store.gate.send_replace(false);
+    tokio::time::timeout(Duration::from_secs(30), next_pass(&mut changes))
+        .await
+        .expect("the pass after waking ends");
+    let began = admin.status().failing_since_ms.expect("a new run");
+    assert!(began > failed_before_sleep);
+    assert_eq!(admin.status().last_failed_ms, Some(began));
+    assert_eq!(admin.status().error, Some(line));
+}
+
+/// Waits for the end of the next sync pass.
+async fn next_pass(changes: &mut tokio::sync::broadcast::Receiver<Change>) {
+    loop {
+        match changes.recv().await {
+            Ok(Change::Sync) => return,
+            Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => panic!("the workspace closed"),
+        }
+    }
 }

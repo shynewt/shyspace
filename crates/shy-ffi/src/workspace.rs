@@ -41,6 +41,11 @@ pub trait ChangeListener: Send + Sync {
 pub struct SyncProblems {
     /// Why the last sync failed.
     pub error: Option<String>,
+    /// When syncing started failing, in this run of failed passes.
+    pub failing_since_ms: Option<i64>,
+    /// When the latest pass of that run failed. A run that spans minutes is
+    /// a lasting problem; a single failure spans none.
+    pub last_failed_ms: Option<i64>,
     /// A teammate's newer app sent something this version can't read, or
     /// the admin's newer app made a change this one can't follow.
     pub needs_update: bool,
@@ -55,6 +60,8 @@ impl From<SyncStatus> for SyncProblems {
     fn from(status: SyncStatus) -> Self {
         Self {
             error: status.error,
+            failing_since_ms: status.failing_since_ms,
+            last_failed_ms: status.last_failed_ms,
             needs_update: status.needs_update,
             needs_update_from: status.needs_update_from,
             signed_as_this_device: status.signed_as_this_device,

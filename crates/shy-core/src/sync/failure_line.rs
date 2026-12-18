@@ -8,6 +8,7 @@ use object_store::client::HttpError;
 use tracing::warn;
 
 use crate::{
+    ops::now_ms,
     transport::{
         read_failures::status_of,
         server_text::{printable, xml_tag},
@@ -24,8 +25,9 @@ const MAX_CODE_CHARS: usize = 64;
 const ERROR_IN_A_SUCCESS: &str = "Server returned error response: ";
 
 impl Workspace {
-    /// Says a failed pass in the status by its first error, and when that
-    /// line changes, logs every error of the pass in full.
+    /// Says a failed pass in the status by its first error, dating it in
+    /// the run of failures, and when that line changes, logs every error of
+    /// the pass in full.
     pub(super) fn report_failure(&self, errors: &[anyhow::Error]) {
         let Some(first) = errors.first() else {
             return;
@@ -35,6 +37,10 @@ impl Workspace {
             let mut status = self.status_lock();
             let is_new = status.error.as_ref() != Some(&line);
             status.error = Some(line);
+            if let Ok(now) = now_ms() {
+                status.failing_since_ms = status.failing_since_ms.or(Some(now));
+                status.last_failed_ms = Some(now);
+            }
             is_new
         };
         if !is_new {
@@ -46,6 +52,15 @@ impl Workspace {
                 printable(&format!("{error:#}"), MAX_LOGGED_CHARS)
             );
         }
+    }
+
+    /// Starts a new run of failed passes, keeping the line until a pass
+    /// says otherwise: one failure before a sleep and one after it aren't
+    /// one lasting problem.
+    pub(super) fn start_new_failure_run(&self) {
+        let mut status = self.status_lock();
+        status.failing_since_ms = None;
+        status.last_failed_ms = None;
     }
 }
 

@@ -9,7 +9,14 @@ import org.junit.Test
 import uniffi.shy_ffi.SyncProblems
 
 class SyncLineTest {
-    private val syncing = SyncProblems(error = null, needsUpdate = false, needsUpdateFrom = emptyList(), signedAsThisDevice = false)
+    private val syncing = SyncProblems(
+        error = null,
+        failingSinceMs = null,
+        lastFailedMs = null,
+        needsUpdate = false,
+        needsUpdateFrom = emptyList(),
+        signedAsThisDevice = false,
+    )
 
     @Test
     fun aWorkspaceThatSyncsSaysNothing() {
@@ -66,6 +73,8 @@ class SyncLineTest {
     fun aRemovalHasItsOwnLineSoItHidesTheSyncLine() {
         val refused = SyncProblems(
             error = "The workspace admin's device no longer accepts this device. Most likely it was removed.",
+            failingSinceMs = 1_000,
+            lastFailedMs = 1_000,
             needsUpdate = true,
             needsUpdateFrom = emptyList(),
             signedAsThisDevice = true,
