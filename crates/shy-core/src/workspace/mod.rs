@@ -375,8 +375,12 @@ pub(crate) struct Inner {
     pub huddle_media: Option<Arc<dyn HuddleMedia>>,
     pub(crate) device_settings: Option<Arc<DeviceSettingsFile>>,
     pub events: broadcast::Sender<Change>,
-    /// Wakes the sync loop early: after a local write or a peer's nudge.
+    /// Wakes the sync loop early: after a local write or a peer's nudge,
+    /// or when asked for a pass (`check_now`), which also wakes a linking
+    /// device's wait to be added.
     pub wake: Notify,
+    /// How many loops run a pass when woken (`TakingWakes`): none offline.
+    pub wake_takers: Arc<std::sync::atomic::AtomicUsize>,
     pub sync_lock: tokio::sync::Mutex<()>,
     /// When the latest pass that caught up started, by this device's clock;
     /// in memory only.

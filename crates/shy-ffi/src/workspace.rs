@@ -265,6 +265,14 @@ impl ShyWorkspace {
         self.inner.status().into()
     }
 
+    /// Asks for a sync pass now, as Try again after a failure does: at once,
+    /// or right after the pass that's running. Its end is a `Change::Sync`.
+    /// False when nothing runs passes to take the ask (offline, or going
+    /// online failed), so no pass comes of it.
+    pub fn check_now(&self) -> bool {
+        self.inner.check_now()
+    }
+
     /// Marks `channel` read up to its newest message.
     pub async fn mark_channel_read(&self, channel: String) -> Result<(), ShyError> {
         let workspace = self.inner.clone();

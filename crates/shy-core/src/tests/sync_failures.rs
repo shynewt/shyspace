@@ -1,4 +1,4 @@
-//! What the sync status says when a pass fails.
+//! What the sync status says when a pass fails, and trying again.
 
 use std::{sync::Arc, time::Duration};
 
@@ -16,7 +16,7 @@ use crate::{
     sync::Cadence,
     transport::bucket::{Bucket, read_only::ReadingConnector},
     views::Change,
-    workspace::JoinCancel,
+    workspace::{JoinCancel, device_linking::ADDED_POLL},
 };
 
 /// The real S3 client, asking once at a local port that is bound but never
@@ -197,7 +197,7 @@ async fn waking_from_sleep_starts_a_new_run_of_failed_passes() {
 
     store.gate.send_replace(true);
     pretend_slept(&admin);
-    admin.inner.wake.notify_one();
+    assert!(admin.check_now());
     tokio::time::timeout(Duration::from_secs(30), async {
         while store.gate.receiver_count() == 0 {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -229,4 +229,118 @@ async fn next_pass(changes: &mut tokio::sync::broadcast::Receiver<Change>) {
             Err(tokio::sync::broadcast::error::RecvError::Closed) => panic!("the workspace closed"),
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn trying_again_starts_a_pass_without_waiting_for_the_next_check() {
+    let root = tempfile::tempdir().unwrap();
+    let bucket = memory_bucket();
+    let dir = root.path().join("ada");
+    drop(create_admin(&dir, &bucket).await);
+    let ada = Workspace::open_with(&data_dir(&dir), connector(&bucket), Networking::Offline)
+        .await
+        .unwrap();
+    // Checks at least five minutes apart: a pass soon after the first is
+    // the one asked for.
+    ada.set_cadence(Cadence::Background);
+    let mut changes = ada.subscribe();
+    ada.go_online().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(30), next_pass(&mut changes))
+        .await
+        .expect("going online syncs at once");
+
+    assert!(ada.check_now());
+
+    tokio::time::timeout(Duration::from_secs(30), next_pass(&mut changes))
+        .await
+        .expect("a pass soon after trying again");
+}
+
+/// Offline, or once the workspace closed, no loop runs a pass when asked,
+/// so trying again says so rather than wait for a pass that never comes.
+#[tokio::test(flavor = "multi_thread")]
+async fn trying_again_says_whether_a_loop_will_run_the_pass() {
+    let root = tempfile::tempdir().unwrap();
+    let bucket = memory_bucket();
+    let dir = root.path().join("ada");
+    drop(create_admin(&dir, &bucket).await);
+    let ada = Workspace::open_with(&data_dir(&dir), connector(&bucket), Networking::Offline)
+        .await
+        .unwrap();
+    assert!(!ada.check_now(), "offline");
+
+    ada.go_online().await.unwrap();
+    assert!(ada.check_now(), "online");
+
+    ada.shutdown().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while ada.check_now() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("closed");
+}
+
+/// The loop is in a pass, held reading the bucket, when Try again asks: the
+/// pass asked for comes right after it, not at the next check.
+#[tokio::test(flavor = "multi_thread")]
+async fn trying_again_during_a_pass_gets_the_pass_after_it() {
+    let store = Arc::new(GatedStore {
+        inner: InMemory::new(),
+        gate: tokio::sync::watch::Sender::new(false),
+    });
+    let bucket = Bucket::without_signing(store.clone());
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("ada");
+    drop(create_admin(&dir, &bucket).await);
+    let ada = Workspace::open_with(&data_dir(&dir), connector(&bucket), Networking::Offline)
+        .await
+        .unwrap();
+    ada.set_cadence(Cadence::Background);
+    let mut changes = ada.subscribe();
+    store.gate.send_replace(true);
+    ada.go_online().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while store.gate.receiver_count() == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the first pass reads the bucket");
+
+    assert!(ada.check_now());
+    store.gate.send_replace(false);
+
+    tokio::time::timeout(Duration::from_secs(30), next_pass(&mut changes))
+        .await
+        .expect("the held pass ends");
+    tokio::time::timeout(Duration::from_secs(30), next_pass(&mut changes))
+        .await
+        .expect("the pass asked for comes after it");
+}
+
+/// A linking device has no sync loop; its wait to be added runs its passes
+/// and takes Try again too.
+#[tokio::test(flavor = "multi_thread")]
+async fn trying_again_while_linking_wakes_the_wait_to_be_added() {
+    let (root, bucket, _admin, bob) = admin_and_bob().await;
+    let (_code, linking, reading) = reading_device(&bob, &root.path().join("phone"), &bucket).await;
+    assert!(!reading.check_now(), "nothing waits yet");
+    let mut changes = reading.subscribe();
+    let cancel = JoinCancel::new();
+
+    let waiting =
+        linking.wait_until_added_with(reading.clone(), &cancel, connector(&bucket), Networking::Offline);
+    let trying_again = async {
+        next_pass(&mut changes).await;
+        assert!(reading.check_now());
+        let asked = tokio::time::timeout(ADDED_POLL / 2, next_pass(&mut changes)).await;
+        cancel.cancel();
+        asked.expect("a pass well before the next poll");
+    };
+    let (stopped, ()) = tokio::join!(waiting, trying_again);
+
+    assert!(stopped.is_err(), "cancelled");
+    assert!(!reading.check_now(), "the wait ended");
 }

@@ -690,6 +690,7 @@ impl Workspace {
                 going_online: tokio::sync::Mutex::new(()),
                 events: broadcast::channel(1024).0,
                 wake: Notify::new(),
+                wake_takers: Arc::default(),
                 sync_lock: tokio::sync::Mutex::new(()),
                 caught_up_pass_started_ms: Mutex::new(None),
                 push_now: Notify::new(),

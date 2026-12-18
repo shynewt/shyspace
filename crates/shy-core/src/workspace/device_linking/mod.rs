@@ -28,6 +28,7 @@ use crate::{
         link_answers::{Reason, SignedOutcome, SignedWelcome},
     },
     ops::now_ms,
+    sync::TakingWakes,
     transport::{
         bucket::{Connector, read_only::ReadingConnector, s3_connector},
         presigned::PresignedMailbox,
@@ -35,7 +36,7 @@ use crate::{
 };
 
 const POLL: Duration = Duration::from_secs(2);
-const ADDED_POLL: Duration = Duration::from_secs(5);
+pub(crate) const ADDED_POLL: Duration = Duration::from_secs(5);
 const DID_NOT_FINISH: &str = "Linking didn't finish on this device. Link again from your other device.";
 const NOT_ADDED_IN_TIME: &str =
     "This device wasn't added within a week, so nothing was kept. Link again from your other device.";
@@ -499,6 +500,7 @@ impl<M: JoinMailbox> DeviceLinking<M> {
         let_go: impl FnOnce() + Send,
     ) -> Result<Workspace> {
         let mut cancelled = cancel.subscribe();
+        let _taking_wakes = TakingWakes::new(&reading);
         loop {
             reading.sync().await;
             match self.added_now(&reading).await {
@@ -520,7 +522,7 @@ impl<M: JoinMailbox> DeviceLinking<M> {
                     .wiped_after(anyhow::anyhow!(NOT_ADDED_IN_TIME), Some(reading))
                     .await;
             }
-            if is_cancelled_while_waiting(&mut cancelled, ADDED_POLL).await {
+            if is_cancelled_while_waiting_unless_asked(&reading, &mut cancelled).await {
                 let_go();
                 return self.wiped_after(anyhow!(STOPPED_HERE), Some(reading)).await;
             }
@@ -568,6 +570,21 @@ async fn is_cancelled_while_waiting(
     }
 }
 
+/// Waits [`ADDED_POLL`], or less if asked for a pass
+/// ([`Workspace::check_now`]) or cancelled meanwhile.
+async fn is_cancelled_while_waiting_unless_asked(
+    reading: &Workspace,
+    cancelled: &mut tokio::sync::watch::Receiver<bool>,
+) -> bool {
+    tokio::select! {
+        // A cancel that came with a wake must win, or the link waits out one
+        // more pass before it stops.
+        biased;
+        is_cancelled = is_cancelled_while_waiting(cancelled, ADDED_POLL) => is_cancelled,
+        () = reading.inner.wake.notified() => false,
+    }
+}
+
 fn link_of(code: &LinkCode) -> DeviceLink {
     DeviceLink {
         workspace_id: code.workspace_id.clone(),
@@ -575,5 +592,25 @@ fn link_of(code: &LinkCode) -> DeviceLink {
         admin_key_hash: code.admin_key_hash,
         admin_mls_key: code.admin_mls_key.clone(),
         person: code.person,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::support::{create_admin, memory_bucket};
+
+    /// Asked for a pass and cancelled at once, the wait ends as cancelled,
+    /// so a stopped link doesn't first wait out one more pass.
+    #[tokio::test]
+    async fn a_cancel_wins_over_a_pass_asked_for_at_the_same_time() {
+        let root = tempfile::tempdir().unwrap();
+        let reading = create_admin(&root.path().join("ada"), &memory_bucket()).await;
+        let (cancel, mut cancelled) = tokio::sync::watch::channel(false);
+        cancel.send_replace(true);
+        for _ in 0..20 {
+            reading.inner.wake.notify_one();
+            assert!(is_cancelled_while_waiting_unless_asked(&reading, &mut cancelled).await);
+        }
     }
 }

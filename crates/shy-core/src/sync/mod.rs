@@ -4,6 +4,7 @@
 
 pub(crate) mod alerts;
 mod check;
+mod check_now;
 mod failure_line;
 mod forks;
 mod gaps;
@@ -19,6 +20,7 @@ mod receive;
 pub(crate) mod relay;
 mod replicate;
 
+pub(crate) use check_now::TakingWakes;
 pub use heads::Hint;
 pub use relay::RelayState;
 
@@ -263,7 +265,9 @@ impl Workspace {
 
         let syncer = self.clone();
         let mut stopped = self.inner.stopped.subscribe();
+        let taking_wakes = TakingWakes::new(self);
         tokio::spawn(async move {
+            let _taking_wakes = taking_wakes;
             let mut last_announced: Option<tokio::time::Instant> = None;
             let mut pacing = Pacing::default();
             // A sweep at start: things may have moved while we were away.
