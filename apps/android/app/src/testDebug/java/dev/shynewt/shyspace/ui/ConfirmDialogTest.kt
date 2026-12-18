@@ -1,7 +1,5 @@
 package dev.shynewt.shyspace.ui
 
-import android.view.MotionEvent
-import androidx.activity.ComponentDialog
 import androidx.compose.material3.Text
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.semantics.Role
@@ -30,7 +28,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import org.robolectric.shadows.ShadowDialog
 
 private const val TITLE = "Delete Acme from this phone?"
 private const val BODY = "Only this phone's copy is deleted."
@@ -93,7 +90,7 @@ class ConfirmDialogTest {
     fun backChoosesTheWayOut() {
         show()
 
-        compose.runOnIdle { (ShadowDialog.getLatestDialog() as ComponentDialog).onBackPressedDispatcher.onBackPressed() }
+        compose.pressBackOnDialog()
 
         compose.runOnIdle { assertEquals(listOf("cancel"), chosen) }
     }
@@ -102,15 +99,7 @@ class ConfirmDialogTest {
     fun aTapBesideThePanelChoosesTheWayOut() {
         show()
 
-        compose.runOnIdle {
-            val dialog = ShadowDialog.getLatestDialog()
-            val besideThePanel = 2f to dialog.window!!.decorView.height / 2f
-            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
-                val event = MotionEvent.obtain(0L, 0L, action, besideThePanel.first, besideThePanel.second, 0)
-                dialog.dispatchTouchEvent(event)
-                event.recycle()
-            }
-        }
+        compose.tapBesideDialog()
 
         compose.runOnIdle { assertEquals(listOf("cancel"), chosen) }
     }

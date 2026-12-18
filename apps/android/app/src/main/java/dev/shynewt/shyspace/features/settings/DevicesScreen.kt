@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
@@ -17,7 +16,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -25,7 +23,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -36,6 +33,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.shynewt.shyspace.R
+import dev.shynewt.shyspace.ui.ConfirmDialog
+import dev.shynewt.shyspace.ui.ConfirmTone
+import dev.shynewt.shyspace.ui.OtherChoice
 import dev.shynewt.shyspace.ui.theme.LocalShyColors
 import java.time.Instant
 import java.time.ZoneId
@@ -160,31 +160,21 @@ private fun RemoveDeviceDialog(
     onRemoveWithItsLinks: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val colors = LocalShyColors.current.palette
     val title = if (device.isThisDevice) stringResource(R.string.remove_this_phone_title) else stringResource(R.string.remove_device_title, deviceName(device))
     val linkedNames = linked.map { deviceName(it) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(stringResource(if (device.isLinking) R.string.remove_linking_device_detail else R.string.remove_device_detail))
-                if (device.hasNoActivitySeen) Text(stringResource(R.string.device_not_seen), color = colors.textMuted)
-                if (linkedNames.isNotEmpty()) Text(stringResource(R.string.device_linked_these, linkedNames.joinToString(", ")))
-            }
-        },
-        confirmButton = {
-            Column(horizontalAlignment = Alignment.End) {
-                TextButton(onClick = onRemove) {
-                    Text(stringResource(if (linkedNames.isEmpty()) R.string.remove else R.string.remove_this_one), color = colors.dangerText)
-                }
-                if (linkedNames.isNotEmpty()) {
-                    TextButton(onClick = onRemoveWithItsLinks) { Text(stringResource(R.string.remove_with_its_links)) }
-                }
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
-    )
+    ConfirmDialog(
+        title = title,
+        confirmLabel = stringResource(if (linkedNames.isEmpty()) R.string.remove else R.string.remove_this_one),
+        onConfirm = onRemove,
+        cancelLabel = stringResource(R.string.cancel),
+        onCancel = onDismiss,
+        tone = ConfirmTone.DANGER,
+        other = if (linkedNames.isEmpty()) null else OtherChoice(stringResource(R.string.remove_with_its_links), onRemoveWithItsLinks),
+    ) {
+        Text(stringResource(if (device.isLinking) R.string.remove_linking_device_detail else R.string.remove_device_detail))
+        if (device.hasNoActivitySeen) Text(stringResource(R.string.device_not_seen))
+        if (linkedNames.isNotEmpty()) Text(stringResource(R.string.device_linked_these, linkedNames.joinToString(", ")))
+    }
 }
 
 /** A device as your own screens name it: "This phone", or "Mac, linked 3 Dec". */

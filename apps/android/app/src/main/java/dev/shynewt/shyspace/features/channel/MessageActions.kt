@@ -17,14 +17,11 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,6 +37,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.shynewt.shyspace.R
+import dev.shynewt.shyspace.ui.ConfirmDialog
+import dev.shynewt.shyspace.ui.ConfirmTone
 import dev.shynewt.shyspace.ui.theme.LocalShyColors
 import uniffi.shy_core.Message
 
@@ -130,31 +129,17 @@ private fun Action(icon: Int, label: Int, tint: Color = Color.Unspecified, onCli
 /** Asks before deleting [message], quoting it as [shownText], as the desktop does. */
 @Composable
 fun ConfirmDelete(message: Message, shownText: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
-    val colors = LocalShyColors.current.palette
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.delete_message_title)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    stringResource(
-                        if (message.files.isEmpty()) R.string.delete_message_detail else R.string.delete_message_with_files_detail,
-                    ),
-                )
-                Text(
-                    shownText,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.textMuted,
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onConfirm) { Text(stringResource(R.string.delete_message), color = colors.dangerText) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
-    )
+    ConfirmDialog(
+        title = stringResource(R.string.delete_message_title),
+        confirmLabel = stringResource(R.string.delete_message),
+        onConfirm = onConfirm,
+        cancelLabel = stringResource(R.string.cancel),
+        onCancel = onDismiss,
+        tone = ConfirmTone.DANGER,
+    ) {
+        Text(stringResource(if (message.files.isEmpty()) R.string.delete_message_detail else R.string.delete_message_with_files_detail))
+        Text(shownText, maxLines = 3, overflow = TextOverflow.Ellipsis, color = LocalShyColors.current.palette.text)
+    }
 }
 
 /**

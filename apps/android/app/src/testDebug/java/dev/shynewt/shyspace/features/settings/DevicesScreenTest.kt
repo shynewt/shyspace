@@ -1,10 +1,19 @@
 package dev.shynewt.shyspace.features.settings
 
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isFocused
+import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import dev.shynewt.shyspace.ui.pressBackOnDialog
+import dev.shynewt.shyspace.ui.tapBesideDialog
 import dev.shynewt.shyspace.ui.theme.ShyTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -52,6 +61,21 @@ class DevicesScreenTest {
 
         assertEquals(listOf("tablet"), removed)
         compose.onNodeWithText("Once your workspace confirms", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun theRemoveQuestionIsADialogThatBackAndATapBesideItClose() {
+        show(DevicesState(devices = listOf(thisPhone, tablet), isLoading = false))
+
+        for (leave in listOf({ compose.pressBackOnDialog() }, { compose.tapBesideDialog() })) {
+            compose.onNodeWithContentDescription("Remove Android", substring = true).performClick()
+            compose.onNode(isHeading() and hasAnyAncestor(isDialog())).assert(hasText("Remove", substring = true))
+            compose.onAllNodes(isFocused() and hasAnyAncestor(isDialog())).assertCountEquals(0)
+            leave()
+            compose.onNodeWithText("Once your workspace confirms", substring = true).assertDoesNotExist()
+        }
+
+        assertEquals(emptyList<String>(), removed)
     }
 
     @Test

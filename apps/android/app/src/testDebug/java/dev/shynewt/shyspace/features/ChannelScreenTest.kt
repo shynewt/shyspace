@@ -6,6 +6,12 @@ import kotlinx.coroutines.CompletableDeferred
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.hasText
+import dev.shynewt.shyspace.ui.tapBesideDialog
+import dev.shynewt.shyspace.ui.pressBackOnDialog
+import androidx.compose.ui.test.isHeading
+import androidx.compose.ui.test.isFocused
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -495,6 +501,22 @@ class ChannelScreenTest {
 
         compose.onAllNodesWithText("bold plan").assertCountEquals(2)
         compose.onNodeWithText("**bold** plan").assertDoesNotExist()
+    }
+
+    @Test
+    fun theDeleteQuestionIsADialogThatBackAndATapBesideItCancel() {
+        showAsking(mine("1", "oops"))
+
+        for (leave in listOf({ compose.pressBackOnDialog() }, { compose.tapBesideDialog() })) {
+            compose.onNodeWithText("oops").performTouchInput { longClick() }
+            compose.onNodeWithText("Delete").performClick()
+            compose.onNode(hasText("Delete this message?") and hasAnyAncestor(isDialog())).assert(isHeading())
+            compose.onAllNodes(isFocused() and hasAnyAncestor(isDialog())).assertCountEquals(0)
+            leave()
+            compose.onNodeWithText("Delete this message?").assertDoesNotExist()
+        }
+
+        assertEquals(emptyList<String>(), asked)
     }
 
     @Test

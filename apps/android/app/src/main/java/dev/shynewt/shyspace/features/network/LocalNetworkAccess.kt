@@ -10,9 +10,7 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -23,6 +21,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.core.content.ContextCompat
 import dev.shynewt.shyspace.R
+import dev.shynewt.shyspace.ui.ConfirmDialog
+import dev.shynewt.shyspace.ui.ConfirmTone
 import kotlinx.coroutines.CompletableDeferred
 
 /** Asks for the local network permission when something needs it, saying why before Android asks. */
@@ -94,22 +94,24 @@ fun rememberLocalNetworkAccess(): LocalNetworkAccess {
 
 @Composable
 internal fun LocalNetworkReason(onContinue: () -> Unit, onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.local_network_title)) },
-        text = { Text(stringResource(R.string.local_network_reason)) },
-        confirmButton = { TextButton(onClick = onContinue) { Text(stringResource(R.string.continue_action)) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.not_now)) } },
-    )
+    ConfirmDialog(
+        title = stringResource(R.string.local_network_title),
+        confirmLabel = stringResource(R.string.continue_action),
+        onConfirm = onContinue,
+        cancelLabel = stringResource(R.string.not_now),
+        onCancel = onDismiss,
+        tone = ConfirmTone.PLAIN,
+    ) { Text(stringResource(R.string.local_network_reason)) }
 }
 
 @Composable
-private fun LocalNetworkRefused(onOpenSettings: () -> Unit, onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.local_network_refused_title)) },
-        text = { Text(stringResource(R.string.local_network_refused)) },
-        confirmButton = { TextButton(onClick = onOpenSettings) { Text(stringResource(R.string.open_settings)) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) } },
-    )
+internal fun LocalNetworkRefused(onOpenSettings: () -> Unit, onDismiss: () -> Unit) {
+    ConfirmDialog(
+        title = stringResource(R.string.local_network_refused_title),
+        confirmLabel = stringResource(R.string.open_settings),
+        onConfirm = onOpenSettings,
+        cancelLabel = stringResource(R.string.close),
+        onCancel = onDismiss,
+        tone = ConfirmTone.PLAIN,
+    ) { Text(stringResource(R.string.local_network_refused)) }
 }
