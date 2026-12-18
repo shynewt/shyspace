@@ -38,8 +38,12 @@ import dev.shynewt.shyspace.ui.BadgeTone
 import dev.shynewt.shyspace.ui.CountBadge
 import dev.shynewt.shyspace.ui.DayDivider
 import dev.shynewt.shyspace.ui.SectionLabel
+import dev.shynewt.shyspace.ui.ConfirmDialog
+import dev.shynewt.shyspace.ui.ConfirmDialogContent
+import dev.shynewt.shyspace.ui.ConfirmTone
 import dev.shynewt.shyspace.ui.NoticeAction
 import dev.shynewt.shyspace.ui.NoticeIconAction
+import dev.shynewt.shyspace.ui.OtherChoice
 import dev.shynewt.shyspace.ui.NoticeCard
 import dev.shynewt.shyspace.ui.NoticeTone
 import androidx.compose.foundation.layout.Arrangement
@@ -434,6 +438,59 @@ class ScreenImages {
                     NoticeAction("Get them sooner", onClick = {})
                 },
             )
+        }
+    }
+
+    /** The confirm dialog's panel in its tones. */
+    @Test
+    fun galleryDialogs() = capture("gallery-dialogs") {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize().background(LocalShyColors.current.palette.bg).padding(vertical = 16.dp),
+        ) {
+            SectionLabel("ConfirmDialog: DANGER", Modifier.padding(horizontal = 16.dp))
+            ConfirmDialogContent(
+                title = "Delete this message?",
+                confirmLabel = "Delete message",
+                onConfirm = {},
+                cancelLabel = "Cancel",
+                onCancel = {},
+                tone = ConfirmTone.DANGER,
+                modifier = Modifier.padding(horizontal = 24.dp),
+            ) {
+                Text("It disappears for everyone, along with its reactions. This can't be undone.")
+            }
+            SectionLabel("ConfirmDialog: PLAIN", Modifier.padding(horizontal = 16.dp))
+            ConfirmDialogContent(
+                title = "Reach your network?",
+                confirmLabel = "Continue",
+                onConfirm = {},
+                cancelLabel = "Not now",
+                onCancel = {},
+                tone = ConfirmTone.PLAIN,
+                modifier = Modifier.padding(horizontal = 24.dp),
+            ) {
+                Text(
+                    "This bucket is on your local network. Android calls this access \"Nearby devices\"; shyspace uses it only to " +
+                        "connect to your bucket and to your devices on the same network.",
+                )
+            }
+        }
+    }
+
+    /** The confirm dialog in its window, with another choice. */
+    @Test
+    fun galleryDialogWindow() = capture("gallery-dialog-window") {
+        ConfirmDialog(
+            title = "Remove “Pixel 8”?",
+            confirmLabel = "Remove this one",
+            onConfirm = {},
+            cancelLabel = "Cancel",
+            onCancel = {},
+            tone = ConfirmTone.DANGER,
+            other = OtherChoice("Also remove the devices it linked") {},
+        ) {
+            Text("Once your workspace confirms, it stops getting messages and can't send as you.")
         }
     }
 
