@@ -327,7 +327,15 @@ class ScreenImages {
             onOpenDevices = {},
             bottomBar = { MainTabBar(MainTab.YOU, activityCount = 0, onSelect = {}) },
             notifications = {
-                NotificationsSection(PushStatus.CHECKS_ONLY, onGetNtfy = {}, onOpenSettings = {}, hidesText = false, onHidesTextChange = {})
+                NotificationsSection(
+                    PushStatus.CHECKS_ONLY,
+                    onGetNtfy = {},
+                    onOpenSettings = {},
+                    hidesText = false,
+                    onHidesTextChange = {},
+                    isExemptFromBatteryOptimization = false,
+                    onGetSooner = {},
+                )
             },
         )
     }

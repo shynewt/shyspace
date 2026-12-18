@@ -214,6 +214,8 @@
     <string name="notifications">Notifications</string>
     <string name="notifications_working">Notifications usually arrive within seconds.</string>
     <string name="notifications_by_checks">Notifications can be hours late while your phone is idle.</string>
+    <string name="notifications_by_exempt_checks">Notifications arrive within about 15 minutes.</string>
+    <string name="get_them_sooner">Get them sooner</string>
     <string name="notifications_being_added">Notifications start once this phone is fully added to the workspace.</string>
     <string name="notifications_off">Notifications are off for shyspace in Android settings.</string>
     <string name="get_ntfy_title">Get notified right away</string>

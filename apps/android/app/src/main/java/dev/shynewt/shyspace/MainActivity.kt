@@ -15,6 +15,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import dev.shynewt.shyspace.features.notices.NoticeScreens
+import dev.shynewt.shyspace.features.notices.askForBatteryExemption
 import dev.shynewt.shyspace.features.notices.openNotificationSettings
 import dev.shynewt.shyspace.features.notices.openNtfyInstall
 import dev.shynewt.shyspace.features.settings.HideScreenContent
@@ -48,6 +49,7 @@ class MainActivity : ComponentActivity() {
             onPutNtfyCardAway = { app.background.launch { app.noticeSettings.putNtfyCardAway() } },
             onGetNtfy = { openNtfyInstall(this) },
             onOpenNotificationSettings = { openNotificationSettings(this) },
+            onGetSooner = { askForBatteryExemption(this) },
             onWorkspacesChanged = app::refreshNotices,
             opening = opening,
             onOpeningHandled = { opening.value = null },

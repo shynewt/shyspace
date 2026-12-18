@@ -27,6 +27,8 @@ class NotificationsSectionTest {
         onOpenSettings: () -> Unit = {},
         hidesText: Boolean = false,
         onHidesTextChange: (Boolean) -> Unit = {},
+        isExemptFromBatteryOptimization: Boolean = false,
+        onGetSooner: () -> Unit = {},
     ) = compose.setContent {
         ShyTheme(isDark = false) {
             Column {
@@ -36,6 +38,8 @@ class NotificationsSectionTest {
                     onOpenSettings = onOpenSettings,
                     hidesText = hidesText,
                     onHidesTextChange = onHidesTextChange,
+                    isExemptFromBatteryOptimization = isExemptFromBatteryOptimization,
+                    onGetSooner = onGetSooner,
                 )
             }
         }
@@ -78,6 +82,45 @@ class NotificationsSectionTest {
 
         compose.onNodeWithText("Notifications can be hours late while your phone is idle.").assertExists()
         compose.onNodeWithText("Get ntfy").assertDoesNotExist()
+    }
+
+    @Test
+    fun withOnlyChecksItOffersToGetThemSooner() = assertOffersToGetThemSooner(PushStatus.CHECKS_ONLY)
+
+    @Test
+    fun withNoWayToPushItOffersToGetThemSoonerToo() = assertOffersToGetThemSooner(PushStatus.NO_WAY_TO_PUSH)
+
+    private fun assertOffersToGetThemSooner(status: PushStatus) {
+        var asked = 0
+        section(status, onGetSooner = { asked++ })
+
+        compose.onNodeWithText("Notifications can be hours late while your phone is idle.").assertExists()
+        compose.onNodeWithText("Get them sooner").performClick()
+
+        assertEquals(1, asked)
+    }
+
+    @Test
+    fun onceLeftOutOfBatteryOptimizationTheLineSaysAbout15MinutesAndOffersNothingMore() =
+        assertSaysAbout15MinutesOnceExempt(PushStatus.CHECKS_ONLY)
+
+    @Test
+    fun withNoWayToPushOnceLeftOutTheLineSaysAbout15MinutesToo() =
+        assertSaysAbout15MinutesOnceExempt(PushStatus.NO_WAY_TO_PUSH)
+
+    private fun assertSaysAbout15MinutesOnceExempt(status: PushStatus) {
+        section(status, isExemptFromBatteryOptimization = true)
+
+        compose.onNodeWithText("Notifications arrive within about 15 minutes.").assertExists()
+        compose.onNodeWithText("Notifications can be hours late while your phone is idle.").assertDoesNotExist()
+        compose.onNodeWithText("Get them sooner").assertDoesNotExist()
+    }
+
+    @Test
+    fun withPushWorkingThereIsNothingToGetSooner() {
+        section(PushStatus.WORKING)
+
+        compose.onNodeWithText("Get them sooner").assertDoesNotExist()
     }
 
     @Test

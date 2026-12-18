@@ -13,6 +13,9 @@
     <!-- Android 10 and 11 run the work a push starts as a short foreground service. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Asked only from You › Notifications ("Get them sooner") while notifications come by background checks alone:
+         without push, Doze holds the check back for hours unless the app is left out of battery optimization. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <application
         android:name=".ShyspaceApplication"

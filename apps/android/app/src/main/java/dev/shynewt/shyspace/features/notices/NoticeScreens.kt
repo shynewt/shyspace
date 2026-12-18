@@ -13,6 +13,8 @@ class NoticeScreens(
     val onPutNtfyCardAway: () -> Unit,
     val onGetNtfy: () -> Unit,
     val onOpenNotificationSettings: () -> Unit,
+    /** Asks Android to leave the app out of battery optimization, so the background check isn't held back. */
+    val onGetSooner: () -> Unit,
     /** A workspace was added or linked: register it now rather than at the next start. */
     val onWorkspacesChanged: () -> Unit,
     /** The conversation a tapped notification asked to open, until it is opened. */

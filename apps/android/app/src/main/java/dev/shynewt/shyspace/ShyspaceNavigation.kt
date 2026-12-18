@@ -45,6 +45,7 @@ import dev.shynewt.shyspace.features.settings.YouScreen
 import dev.shynewt.shyspace.features.notices.GetNtfyCard
 import dev.shynewt.shyspace.features.notices.NoticeScreens
 import dev.shynewt.shyspace.features.notices.NotificationsSection
+import dev.shynewt.shyspace.features.notices.rememberIsExemptFromBatteryOptimization
 import dev.shynewt.shyspace.notices.PushStatus
 import androidx.navigation3.ui.NavDisplay.popTransitionSpec
 import androidx.navigation3.ui.NavDisplay.predictivePopTransitionSpec
@@ -295,6 +296,8 @@ fun ShyspaceNavigation(core: ShyCore, settings: AppSettings, linkKeeper: LinkKee
                                     onOpenSettings = notices.onOpenNotificationSettings,
                                     hidesText = hidesNotificationText,
                                     onHidesTextChange = settings::setHidesNotificationText,
+                                    isExemptFromBatteryOptimization = rememberIsExemptFromBatteryOptimization(),
+                                    onGetSooner = notices.onGetSooner,
                                 )
                             }
                         },

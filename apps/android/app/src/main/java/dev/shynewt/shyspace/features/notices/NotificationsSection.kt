@@ -35,8 +35,9 @@ import dev.shynewt.shyspace.ui.SectionLabel
 import dev.shynewt.shyspace.ui.theme.LocalShyColors
 
 /**
- * You › Notifications: how notices reach this phone, the one step that helps when they can't, and
- * whether notifications leave out what messages say.
+ * You › Notifications: how notices reach this phone, the steps that help when they can't (Get them sooner, while
+ * battery optimization holds the background check back, and ntfy), and whether notifications leave out what messages
+ * say.
  */
 @Composable
 fun NotificationsSection(
@@ -45,14 +46,18 @@ fun NotificationsSection(
     onOpenSettings: () -> Unit,
     hidesText: Boolean,
     onHidesTextChange: (Boolean) -> Unit,
+    isExemptFromBatteryOptimization: Boolean,
+    onGetSooner: () -> Unit,
 ) {
+    val isByChecks = status == PushStatus.NO_WAY_TO_PUSH || status == PushStatus.CHECKS_ONLY
     SectionLabel(stringResource(R.string.notifications), modifier = Modifier.padding(start = 16.dp))
     Text(
         stringResource(
             when (status) {
                 PushStatus.OFF -> R.string.notifications_off
                 PushStatus.BEING_ADDED -> R.string.notifications_being_added
-                PushStatus.NO_WAY_TO_PUSH, PushStatus.CHECKS_ONLY -> R.string.notifications_by_checks
+                PushStatus.NO_WAY_TO_PUSH, PushStatus.CHECKS_ONLY ->
+                    if (isExemptFromBatteryOptimization) R.string.notifications_by_exempt_checks else R.string.notifications_by_checks
                 PushStatus.WORKING -> R.string.notifications_working
             },
         ),
@@ -60,13 +65,17 @@ fun NotificationsSection(
         color = LocalShyColors.current.palette.textMuted,
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
     )
-    when (status) {
-        PushStatus.OFF -> OutlinedButton(onClick = onOpenSettings, modifier = Modifier.padding(horizontal = 16.dp)) {
+    if (status == PushStatus.OFF) {
+        OutlinedButton(onClick = onOpenSettings, modifier = Modifier.padding(horizontal = 16.dp)) {
             Text(stringResource(R.string.open_settings))
         }
-        PushStatus.NO_WAY_TO_PUSH -> GetNtfyCard(onGetNtfy = onGetNtfy, onNotNow = null)
-        PushStatus.BEING_ADDED, PushStatus.WORKING, PushStatus.CHECKS_ONLY -> Unit
     }
+    if (isByChecks && !isExemptFromBatteryOptimization) {
+        OutlinedButton(onClick = onGetSooner, modifier = Modifier.padding(horizontal = 16.dp)) {
+            Text(stringResource(R.string.get_them_sooner))
+        }
+    }
+    if (status == PushStatus.NO_WAY_TO_PUSH) GetNtfyCard(onGetNtfy = onGetNtfy, onNotNow = null)
     // A setting, not a selection: only the switch shows its state, so the card stays plain.
     SegmentedListItem(
         shapes = ListItemDefaults.segmentedShapes(index = 0, count = 1),
