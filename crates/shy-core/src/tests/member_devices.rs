@@ -1,7 +1,8 @@
-//! The admin's view of a member's devices, and removing one of them.
+//! The admin's view of a member's devices, removing one of them, and
+//! what a removed device knows of whose removal it followed.
 
 use super::support::*;
-use crate::{Workspace, views::member_id};
+use crate::{Networking, Workspace, views::member_id};
 
 fn ids_of(admin: &Workspace, member: &Workspace) -> Vec<String> {
     admin
@@ -109,4 +110,64 @@ async fn the_admins_own_devices_are_not_listed_as_a_members() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_removed_alone_knows_its_person_is_still_in() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
+    sync_all(&[&admin, &bob, &phone]).await;
+    assert!(!phone.is_only_this_device_removed().unwrap(), "not removed yet");
+
+    admin.remove_member_device(&phone.my_device_id()).await.unwrap();
+    phone.sync().await;
+
+    assert!(phone.status().removed);
+    assert!(phone.is_only_this_device_removed().unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_removed_with_its_person_knows_they_were_removed() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
+    sync_all(&[&admin, &bob, &phone]).await;
+
+    admin.remove_member(&bob.my_id()).await.unwrap();
+    phone.sync().await;
+
+    assert!(phone.status().removed);
+    assert!(!phone.is_only_this_device_removed().unwrap());
+}
+
+async fn reopened(dir: &std::path::Path, bucket: &crate::transport::bucket::Bucket) -> Workspace {
+    Workspace::open_with(&data_dir(dir), connector(bucket), Networking::Offline)
+        .await
+        .unwrap()
+}
+
+/// The phone went alone, then Bob with his tablet: each still says whose
+/// removal it followed once it opens again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_device_still_knows_whose_removal_it_was_once_reopened() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let (phone_dir, tablet_dir) = (root.path().join("phone"), root.path().join("tablet"));
+    let phone = link_device(&admin, &bob, &phone_dir, &bucket).await;
+    let tablet = link_device(&admin, &bob, &tablet_dir, &bucket).await;
+    sync_all(&[&admin, &bob, &phone, &tablet]).await;
+    admin.remove_member_device(&phone.my_device_id()).await.unwrap();
+    phone.sync().await;
+    admin.remove_member(&bob.my_id()).await.unwrap();
+    tablet.sync().await;
+
+    for device in [phone, tablet] {
+        device.shutdown().await.unwrap();
+    }
+    let (phone, tablet) = (
+        reopened(&phone_dir, &bucket).await,
+        reopened(&tablet_dir, &bucket).await,
+    );
+
+    assert!(phone.status().removed && tablet.status().removed);
+    assert!(phone.is_only_this_device_removed().unwrap());
+    assert!(!tablet.is_only_this_device_removed().unwrap());
 }

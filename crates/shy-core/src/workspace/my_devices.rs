@@ -1,5 +1,5 @@
-//! Your own devices: the list Settings › Devices shows, and asking the
-//! admin's app to remove some of them.
+//! Your own devices: the list Settings › Devices shows, asking the admin's
+//! app to remove some of them, and whether this one was removed alone.
 
 use anyhow::{Result, anyhow, bail, ensure};
 use iroh::PublicKey;
@@ -20,6 +20,27 @@ const KEEP_ONE: &str = "Keep at least one of your devices.";
 const ALREADY_REMOVING: &str = "Removing already. It finishes when your workspace confirms.";
 
 impl Workspace {
+    /// Whether this device followed its own removal while its person stayed
+    /// in: the members that removal left still hold one of the person's
+    /// devices that was never removed. A device counts as theirs only by a
+    /// certificate from one of their own devices, so the admin can't make a
+    /// removed person look present by vouching for a device as theirs. A
+    /// removed key let back in by the same commit still looks present (only
+    /// an admin's app skipping its checks does that), which gets the words
+    /// wrong, not the removal. It says what was true at that removal:
+    /// a removed device follows nothing later. False while this device is
+    /// in, and when it can't tell, as when it was turned away without
+    /// following its removal.
+    pub fn is_only_this_device_removed(&self) -> Result<bool> {
+        if !self.status().removed {
+            return Ok(false);
+        }
+        let state = self.state();
+        // The group stops at the removal, so its members are as it left them.
+        let left = state.mls.members()?;
+        Ok(state.store.current_people(&left)?.contains(&self.my_person()))
+    }
+
     /// Your devices that are in the workspace, this one first, then those
     /// one of your devices confirmed that the admin's app hasn't added yet.
     pub fn my_devices(&self) -> Result<Vec<DeviceInfo>> {

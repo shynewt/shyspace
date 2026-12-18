@@ -348,6 +348,22 @@ async fn a_device_refused_by_the_bucket_and_the_admin_is_likely_removed() {
     assert!(!carol.status().likely_removed, "it tries again once it opens");
 }
 
+/// A device that never followed its removal can't tell whether it went
+/// alone or with its person, so it never says it went alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_likely_removed_device_never_says_it_was_removed_alone() {
+    let provider = Provider::new();
+    let (_root, admin, bob, carol) = carol_removed_while_away(&provider).await;
+
+    carol
+        .recover_storage_key(&Peers::new(&carol, &[&admin, &bob]))
+        .await
+        .unwrap();
+
+    assert!(carol.status().likely_removed);
+    assert!(!carol.is_only_this_device_removed().unwrap());
+}
+
 /// A device that may have been removed refuses new changes, saying why, and
 /// stores nothing: it stopped syncing, so they would wait unseen, and never
 /// go up if it was removed.

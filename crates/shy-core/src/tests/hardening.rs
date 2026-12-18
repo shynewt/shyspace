@@ -11054,6 +11054,36 @@ async fn a_certificate_from_a_voucher_removed_in_the_same_commit_counts_for_nobo
     }
 }
 
+/// A removed device says its person is still in only if the members its
+/// removal left hold one of that person's devices, and a device counts as
+/// theirs only by a certificate from one of their own devices. So a
+/// stranger a dishonest admin added while Bob's phone was still in, vouched
+/// for as Bob's, can't make the admin's later commit removing Bob's own
+/// devices look to the phone like its removal alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_the_admin_claims_is_yours_cant_make_your_removal_look_like_your_phones() {
+    let (root, bucket, admin, bob) = admin_and_bob().await;
+    let phone = link_device(&admin, &bob, &root.path().join("phone"), &bucket).await;
+    sync_all(&[&admin, &bob, &phone]).await;
+    let stranger = SecretKey::generate();
+    let forged = device_certificate(&admin.inner.identity, &bob.me(), &stranger, epoch_of(&admin));
+    let (from_epoch, signed) = stage_devices_change_unchecked(
+        &admin,
+        &[(&stranger, &root.path().join("stranger"))],
+        &[],
+        &[forged],
+    );
+    followed(&bucket, &[&bob, &phone], from_epoch, signed).await;
+
+    let (from_epoch, signed) = stage_devices_change_unchecked(&admin, &[], &[bob.me(), phone.me()], &[]);
+    bucket.put_commit(from_epoch, signed).await.unwrap();
+    phone.sync().await;
+
+    assert!(phone.status().removed);
+    assert!(phone.state().mls.members().unwrap().contains(&stranger.public()));
+    assert!(!phone.is_only_this_device_removed().unwrap());
+}
+
 /// Covers a voucher added by the same commit and a device hidden beside a
 /// newcomer: a commit that adds two leaves counts no certificate at all.
 #[tokio::test(flavor = "multi_thread")]
