@@ -4,6 +4,7 @@ import { api, type WorkspaceBadge, type WorkspaceItem } from "../../lib/api";
 import { useWorkspaceIcon } from "../../lib/files";
 import { shortcutKeys } from "../../lib/shortcuts";
 import { reportError } from "../../lib/toast";
+import type { DeviceRemoval } from "../../lib/workspace";
 import {
   Avatar,
   ConfirmDialog,
@@ -24,8 +25,8 @@ import { useWorkspaces } from "./Workspaces";
  * a warning sign if one won't open.
  * Ctrl/⌘+1…9 picks one by place; a right-click mutes, reads, moves or leaves.
  */
-export function WorkspaceRail() {
-  const { workspaces, badges, add } = useWorkspaces();
+export function WorkspaceRail({ shownRemoval }: { shownRemoval: DeviceRemoval | null }) {
+  const { workspaces, badges, shownId, add } = useWorkspaces();
   const [leaving, setLeaving] = useState<WorkspaceItem | null>(null);
   return (
     <nav aria-label="Workspaces" className="flex w-rail shrink-0 flex-col items-center gap-2 border-r border-line py-3">
@@ -40,7 +41,11 @@ export function WorkspaceRail() {
         />
       ))}
       <IconButton label="Add a workspace" icon={<Plus size={16} />} onClick={add} className="mt-1" />
-      <LeaveWorkspaceDialog workspace={leaving} onClose={() => setLeaving(null)} />
+      <LeaveWorkspaceDialog
+        workspace={leaving}
+        removal={leaving?.workspace_id === shownId ? shownRemoval : null}
+        onClose={() => setLeaving(null)}
+      />
     </nav>
   );
 }
@@ -163,15 +168,30 @@ function RailItem({
   );
 }
 
-/** Asks before deleting a workspace from this device, saying what goes. */
-export function LeaveWorkspaceDialog({ workspace, onClose }: { workspace: WorkspaceItem | null; onClose: () => void }) {
+/**
+ * Asks before deleting a workspace from this device, saying what goes and the way back: linking this device again
+ * after it alone was removed, a new invite otherwise.
+ */
+export function LeaveWorkspaceDialog({
+  workspace,
+  removal,
+  onClose,
+}: {
+  workspace: WorkspaceItem | null;
+  removal: DeviceRemoval | null;
+  onClose: () => void;
+}) {
   const { leave } = useWorkspaces();
+  const wayBack =
+    removal === "device_removed"
+      ? "To use it here again, link this device again from your other device."
+      : "To come back, you'll need a new invite.";
   return (
     <ConfirmDialog
       open={workspace !== null}
       onOpenChange={(open) => !open && onClose()}
       title={`Leave ${workspace?.name ?? "this workspace"}?`}
-      description="This device stops syncing it, and its messages, pages and files are removed from this device. To come back, you'll need a new invite."
+      description={`This device stops syncing it, and its messages, pages and files are removed from this device. ${wayBack}`}
       confirmLabel="Leave workspace"
       onConfirm={async () => {
         if (workspace) await leave(workspace.workspace_id);

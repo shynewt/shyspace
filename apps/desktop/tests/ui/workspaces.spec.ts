@@ -119,6 +119,10 @@ test("a removed member can keep reading, then leave and join again with a new in
 
   await notice.getByRole("button", { name: "Keep reading" }).click();
   await expect(notice).toBeHidden();
+  await page.getByText("Removed", { exact: true }).hover();
+  await expect(page.getByRole("tooltip")).toHaveText(
+    "You were removed from this workspace. This device keeps what it had and no longer syncs it.",
+  );
   await expect(workspaceMenu(page, "Acme")).toBeVisible();
 
   await workspaceMenu(page, "Acme").click();
@@ -148,6 +152,50 @@ test("a removed member can leave straight from the notice", async ({ page }) => 
     .click();
 
   await expect(rail(page)).toHaveCount(0);
+});
+
+test("a device removed alone says you're still in on your other devices, and can still leave", async ({ page }) => {
+  await openApp(page);
+  await page.evaluate(() => window.fake.removeThisDeviceFromWorkspace());
+  const notice = page.getByRole("dialog", { name: "This device was removed from this workspace" });
+  await expect(notice).toContainText("You're still in it on your other devices.");
+  await expect(notice.getByRole("button", { name: "Leave workspace" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "You were removed from this workspace" })).toHaveCount(0);
+
+  await notice.getByRole("button", { name: "Keep reading" }).click();
+  await page.getByText("Removed", { exact: true }).hover();
+  await expect(page.getByRole("tooltip")).toHaveText(
+    "This device was removed from this workspace; you're still in it on your other devices. It keeps what it had and no longer syncs it.",
+  );
+});
+
+test("leaving a device removed alone says to link it again from your other device", async ({ page }) => {
+  await openApp(page);
+  await addTeam(page);
+  await page.evaluate(() => window.fake.removeThisDeviceFromWorkspace());
+  const linkAgain = "To use it here again, link this device again from your other device.";
+  const notice = page.getByRole("dialog", { name: "This device was removed from this workspace" });
+  const confirm = page.getByRole("dialog", { name: "Leave Acme?" });
+
+  await notice.getByRole("button", { name: "Leave workspace" }).click();
+  await expect(confirm).toContainText(linkAgain);
+  await expect(confirm).not.toContainText("new invite");
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+  await notice.getByRole("button", { name: "Keep reading" }).click();
+
+  await workspaceMenu(page, "Acme").click();
+  await page.getByRole("menuitem", { name: "Leave workspace…" }).click();
+  await expect(confirm).toContainText(linkAgain);
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+
+  await rail(page).getByRole("button", { name: /^Acme/ }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Leave workspace…" }).click();
+  await expect(confirm).toContainText(linkAgain);
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+
+  await rail(page).getByRole("button", { name: /^Team/ }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Leave workspace…" }).click();
+  await expect(page.getByRole("dialog", { name: "Leave Team?" })).toContainText("you'll need a new invite");
 });
 
 test("a device the admin's device turned away says it may have been removed, and can still leave", async ({ page }) => {

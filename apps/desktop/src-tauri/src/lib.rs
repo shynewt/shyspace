@@ -1115,6 +1115,14 @@ async fn status(state: State<'_, AppState>) -> CommandResult<SyncStatus> {
 }
 
 #[tauri::command]
+async fn is_only_this_device_removed(state: State<'_, AppState>) -> CommandResult<bool> {
+    current(&state)
+        .await?
+        .is_only_this_device_removed()
+        .map_err(failed)
+}
+
+#[tauri::command]
 async fn set_profile(state: State<'_, AppState>, name: String) -> CommandResult<()> {
     current(&state)
         .await?
@@ -1400,6 +1408,7 @@ pub fn run() {
             revoke_invite,
             search,
             status,
+            is_only_this_device_removed,
             set_profile,
             set_profile_details,
         ])

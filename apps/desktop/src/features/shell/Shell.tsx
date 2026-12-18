@@ -1,7 +1,7 @@
 import { UserX } from "lucide-react";
 import { motion } from "motion/react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, type Session, type SyncStatus } from "../../lib/api";
+import { api, type Session } from "../../lib/api";
 import { useMembersWithCurrentStatus } from "../../lib/members";
 import type { SettingsTarget } from "../../lib/settings";
 import { SHORTCUTS } from "../../lib/shortcuts";
@@ -9,7 +9,16 @@ import { showView } from "../../lib/shownView";
 import { useLive } from "../../lib/useLive";
 import { useMouseBackAndForward } from "../../lib/useMouseBackAndForward";
 import { ScrollMemoryContext, useNavigation } from "../../lib/useNavigation";
-import { sameView, sidebarViews, type View, viewKey, WorkspaceContext, writeBlockOf } from "../../lib/workspace";
+import {
+  type DeviceRemoval,
+  loadSyncState,
+  sameView,
+  sidebarViews,
+  type View,
+  viewKey,
+  WorkspaceContext,
+  writeBlockOf,
+} from "../../lib/workspace";
 import { Button, Dialog, DialogActions, tweens } from "../../ui";
 import { ChannelView } from "../chat/ChannelView";
 import { DraftsAndSentView } from "../drafts/DraftsAndSentView";
@@ -39,7 +48,8 @@ export function Shell({ session }: { session: Session }) {
   const sections = useLive(api.sidebarSections, (change) => change.kind === "channels" || change.kind === "messages");
   const loadedMembers = useLive(api.members, (change) => change.kind === "members");
   const members = useMembersWithCurrentStatus(loadedMembers);
-  const status = useLive(api.status, (change) => change.kind === "sync" || change.kind === "removed");
+  const sync = useLive(loadSyncState, (change) => change.kind === "sync" || change.kind === "removed");
+  const status = sync?.status;
   const { entry, restore, navigate, back, forward, replace, scrollMemory } = useNavigation(
     session.workspace_id,
     session.me,
@@ -196,8 +206,8 @@ export function Shell({ session }: { session: Session }) {
       <HuddleProvider>
         <ShellLayout
           sidebar={sidebar}
-          sidebarContent={<Sidebar status={status} onOpenSearch={() => openSearch()} />}
-          rail={spaces.workspaces.length > 1 ? <WorkspaceRail /> : null}
+          sidebarContent={<Sidebar sync={sync} onOpenSearch={() => openSearch()} />}
+          rail={spaces.workspaces.length > 1 ? <WorkspaceRail shownRemoval={sync?.removal ?? null} /> : null}
         >
           {/* No exit animation: switching while a view fades in could leave AnimatePresence waiting forever on an exit, with nothing shown. */}
           {view && (
@@ -239,35 +249,36 @@ export function Shell({ session }: { session: Session }) {
           onNavigate={setSettingsTarget}
           onClose={() => setSettingsTarget(null)}
         />
-        <RemovedNotice notice={removedNotice(status)} />
+        <RemovedNotice removal={sync?.removal ?? null} />
       </HuddleProvider>
     </WorkspaceContext.Provider>
   );
 }
 
-const REMOVED_NOTICES = {
-  removed: {
+const REMOVED_NOTICES: Record<DeviceRemoval, { title: string; description: string }> = {
+  device_removed: {
+    title: "This device was removed from this workspace",
+    description:
+      "You're still in it on your other devices. This device can still read what it already had, but gets nothing new. To use the workspace here again, leave it, then link this device again.",
+  },
+  you_removed: {
     title: "You were removed from this workspace",
     description:
       "You can still read what you already had, but new messages and edits use keys you no longer receive. To come back with a new invite, leave it first.",
   },
-  likelyRemoved: {
+  likely_removed: {
     title: "This device may have been removed",
     description:
       "The workspace admin's device no longer accepts this device, so it stopped syncing. You can still read what you already had. To come back with a new invite, leave it first.",
   },
 };
 
-type RemovedNoticeText = (typeof REMOVED_NOTICES)[keyof typeof REMOVED_NOTICES];
-
-function removedNotice(status: SyncStatus | undefined): RemovedNoticeText | null {
-  if (status?.removed) return REMOVED_NOTICES.removed;
-  if (status?.likely_removed) return REMOVED_NOTICES.likelyRemoved;
-  return null;
-}
-
-/** Says you were (or most likely were) removed, and offers to leave (so a new invite can bring you back here) or keep reading. */
-function RemovedNotice({ notice }: { notice: RemovedNoticeText | null }) {
+/**
+ * Says this device or you were (or most likely were) removed, and offers to leave (so linking again or a new invite
+ * can bring you back here) or keep reading.
+ */
+function RemovedNotice({ removal }: { removal: DeviceRemoval | null }) {
+  const notice = removal ? REMOVED_NOTICES[removal] : null;
   const [isDismissed, setDismissed] = useState(false);
   const [isLeaving, setLeaving] = useState(false);
   const { workspaces, shownId } = useWorkspaces();
@@ -295,7 +306,7 @@ function RemovedNotice({ notice }: { notice: RemovedNoticeText | null }) {
           </Button>
         </DialogActions>
       </Dialog>
-      <LeaveWorkspaceDialog workspace={isLeaving ? shown : null} onClose={() => setLeaving(false)} />
+      <LeaveWorkspaceDialog workspace={isLeaving ? shown : null} removal={removal} onClose={() => setLeaving(false)} />
     </>
   );
 }

@@ -1,7 +1,8 @@
 import { motion } from "motion/react";
-import type { Member, SyncStatus } from "../../lib/api";
+import type { Member } from "../../lib/api";
 import { useMembers } from "../../lib/members";
 import { displayName } from "../../lib/people";
+import type { SyncState } from "../../lib/workspace";
 import { cx, Tooltip } from "../../ui";
 
 type Tone = "live" | "idle" | "error" | "pending";
@@ -33,18 +34,27 @@ function unreadableNotice(ids: string[], members: Member[] | undefined): string 
 }
 
 function describeStatus(
-  status: SyncStatus | undefined,
+  sync: SyncState | undefined,
   members: Member[] | undefined,
 ): { tone: Tone; label: string; detail: string } {
-  if (!status) return { tone: "pending", label: "Connecting…", detail: "Starting up." };
-  if (status.removed) {
+  if (!sync) return { tone: "pending", label: "Connecting…", detail: "Starting up." };
+  const { status, removal } = sync;
+  if (removal === "device_removed") {
+    return {
+      tone: "idle",
+      label: "Removed",
+      detail:
+        "This device was removed from this workspace; you're still in it on your other devices. It keeps what it had and no longer syncs it.",
+    };
+  }
+  if (removal === "you_removed") {
     return {
       tone: "idle",
       label: "Removed",
       detail: "You were removed from this workspace. This device keeps what it had and no longer syncs it.",
     };
   }
-  if (status.likely_removed) {
+  if (removal === "likely_removed") {
     return {
       tone: "idle",
       label: "May have been removed",
@@ -71,12 +81,12 @@ function describeStatus(
 const SIGNED_AS_THIS_DEVICE =
   "Someone signed a change as this device that it never made. Messages you sent may not have arrived: check, and send again any that are missing. Membership and key changes are still safe.";
 
-export function SyncIndicator({ status }: { status: SyncStatus | undefined }) {
-  const described = describeStatus(status, useMembers());
+export function SyncIndicator({ sync }: { sync: SyncState | undefined }) {
+  const described = describeStatus(sync, useMembers());
   return (
     <>
       <StatusRow {...described} />
-      {status?.signed_as_this_device && (
+      {sync?.status.signed_as_this_device && (
         <StatusRow tone="error" label="Someone signed as this device" detail={SIGNED_AS_THIS_DEVICE} />
       )}
     </>

@@ -433,6 +433,15 @@ export class FakeBackend {
     this.notify({ kind: "removed" });
   }
 
+  /** The workspace this device alone was removed from, leaving you in on your other devices. */
+  private onlyThisDeviceRemovedFrom: string | null = null;
+
+  /** Removes this device alone from the shown workspace, as your other device's commit arriving would. */
+  removeThisDeviceFromWorkspace(): void {
+    this.onlyThisDeviceRemovedFrom = this.session?.workspace_id ?? null;
+    this.removeMeFromWorkspace();
+  }
+
   /** The workspace whose admin's device refused this device, as the core concludes when its key stops working. */
   private likelyRemovedFrom: string | null = null;
 
@@ -905,6 +914,10 @@ export class FakeBackend {
           pages: this.pages,
           names: this.linkNames(),
         });
+      case "is_only_this_device_removed": {
+        const shown = this.session?.workspace_id;
+        return shown !== undefined && this.removedFrom === shown && this.onlyThisDeviceRemovedFrom === shown;
+      }
       case "status":
         return {
           peers: 1,

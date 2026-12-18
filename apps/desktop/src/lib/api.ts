@@ -787,6 +787,8 @@ export const api = {
   setProfilePicture: (image: Uint8Array | null) =>
     invoke<void>("set_profile_picture", { image: image ? Array.from(image) : [] }),
   status: () => invoke<SyncStatus>("status"),
+  /** Whether the removal this device followed left you in on your other devices: only this device went. */
+  isOnlyThisDeviceRemoved: () => invoke<boolean>("is_only_this_device_removed"),
   huddle: (channel: string) => invoke<Huddle>("huddle", { channel }),
   myHuddle: () => invoke<MyHuddle | null>("my_huddle"),
   /** Leaves any other huddle first. */

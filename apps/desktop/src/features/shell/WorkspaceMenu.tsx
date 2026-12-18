@@ -1,18 +1,22 @@
 import { ChevronDown, LogOut, Plus, Settings, UserCheck, UserPlus } from "lucide-react";
 import { useState } from "react";
-import { useWorkspace } from "../../lib/workspace";
+import { type DeviceRemoval, useWorkspace } from "../../lib/workspace";
 import { Menu, type MenuItem } from "../../ui";
 import { JoinRequestsBadge, useJoinRequests } from "../members/JoinRequests";
 import { LeaveWorkspaceDialog } from "./WorkspaceRail";
 import { useWorkspaces } from "./Workspaces";
 
 /** The workspace's name at the top of the sidebar, opening what concerns the whole workspace. */
-export function WorkspaceMenu() {
+export function WorkspaceMenu({ removal }: { removal: DeviceRemoval | null }) {
   const { session } = useWorkspace();
-  return session.is_admin ? <AdminWorkspaceMenu /> : <WorkspaceMenuButton items={[]} waitingRequests={0} />;
+  return session.is_admin ? (
+    <AdminWorkspaceMenu removal={removal} />
+  ) : (
+    <WorkspaceMenuButton items={[]} waitingRequests={0} removal={removal} />
+  );
 }
 
-function AdminWorkspaceMenu() {
+function AdminWorkspaceMenu({ removal }: { removal: DeviceRemoval | null }) {
   const { openSettings } = useWorkspace();
   const waiting = useJoinRequests()?.length ?? 0;
   const items: MenuItem[] = [
@@ -29,10 +33,18 @@ function AdminWorkspaceMenu() {
       onSelect: () => openSettings({ section: "members", membersTab: "requests" }),
     });
   }
-  return <WorkspaceMenuButton items={items} waitingRequests={waiting} />;
+  return <WorkspaceMenuButton items={items} waitingRequests={waiting} removal={removal} />;
 }
 
-function WorkspaceMenuButton({ items, waitingRequests }: { items: MenuItem[]; waitingRequests: number }) {
+function WorkspaceMenuButton({
+  items,
+  waitingRequests,
+  removal,
+}: {
+  items: MenuItem[];
+  waitingRequests: number;
+  removal: DeviceRemoval | null;
+}) {
   const { session, openSettings } = useWorkspace();
   const { workspaces, shownId, add } = useWorkspaces();
   const [isLeaving, setLeaving] = useState(false);
@@ -66,7 +78,7 @@ function WorkspaceMenuButton({ items, waitingRequests }: { items: MenuItem[]; wa
           </button>
         }
       />
-      <LeaveWorkspaceDialog workspace={isLeaving ? shown : null} onClose={() => setLeaving(false)} />
+      <LeaveWorkspaceDialog workspace={isLeaving ? shown : null} removal={removal} onClose={() => setLeaving(false)} />
     </>
   );
 }

@@ -117,7 +117,7 @@ export function UnopenedWorkspace({
 
   return (
     <div className="flex h-full bg-bg">
-      <WorkspaceRail />
+      <WorkspaceRail shownRemoval={null} />
       <motion.div
         ref={screen}
         tabIndex={-1}
