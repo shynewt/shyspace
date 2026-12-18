@@ -187,10 +187,14 @@ impl Workspaces {
         Self::with_connector(root, keys, s3_connector())
     }
 
-    /// The workspaces kept under `root`, all on one bucket kept in memory.
+    /// The workspaces kept under `root`, all on `bucket`, kept in memory.
     #[cfg(feature = "memory-bucket")]
-    pub fn with_memory_bucket(root: impl Into<PathBuf>, keys: DeviceKeys) -> Self {
-        Self::with_connector(root, keys, crate::transport::bucket::memory_connector())
+    pub fn with_memory_bucket(
+        root: impl Into<PathBuf>,
+        keys: DeviceKeys,
+        bucket: &crate::transport::bucket::memory::MemoryBucket,
+    ) -> Self {
+        Self::with_connector(root, keys, bucket.connector())
     }
 
     pub(crate) fn with_connector(root: impl Into<PathBuf>, keys: DeviceKeys, connect: Connector) -> Self {

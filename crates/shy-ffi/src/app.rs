@@ -266,11 +266,46 @@ impl ShyApp {
         key_store: Arc<dyn DeviceKeyStore>,
         networking: Networking,
     ) -> Arc<Self> {
+        Self::on_memory_bucket(data_dir, key_store, networking, MemoryBucket::new())
+    }
+
+    /// Like `with_memory_bucket`, on `bucket`, which a test can take down.
+    #[uniffi::constructor]
+    pub fn on_memory_bucket(
+        data_dir: String,
+        key_store: Arc<dyn DeviceKeyStore>,
+        networking: Networking,
+        bucket: Arc<MemoryBucket>,
+    ) -> Arc<Self> {
         let keys = DeviceKeys::Host(Arc::new(AppKeyStore(key_store)));
         Arc::new(Self {
-            workspaces: Arc::new(Workspaces::with_memory_bucket(data_dir, keys)),
+            workspaces: Arc::new(Workspaces::with_memory_bucket(data_dir, keys, &bucket.0)),
             networking,
             opening: Arc::default(),
         })
+    }
+}
+
+/// A bucket kept in memory, for tests and demos. Taken down, it refuses
+/// every request, as a bucket that can't be reached does.
+#[cfg(any(test, feature = "memory-bucket"))]
+#[derive(uniffi::Object)]
+pub struct MemoryBucket(shy_core::transport::bucket::memory::MemoryBucket);
+
+#[cfg(any(test, feature = "memory-bucket"))]
+#[uniffi::export]
+impl MemoryBucket {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self(Default::default()))
+    }
+
+    pub fn take_down(&self) {
+        self.0.take_down();
+    }
+
+    /// Brings the bucket back with what it held.
+    pub fn bring_back(&self) {
+        self.0.bring_back();
     }
 }
