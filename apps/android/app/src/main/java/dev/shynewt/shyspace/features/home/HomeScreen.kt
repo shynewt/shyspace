@@ -50,6 +50,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import dev.shynewt.shyspace.R
 import dev.shynewt.shyspace.core.Removal
+import dev.shynewt.shyspace.features.sync.SyncLine
 import dev.shynewt.shyspace.features.sync.SyncStatus
 import dev.shynewt.shyspace.ui.Avatar
 import dev.shynewt.shyspace.ui.BadgeTone
@@ -157,7 +158,9 @@ private fun ChannelList(
                 }
             }
             state.syncLine?.let { line ->
-                item { SyncStatus(line, onTryAgain, Modifier.padding(12.dp)) }
+                // A card lines up with the cards around it, a quiet line with the text.
+                val inset = if (line is SyncLine.Problem && line.isLasting) CARD_INSET else 12.dp
+                item { SyncStatus(line, onTryAgain, Modifier.padding(horizontal = inset, vertical = 12.dp)) }
             }
             if (state.privateAccess == PrivateAccess.REMOVED || state.removal != null) {
                 item {
@@ -359,6 +362,9 @@ internal fun removalLine(removal: Removal?): Int? = when (removal) {
     Removal.LIKELY_REMOVED -> R.string.phone_likely_removed
     Removal.REMOVED, null -> null
 }
+
+/** As far in as the ntfy card puts itself, so the cards on Home line up. */
+private val CARD_INSET = 8.dp
 
 /** What Home says while this phone waits for its private channels and direct messages; null once it has them. */
 internal fun privateAccessLine(access: PrivateAccess): Int? = when (access) {

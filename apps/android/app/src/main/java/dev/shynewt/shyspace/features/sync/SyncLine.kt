@@ -11,7 +11,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -61,7 +60,7 @@ internal fun syncLine(problems: SyncProblems, members: List<Member>, removal: Re
 
 internal fun ShyWorkspace.syncLine(members: List<Member>): SyncLine? = syncLine(syncProblems(), members, removal())
 
-internal const val SHORT_DETAIL_LINES = 2
+private const val SHORT_DETAIL_LINES = 2
 
 /**
  * The line in the app's quiet status style: muted, never red. A sync problem's reason is cut to two lines; the other
@@ -69,14 +68,13 @@ internal const val SHORT_DETAIL_LINES = 2
  */
 @Composable
 internal fun SyncStatusLine(line: SyncLine, modifier: Modifier = Modifier) {
-    val muted = LocalShyColors.current.palette.textMuted
     val (label, detail) = when (line) {
         is SyncLine.Problem -> stringResource(R.string.sync_problem) to line.reason
         is SyncLine.UpdateNeeded -> stringResource(R.string.update_shyspace) to updateNotice(line.names)
         SyncLine.SignedAsThisDevice -> stringResource(R.string.signed_as_this_device) to stringResource(R.string.signed_as_this_device_detail)
     }
     val shortLines = if (line is SyncLine.Problem) SHORT_DETAIL_LINES else Int.MAX_VALUE
-    ExpandableStatus(label, detail, shortLines, labelColor = muted, detailColor = muted, modifier = modifier)
+    ExpandableStatus(label, detail, shortLines, modifier)
 }
 
 /**
@@ -84,7 +82,8 @@ internal fun SyncStatusLine(line: SyncLine, modifier: Modifier = Modifier) {
  * ellipsis, and the whole becomes a button that shows all of it in place; TalkBack reads all of it either way.
  */
 @Composable
-internal fun ExpandableStatus(label: String, detail: String, shortLines: Int, labelColor: Color, detailColor: Color, modifier: Modifier = Modifier) {
+private fun ExpandableStatus(label: String, detail: String, shortLines: Int, modifier: Modifier) {
+    val muted = LocalShyColors.current.palette.textMuted
     var isExpanded by remember(label, detail) { mutableStateOf(false) }
     var isCut by remember(label, detail) { mutableStateOf(false) }
     val canToggle = isCut || isExpanded
@@ -92,15 +91,15 @@ internal fun ExpandableStatus(label: String, detail: String, shortLines: Int, la
     val toggle = if (canToggle) Modifier.clickable(onClickLabel = toggleLabel, role = Role.Button) { isExpanded = !isExpanded } else Modifier
     Column(modifier.then(toggle).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
         Row {
-            Text(label, Modifier.weight(1f).alignByBaseline(), color = labelColor, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+            Text(label, Modifier.weight(1f).alignByBaseline(), color = muted, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
             if (canToggle) {
                 // TalkBack hears this as the button's action, so it isn't read as part of the status too.
-                Text(toggleLabel, Modifier.alignByBaseline().clearAndSetSemantics {}, color = detailColor, style = MaterialTheme.typography.labelMedium)
+                Text(toggleLabel, Modifier.alignByBaseline().clearAndSetSemantics {}, color = muted, style = MaterialTheme.typography.labelMedium)
             }
         }
         Text(
             detail,
-            color = detailColor,
+            color = muted,
             style = MaterialTheme.typography.bodySmall,
             maxLines = if (isExpanded) Int.MAX_VALUE else shortLines,
             overflow = TextOverflow.Ellipsis,

@@ -31,6 +31,9 @@ import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import dev.shynewt.shyspace.R
 import dev.shynewt.shyspace.notices.PushStatus
+import dev.shynewt.shyspace.ui.NoticeAction
+import dev.shynewt.shyspace.ui.NoticeCard
+import dev.shynewt.shyspace.ui.NoticeTone
 import dev.shynewt.shyspace.ui.SectionLabel
 import dev.shynewt.shyspace.ui.theme.LocalShyColors
 
@@ -51,28 +54,31 @@ fun NotificationsSection(
 ) {
     val isByChecks = status == PushStatus.NO_WAY_TO_PUSH || status == PushStatus.CHECKS_ONLY
     SectionLabel(stringResource(R.string.notifications), modifier = Modifier.padding(start = 16.dp))
-    Text(
-        stringResource(
-            when (status) {
-                PushStatus.OFF -> R.string.notifications_off
-                PushStatus.BEING_ADDED -> R.string.notifications_being_added
-                PushStatus.NO_WAY_TO_PUSH, PushStatus.CHECKS_ONLY ->
-                    if (isExemptFromBatteryOptimization) R.string.notifications_by_exempt_checks else R.string.notifications_by_checks
-                PushStatus.WORKING -> R.string.notifications_working
-            },
-        ),
-        style = MaterialTheme.typography.bodyMedium,
-        color = LocalShyColors.current.palette.textMuted,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-    )
+    if (isByChecks && !isExemptFromBatteryOptimization) {
+        NoticeCard(
+            message = stringResource(R.string.notifications_by_checks),
+            tone = NoticeTone.INFO,
+            modifier = Modifier.padding(vertical = 4.dp),
+            actions = { NoticeAction(stringResource(R.string.get_them_sooner), onClick = onGetSooner) },
+        )
+    } else {
+        Text(
+            stringResource(
+                when (status) {
+                    PushStatus.OFF -> R.string.notifications_off
+                    PushStatus.BEING_ADDED -> R.string.notifications_being_added
+                    PushStatus.NO_WAY_TO_PUSH, PushStatus.CHECKS_ONLY -> R.string.notifications_by_exempt_checks
+                    PushStatus.WORKING -> R.string.notifications_working
+                },
+            ),
+            style = MaterialTheme.typography.bodyMedium,
+            color = LocalShyColors.current.palette.textMuted,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        )
+    }
     if (status == PushStatus.OFF) {
         OutlinedButton(onClick = onOpenSettings, modifier = Modifier.padding(horizontal = 16.dp)) {
             Text(stringResource(R.string.open_settings))
-        }
-    }
-    if (isByChecks && !isExemptFromBatteryOptimization) {
-        OutlinedButton(onClick = onGetSooner, modifier = Modifier.padding(horizontal = 16.dp)) {
-            Text(stringResource(R.string.get_them_sooner))
         }
     }
     if (status == PushStatus.NO_WAY_TO_PUSH) GetNtfyCard(onGetNtfy = onGetNtfy, onNotNow = null)

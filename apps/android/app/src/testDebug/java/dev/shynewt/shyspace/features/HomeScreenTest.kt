@@ -39,6 +39,8 @@ import androidx.compose.ui.test.isDialog
 import uniffi.shy_core.PrivateAccess
 import androidx.compose.ui.semantics.LiveRegionMode
 import dev.shynewt.shyspace.features.sync.SyncLine
+import androidx.compose.ui.test.getBoundsInRoot
+import dev.shynewt.shyspace.features.notices.GetNtfyCard
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -300,6 +302,33 @@ class HomeScreenTest {
     }
 
     private val announcedPolitely = SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
+
+    @Test
+    fun theSyncCardLinesUpWithTheNtfyCardAndTheQuietLineWithTheLabels() {
+        shown = HomeState.Ready("w1", "Acme", channels = listOf(sampleChannel("general")), openFailures = emptyList())
+        compose.setContent {
+            ShyTheme(isDark = false) {
+                HomeScreen(
+                    state = shown,
+                    onOpenChannel = { _, _ -> },
+                    onRetry = {},
+                    onTryAgain = {},
+                    onRemoveFromDevice = {},
+                    bottomBar = {},
+                    noWorkspaceContent = {},
+                    notice = { GetNtfyCard(onGetNtfy = {}, onNotNow = {}) },
+                )
+            }
+        }
+        fun leftOf(text: String) = compose.onNodeWithText(text, useUnmergedTree = true).getBoundsInRoot().left.value
+        val ntfy = leftOf("Get notified right away")
+
+        shown = (shown as HomeState.Ready).copy(syncLine = SyncLine.Problem("The bucket can't be reached.", isLasting = true))
+        assertEquals(ntfy, leftOf("New messages may not arrive until this is fixed."), 0.5f)
+
+        shown = (shown as HomeState.Ready).copy(syncLine = SyncLine.Problem("The bucket can't be reached.", isLasting = false))
+        assertEquals(leftOf("Channels"), leftOf("Sync problem"), 0.5f)
+    }
 
     @Test
     fun aSyncProblemSaysWhyInOneLineAScreenReaderAnnounces() {

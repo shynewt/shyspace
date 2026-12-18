@@ -2,8 +2,16 @@ package dev.shynewt.shyspace.features.notices
 
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import dev.shynewt.shyspace.notices.PushStatus
@@ -98,6 +106,26 @@ class NotificationsSectionTest {
         compose.onNodeWithText("Get them sooner").performClick()
 
         assertEquals(1, asked)
+    }
+
+    @Test
+    fun theLateLineIsANoticeWithItsButtonBesideIt() {
+        section(PushStatus.CHECKS_ONLY)
+
+        compose.onNodeWithText("Notifications can be hours late while your phone is idle.")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+        compose.onNode(hasText("Get them sooner") and hasClickAction())
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+    }
+
+    @Test
+    fun theLateLineLinesUpWithTheCardBelowIt() {
+        section(PushStatus.CHECKS_ONLY)
+
+        val late = compose.onNodeWithText("Notifications can be hours late while your phone is idle.", useUnmergedTree = true)
+        val hideText = compose.onNodeWithText("Hide message text", useUnmergedTree = true)
+
+        assertEquals(hideText.getBoundsInRoot().left.value, late.getBoundsInRoot().left.value, 0.5f)
     }
 
     @Test
