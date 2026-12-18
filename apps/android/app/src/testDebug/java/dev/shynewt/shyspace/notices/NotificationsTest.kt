@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.content.Context
 import android.os.SystemClock
 import android.service.notification.StatusBarNotification
+import dev.shynewt.shyspace.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -157,6 +158,17 @@ class NotificationsTest {
         val summary = summaries().single().notification
         assertEquals(Notification.VISIBILITY_PRIVATE, summary.visibility)
         assertEquals("New message", summary.publicVersion.title())
+    }
+
+    @Test
+    fun everyNotificationShowsTheStatusBarIcon() = runTest {
+        notifications.showNotice(acme, notice(message("plans-id", "plans", "m1", "lunch?")))
+
+        val message = shown("${acme.id}/message:m1")
+        val summary = summaries().single().notification
+        val check = notifications.checkingInBackground().notification
+        val icons = listOf(message, message.publicVersion, summary, summary.publicVersion, check).map { it.smallIcon.resId }
+        assertEquals(List(icons.size) { R.drawable.ic_status_bar_logo }, icons)
     }
 
     @Test

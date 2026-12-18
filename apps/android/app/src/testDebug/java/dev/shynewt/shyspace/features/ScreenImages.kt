@@ -42,6 +42,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.res.painterResource
+import dev.shynewt.shyspace.R
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Modifier
 import androidx.compose.material3.OutlinedTextField
@@ -506,5 +512,22 @@ class ScreenImages {
             bottomBar = {},
             noWorkspaceContent = {},
         )
+    }
+
+    /** The status bar's icon at its size beside the clock, and ten times larger in its 24 dp box, the 22 dp live area inside. */
+    @Test
+    fun notificationIcon() = capture("notification-icon") {
+        val icon = painterResource(R.drawable.ic_status_bar_logo)
+        val palette = LocalShyColors.current.palette
+        Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+            Row(Modifier.background(palette.surface3).padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("12:30", color = palette.text)
+                Icon(icon, contentDescription = null, tint = palette.text, modifier = Modifier.padding(start = 8.dp).size(24.dp))
+            }
+            Box(Modifier.size(240.dp).border(1.dp, palette.textDecorative), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(220.dp).border(1.dp, palette.border))
+                Icon(icon, contentDescription = null, tint = palette.text, modifier = Modifier.fillMaxSize())
+            }
+        }
     }
 }

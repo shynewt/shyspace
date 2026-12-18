@@ -163,7 +163,7 @@ class ShyNotifications(
     fun checkingInBackground(): ForegroundInfo {
         ensureChannel(CHECKS_CHANNEL, context.getString(R.string.checking_channel), NotificationManager.IMPORTANCE_MIN)
         val notification = NotificationCompat.Builder(context, CHECKS_CHANNEL)
-            .setSmallIcon(R.mipmap.ic_launcher_monochrome)
+            .setSmallIcon(R.drawable.ic_status_bar_logo)
             .setContentTitle(context.getString(R.string.checking_for_messages))
             .setSilent(true)
             .build()
@@ -307,11 +307,11 @@ class ShyNotifications(
     private fun privateBuilder(workspace: NoticeWorkspace): NotificationCompat.Builder {
         val channel = ensureChannel(MESSAGES_CHANNEL_PREFIX + workspace.id, workspace.name, NotificationManager.IMPORTANCE_HIGH)
         val lockScreen = NotificationCompat.Builder(context, channel)
-            .setSmallIcon(R.mipmap.ic_launcher_monochrome)
+            .setSmallIcon(R.drawable.ic_status_bar_logo)
             .setContentTitle(context.getString(R.string.new_message))
             .build()
         return NotificationCompat.Builder(context, channel)
-            .setSmallIcon(R.mipmap.ic_launcher_monochrome)
+            .setSmallIcon(R.drawable.ic_status_bar_logo)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(lockScreen)
             .setAutoCancel(true)
