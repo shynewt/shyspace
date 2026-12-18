@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -31,8 +32,11 @@ import uniffi.shy_ffi.SyncProblems
 
 /** What a workspace's screens say about its syncing, as the desktop's sync indicator does. */
 sealed interface SyncLine {
-    /** The last sync failed, for [reason], the core's words. */
-    data class Problem(val reason: String) : SyncLine
+    /**
+     * The last sync failed, for [reason], the core's words. [isLasting] once the run of failed passes spans
+     * [LASTING_PROBLEM_MS]; [isTryingAgain] until a pass ends after Try again.
+     */
+    data class Problem(val reason: String, val isLasting: Boolean = false, val isTryingAgain: Boolean = false) : SyncLine
 
     /** A newer app sent something this one can't read; [names] are whose, of the members known here. */
     data class UpdateNeeded(val names: List<String>) : SyncLine
@@ -47,7 +51,7 @@ sealed interface SyncLine {
  */
 internal fun syncLine(problems: SyncProblems, members: List<Member>, removal: Removal?): SyncLine? {
     if (removal != null) return null
-    problems.error?.let { return SyncLine.Problem(it) }
+    problems.error?.let { return SyncLine.Problem(it, isLasting = hasLasted(problems)) }
     if (problems.needsUpdate) {
         val names = problems.needsUpdateFrom.mapNotNull { id -> members.find { it.id == id }?.let { displayName(it.name, id) } }
         return SyncLine.UpdateNeeded(names)
@@ -57,12 +61,11 @@ internal fun syncLine(problems: SyncProblems, members: List<Member>, removal: Re
 
 internal fun ShyWorkspace.syncLine(members: List<Member>): SyncLine? = syncLine(syncProblems(), members, removal())
 
-private const val SHORT_DETAIL_LINES = 2
+internal const val SHORT_DETAIL_LINES = 2
 
 /**
- * The line in the app's quiet status style: muted, never red, announced politely and read as one item. A sync problem's
- * reason longer than two lines ends in an ellipsis, and the line becomes a button that shows all of it in place;
- * TalkBack reads all of it either way. The other lines are this app's own words, written to be read in full.
+ * The line in the app's quiet status style: muted, never red. A sync problem's reason is cut to two lines; the other
+ * lines are this app's own words, written to be read in full.
  */
 @Composable
 internal fun SyncStatusLine(line: SyncLine, modifier: Modifier = Modifier) {
@@ -73,22 +76,31 @@ internal fun SyncStatusLine(line: SyncLine, modifier: Modifier = Modifier) {
         SyncLine.SignedAsThisDevice -> stringResource(R.string.signed_as_this_device) to stringResource(R.string.signed_as_this_device_detail)
     }
     val shortLines = if (line is SyncLine.Problem) SHORT_DETAIL_LINES else Int.MAX_VALUE
-    var isExpanded by remember(line) { mutableStateOf(false) }
-    var isCut by remember(line) { mutableStateOf(false) }
+    ExpandableStatus(label, detail, shortLines, labelColor = muted, detailColor = muted, modifier = modifier)
+}
+
+/**
+ * A [label] over its [detail], announced politely and read as one item. A detail longer than [shortLines] ends in an
+ * ellipsis, and the whole becomes a button that shows all of it in place; TalkBack reads all of it either way.
+ */
+@Composable
+internal fun ExpandableStatus(label: String, detail: String, shortLines: Int, labelColor: Color, detailColor: Color, modifier: Modifier = Modifier) {
+    var isExpanded by remember(label, detail) { mutableStateOf(false) }
+    var isCut by remember(label, detail) { mutableStateOf(false) }
     val canToggle = isCut || isExpanded
     val toggleLabel = stringResource(if (isExpanded) R.string.show_less else R.string.show_more)
     val toggle = if (canToggle) Modifier.clickable(onClickLabel = toggleLabel, role = Role.Button) { isExpanded = !isExpanded } else Modifier
     Column(modifier.then(toggle).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
         Row {
-            Text(label, Modifier.weight(1f).alignByBaseline(), color = muted, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+            Text(label, Modifier.weight(1f).alignByBaseline(), color = labelColor, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
             if (canToggle) {
-                // TalkBack hears this as the button's action, so it isn't read as part of the line too.
-                Text(toggleLabel, Modifier.alignByBaseline().clearAndSetSemantics {}, color = muted, style = MaterialTheme.typography.labelMedium)
+                // TalkBack hears this as the button's action, so it isn't read as part of the status too.
+                Text(toggleLabel, Modifier.alignByBaseline().clearAndSetSemantics {}, color = detailColor, style = MaterialTheme.typography.labelMedium)
             }
         }
         Text(
             detail,
-            color = muted,
+            color = detailColor,
             style = MaterialTheme.typography.bodySmall,
             maxLines = if (isExpanded) Int.MAX_VALUE else shortLines,
             overflow = TextOverflow.Ellipsis,
@@ -108,4 +120,16 @@ private fun updateNotice(names: List<String>): String = when (names.size) {
         R.string.update_needed_from_several,
         pluralStringResource(R.plurals.whose_two_and_others, names.size - 2, names[0], names[1], names.size - 2),
     )
+}
+
+/**
+ * How long the failed passes of one run must span, by the core's dates, before the problem shows as a card instead of
+ * the quiet line. A single failed pass spans none, however long ago it was: the phone may have slept since.
+ */
+internal const val LASTING_PROBLEM_MS = 2 * 60_000L
+
+private fun hasLasted(problems: SyncProblems): Boolean {
+    val since = problems.failingSinceMs ?: return false
+    val latest = problems.lastFailedMs ?: return false
+    return latest - since >= LASTING_PROBLEM_MS
 }

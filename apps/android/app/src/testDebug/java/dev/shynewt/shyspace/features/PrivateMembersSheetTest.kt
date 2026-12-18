@@ -119,6 +119,7 @@ class PrivateMembersSheetTest {
                     onLoadOlder = {},
                     onOpenThread = {},
                     onNotifyLevel = {},
+                    onTryAgain = {},
                 )
             }
         }

@@ -6,6 +6,7 @@ import dev.shynewt.shyspace.core.ShyCore
 import dev.shynewt.shyspace.core.WorkspaceHandle
 import dev.shynewt.shyspace.core.coreCall
 import dev.shynewt.shyspace.features.sync.SyncLine
+import dev.shynewt.shyspace.features.sync.SyncRetry
 import dev.shynewt.shyspace.features.sync.syncLine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -46,6 +47,7 @@ class ThreadViewModel(
     val state: StateFlow<ThreadState> = mutableState.asStateFlow()
     // Released when the screen goes: the core needs every handle gone to swap a phone's key when linking.
     private val followed = WorkspaceHandle(core, workspaceId, ::showError).also(::addCloseable)
+    private val syncRetry = SyncRetry()
 
     init {
         viewModelScope.launch { follow() }
@@ -76,6 +78,16 @@ class ThreadViewModel(
         }
     }
 
+    /** Asks for a sync pass now, for Try again on a lasting sync problem. */
+    fun tryAgain() {
+        viewModelScope.launch {
+            followed.withWorkspace { workspace ->
+                syncRetry.start(workspace::checkNow)
+                mutableState.update { it.copy(syncLine = syncRetry.shown(it.syncLine)) }
+            }
+        }
+    }
+
     /** You saw [message], the newest reply: the thread is read up to it. */
     fun markSeen(message: String) {
         viewModelScope.launch {
@@ -85,6 +97,7 @@ class ThreadViewModel(
 
     private suspend fun follow() {
         followed.changes().collect { change ->
+            syncRetry.follow(change)
             if ((change is Change.Messages && change.channel == channelId) || change is Change.Channels || change is Change.Members || change is Change.Sync || change is Change.Removed) {
                 followed.withWorkspace { workspace -> reload(workspace) }
             }
@@ -113,7 +126,7 @@ class ThreadViewModel(
             isLoading = false,
             isReadingOnly = workspace.isReadingOnly(),
             writeGate = gate,
-            syncLine = workspace.syncLine(members),
+            syncLine = syncRetry.shown(workspace.syncLine(members)),
         )
     }
 

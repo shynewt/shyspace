@@ -8,6 +8,7 @@ import dev.shynewt.shyspace.features.home.HomeState
 import dev.shynewt.shyspace.features.home.HomeViewModel
 import dev.shynewt.shyspace.features.home.Removable
 import dev.shynewt.shyspace.features.home.workspaceToShow
+import dev.shynewt.shyspace.features.sync.SyncLine
 import dev.shynewt.shyspace.testCore
 import dev.shynewt.shyspace.unusedBucket
 import kotlinx.coroutines.CompletableDeferred
@@ -16,10 +17,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import uniffi.shy_core.WorkspaceItem
+import uniffi.shy_ffi.MemoryBucket
 import uniffi.shy_ffi.OpenFailure
 import uniffi.shy_core.PrivateAccess
 
@@ -120,6 +123,32 @@ class HomeViewModelTest {
 
         assertEquals("Beta", (home.state.value as HomeState.Ready).workspaceName)
     }
+
+    @Test
+    fun tryAgainShowsTryingUntilAPassEnds() = runBlocking {
+        val bucket = MemoryBucket()
+        val core = testCore(folder.root, bucket = bucket)
+        val acme = core.createAcme()
+        bucket.takeDown()
+        core.app.goOnline()
+        val home = mainThread.viewModel { HomeViewModel(core) }
+        withTimeout(30_000) { home.state.first { it.syncProblem() != null } }
+        // From the pass this asks for on, checks come five minutes apart, so
+        // only Try again brings a pass within the wait below.
+        acme.syncInTheBackground()
+        val failedBefore = acme.syncProblems().lastFailedMs
+        assertTrue(acme.checkNow())
+        withTimeout(30_000) { while (acme.syncProblems().lastFailedMs == failedBefore) delay(50) }
+
+        home.tryAgain()
+
+        withTimeout(5_000) { home.state.first { it.syncProblem()?.isTryingAgain == true } }
+        withTimeout(30_000) { home.state.first { it.syncProblem()?.isTryingAgain == false } }
+        bucket.bringBack()
+        core.app.closeAll()
+    }
+
+    private fun HomeState.syncProblem() = (this as? HomeState.Ready)?.syncLine as? SyncLine.Problem
 
     @Test
     fun homeOpensOnTheWorkspaceALinkJustOpened() {

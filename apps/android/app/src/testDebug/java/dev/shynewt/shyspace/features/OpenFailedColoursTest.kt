@@ -38,6 +38,7 @@ class OpenFailedColoursTest {
                         state = HomeState.Failed("no device key"),
                         onOpenChannel = { _, _ -> },
                         onRetry = {},
+                        onTryAgain = {},
                         onRemoveFromDevice = {},
                         bottomBar = {},
                         noWorkspaceContent = {},

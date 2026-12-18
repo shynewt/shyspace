@@ -81,6 +81,7 @@ class ThreadScreenTest {
                         onEdit = { message, text -> asked += "edit $message $text"; true },
                         onReact = { message, emoji, active -> asked += "react $message $emoji $active" },
                         onDelete = { asked += "delete $it" },
+                        onTryAgain = {},
                     )
                 }
             }
@@ -243,6 +244,7 @@ class ThreadScreenTest {
                     onEdit = { _, _ -> true },
                     onReact = { _, _, _ -> },
                     onDelete = {},
+                    onTryAgain = {},
                 )
             }
         }

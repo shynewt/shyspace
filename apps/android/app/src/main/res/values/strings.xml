@@ -102,6 +102,8 @@
     <string name="likely_removed_detail">The workspace admin\'s device no longer accepts this phone, so it stopped syncing. You can still read what you already had. To come back with a new invite, remove it from this phone first.</string>
     <string name="keep_reading">Keep reading</string>
     <string name="sync_problem">Sync problem</string>
+    <string name="sync_lasting_problem">New messages may not arrive until this is fixed.</string>
+    <string name="trying_again">Trying…</string>
     <string name="update_shyspace">Update shyspace</string>
     <string name="update_needed_from_a_teammate">A teammate\'s app sent something this version can\'t read. Updating shyspace usually fixes it; if it doesn\'t, ask an admin.</string>
     <string name="update_needed_from_one">%1$s\'s app sent something this version can\'t read. Updating shyspace usually fixes it; if it doesn\'t, ask %1$s or an admin.</string>

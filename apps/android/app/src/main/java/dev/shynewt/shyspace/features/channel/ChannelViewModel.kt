@@ -7,6 +7,7 @@ import dev.shynewt.shyspace.core.WorkspaceHandle
 import dev.shynewt.shyspace.core.coreCall
 import dev.shynewt.shyspace.core.removal
 import dev.shynewt.shyspace.features.sync.SyncLine
+import dev.shynewt.shyspace.features.sync.SyncRetry
 import dev.shynewt.shyspace.features.sync.syncLine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -58,6 +59,7 @@ class ChannelViewModel(
     val state: StateFlow<ChannelState> = mutableState.asStateFlow()
     // Released when the screen goes: the core needs every handle gone to swap a phone's key when linking.
     private val followed = WorkspaceHandle(core, workspaceId, ::showError).also(::addCloseable)
+    private val syncRetry = SyncRetry()
 
     /** How many of the newest messages to show; loading older ones raises it a page at a time. */
     private var shownLimit = PAGE
@@ -111,6 +113,16 @@ class ChannelViewModel(
         }
     }
 
+    /** Asks for a sync pass now, for Try again on a lasting sync problem. */
+    fun tryAgain() {
+        viewModelScope.launch {
+            followed.withWorkspace { workspace ->
+                syncRetry.start(workspace::checkNow)
+                mutableState.update { it.copy(syncLine = syncRetry.shown(it.syncLine)) }
+            }
+        }
+    }
+
     /** You saw [message], the newest: the channel is read up to it. */
     fun markSeen(message: String) {
         viewModelScope.launch {
@@ -120,6 +132,7 @@ class ChannelViewModel(
 
     private suspend fun follow() {
         followed.changes().collect { change ->
+            syncRetry.follow(change)
             if ((change is Change.Messages && change.channel == channelId) || change is Change.Channels || change is Change.Members || change is Change.Sync || change is Change.Removed) {
                 followed.withWorkspace { workspace -> reload(workspace) }
             }
@@ -164,7 +177,7 @@ class ChannelViewModel(
         val channel = workspace.channels().find { it.id == channelId }
         val people = workspace.members()
         val gate = writeGate(channel, people, workspace.removal())
-        val syncLine = workspace.syncLine(people)
+        val syncLine = syncRetry.shown(workspace.syncLine(people))
         if (channel?.kind != ChannelKind.PRIVATE || !channel.isMember) return Around(channel, people, gate, syncLine, members = null)
         val members = workspace.privateMembers(channelId)
         val devices = if (members.management is Management.Elsewhere) workspace.myDevices() else emptyList()

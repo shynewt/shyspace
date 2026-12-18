@@ -8,11 +8,13 @@ import dev.shynewt.shyspace.core.removal
 import dev.shynewt.shyspace.core.WorkspaceHandle
 import dev.shynewt.shyspace.core.coreCall
 import dev.shynewt.shyspace.features.sync.SyncLine
+import dev.shynewt.shyspace.features.sync.SyncRetry
 import dev.shynewt.shyspace.features.sync.syncLine
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import uniffi.shy_core.Change
 import uniffi.shy_core.Channel
@@ -66,6 +68,7 @@ class HomeViewModel(private val core: ShyCore) : ViewModel() {
     private var shown: WorkspaceHandle? = null
     /** Keeps the shown workspace current; stopped before its handle is released. */
     private var showing: Job? = null
+    private val syncRetry = SyncRetry()
 
     init {
         viewModelScope.launch { open() }
@@ -81,6 +84,17 @@ class HomeViewModel(private val core: ShyCore) : ViewModel() {
             val workspaceId = workspace.workspaceId()
             workspace.close()
             show(workspaceId, emptyList())
+        }
+    }
+
+    /** Asks for a sync pass now, for Try again on a lasting sync problem. */
+    fun tryAgain() {
+        val handle = shown ?: return
+        viewModelScope.launch {
+            handle.withWorkspace { workspace ->
+                syncRetry.start(workspace::checkNow)
+                mutableState.update { state -> if (state is HomeState.Ready) state.copy(syncLine = syncRetry.shown(state.syncLine)) else state }
+            }
         }
     }
 
@@ -135,6 +149,7 @@ class HomeViewModel(private val core: ShyCore) : ViewModel() {
         shown = handle
         showing = viewModelScope.launch {
             handle.changes().collect { change ->
+                syncRetry.follow(change)
                 if (change is Change.Channels || change is Change.Messages || change is Change.Members || change is Change.Sync || change is Change.Removed) {
                     handle.withWorkspace { workspace -> showReady(workspace, failures) }
                 }
@@ -154,7 +169,7 @@ class HomeViewModel(private val core: ShyCore) : ViewModel() {
             openFailures = failures,
             privateAccess = privateAccess,
             removal = workspace.removal(),
-            syncLine = workspace.syncLine(members),
+            syncLine = syncRetry.shown(workspace.syncLine(members)),
         )
     }
 

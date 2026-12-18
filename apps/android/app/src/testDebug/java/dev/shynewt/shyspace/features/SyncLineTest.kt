@@ -1,6 +1,7 @@
 package dev.shynewt.shyspace.features
 
 import dev.shynewt.shyspace.core.Removal
+import dev.shynewt.shyspace.features.sync.LASTING_PROBLEM_MS
 import dev.shynewt.shyspace.features.sync.SyncLine
 import dev.shynewt.shyspace.features.sync.syncLine
 import dev.shynewt.shyspace.sampleMember
@@ -26,6 +27,24 @@ class SyncLineTest {
     @Test
     fun aFailedSyncSaysWhy() {
         val failed = syncing.copy(error = "The bucket can't be reached.")
+
+        assertEquals(SyncLine.Problem("The bucket can't be reached."), syncLine(failed, members = emptyList(), removal = null))
+    }
+
+    @Test
+    fun aFailedSyncLastsOnceItsFailedPassesSpanTwoMinutes() {
+        val failed = syncing.copy(error = "The bucket can't be reached.", failingSinceMs = 1_000, lastFailedMs = 1_000 + LASTING_PROBLEM_MS - 1)
+        val lasting = failed.copy(lastFailedMs = 1_000 + LASTING_PROBLEM_MS)
+
+        assertEquals(SyncLine.Problem("The bucket can't be reached."), syncLine(failed, members = emptyList(), removal = null))
+        assertEquals(SyncLine.Problem("The bucket can't be reached.", isLasting = true), syncLine(lasting, members = emptyList(), removal = null))
+    }
+
+    @Test
+    fun oneFailedPassIsABlipHoweverLongAgo() {
+        // The last pass before the phone went idle failed, and the app opens 20 minutes later.
+        val twentyMinutesAgo = System.currentTimeMillis() - 20 * 60_000
+        val failed = syncing.copy(error = "The bucket can't be reached.", failingSinceMs = twentyMinutesAgo, lastFailedMs = twentyMinutesAgo)
 
         assertEquals(SyncLine.Problem("The bucket can't be reached."), syncLine(failed, members = emptyList(), removal = null))
     }

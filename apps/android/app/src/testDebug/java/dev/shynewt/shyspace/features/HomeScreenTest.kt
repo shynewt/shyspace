@@ -55,6 +55,7 @@ class HomeScreenTest {
                     state = HomeState.Ready("w1", "Acme", channels = emptyList(), openFailures = emptyList()),
                     onOpenChannel = { _, _ -> },
                     onRetry = {},
+                    onTryAgain = {},
                     onRemoveFromDevice = {},
                     bottomBar = { MainTabBar(MainTab.HOME, activityCount = 0, onSelect = { chosen += it }) },
                     noWorkspaceContent = {},
@@ -76,6 +77,7 @@ class HomeScreenTest {
                     state = HomeState.Ready("w1", "Acme", channels = listOf(sampleChannel("design", unread = 3u, mentions = 2u)), openFailures = emptyList()),
                     onOpenChannel = { _, title -> opened += title },
                     onRetry = {},
+                    onTryAgain = {},
                     onRemoveFromDevice = {},
                     bottomBar = {},
                     noWorkspaceContent = {},
@@ -98,6 +100,7 @@ class HomeScreenTest {
                     state = HomeState.Failed("the bucket didn't answer"),
                     onOpenChannel = { _, _ -> },
                     onRetry = { retries++ },
+                    onTryAgain = {},
                     onRemoveFromDevice = {},
                     bottomBar = {},
                     noWorkspaceContent = {},
@@ -140,6 +143,7 @@ class HomeScreenTest {
                     state = HomeState.Failed("no device key", removable),
                     onOpenChannel = { _, _ -> },
                     onRetry = {},
+                    onTryAgain = {},
                     onRemoveFromDevice = onRemove,
                     bottomBar = {},
                     noWorkspaceContent = {},
@@ -155,6 +159,7 @@ class HomeScreenTest {
                     state = HomeState.Ready("w1", "Acme", channels = channels.toList(), openFailures = emptyList()),
                     onOpenChannel = { _, _ -> },
                     onRetry = {},
+                    onTryAgain = {},
                     onRemoveFromDevice = {},
                     bottomBar = {},
                     noWorkspaceContent = {},
@@ -182,6 +187,7 @@ class HomeScreenTest {
                     ),
                     onOpenChannel = { _, _ -> },
                     onRetry = {},
+                    onTryAgain = {},
                     onRemoveFromDevice = {},
                     bottomBar = {},
                     noWorkspaceContent = {},
@@ -219,7 +225,7 @@ class HomeScreenTest {
         shown = HomeState.Ready("w1", "Acme", channels = channels, members = members, openFailures = emptyList())
         compose.setContent {
             ShyTheme(isDark = false) {
-                HomeScreen(state = shown, onOpenChannel = { _, _ -> }, onRetry = {}, onRemoveFromDevice = onRemove, bottomBar = {}, noWorkspaceContent = {})
+                HomeScreen(state = shown, onOpenChannel = { _, _ -> }, onRetry = {}, onTryAgain = {}, onRemoveFromDevice = onRemove, bottomBar = {}, noWorkspaceContent = {})
             }
         }
     }

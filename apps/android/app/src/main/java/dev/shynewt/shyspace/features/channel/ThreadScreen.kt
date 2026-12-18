@@ -47,7 +47,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.shynewt.shyspace.R
-import dev.shynewt.shyspace.features.sync.SyncStatusLine
+import dev.shynewt.shyspace.features.sync.SyncStatus
 import dev.shynewt.shyspace.ui.rememberClock
 import dev.shynewt.shyspace.ui.DayDivider
 import dev.shynewt.shyspace.ui.theme.LocalShyColors
@@ -65,6 +65,7 @@ fun ThreadScreen(
     onEdit: suspend (message: String, text: String) -> Boolean,
     onReact: (message: String, emoji: String, active: Boolean) -> Unit,
     onDelete: (message: String) -> Unit,
+    onTryAgain: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
@@ -157,7 +158,7 @@ fun ThreadScreen(
                     }
                 }
             }
-            state.syncLine?.let { line -> SyncStatusLine(line, Modifier.padding(horizontal = GUTTER, vertical = 4.dp)) }
+            state.syncLine?.let { line -> SyncStatus(line, onTryAgain, Modifier.padding(horizontal = GUTTER, vertical = 4.dp)) }
             state.error?.let { error ->
                 Text(
                     error,

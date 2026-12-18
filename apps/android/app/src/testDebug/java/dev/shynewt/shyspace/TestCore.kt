@@ -8,6 +8,7 @@ import uniffi.shy_core.Networking
 import uniffi.shy_ffi.BucketSettings
 import uniffi.shy_ffi.DeviceKeyStore
 import uniffi.shy_ffi.DeviceKeyStoreException
+import uniffi.shy_ffi.MemoryBucket
 import uniffi.shy_ffi.ShyApp
 import uniffi.shy_ffi.ShyWorkspace
 
@@ -28,13 +29,13 @@ class MemoryKeyStore : DeviceKeyStore {
 }
 
 /**
- * A real core in [folder], offline, on a bucket kept in memory; pass [keys] again to start it anew
+ * A real core in [folder], offline, on [bucket], kept in memory; pass [keys] again to start it anew
  * on the same phone. Never under Robolectric: its sandbox loads the bindings a second time, but the
  * core holds one set of callbacks per process, so a core freed on one side calls into the other.
  */
-fun testCore(folder: File, keys: MemoryKeyStore = MemoryKeyStore()): ShyCore {
+fun testCore(folder: File, keys: MemoryKeyStore = MemoryKeyStore(), bucket: MemoryBucket = MemoryBucket()): ShyCore {
     CoreCallbackCrashes.failIfAny()
-    return ShyCore(ShyApp.withMemoryBucket(folder.path, keys, Networking.OFFLINE))
+    return ShyCore(ShyApp.onMemoryBucket(folder.path, keys, Networking.OFFLINE, bucket))
 }
 
 /**

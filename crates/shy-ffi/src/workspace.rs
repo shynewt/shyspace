@@ -370,6 +370,16 @@ impl ShyWorkspace {
     }
 }
 
+#[cfg(any(test, feature = "memory-bucket"))]
+#[uniffi::export]
+impl ShyWorkspace {
+    /// Checks at the pace of a workspace not used lately, at least five
+    /// minutes apart, from the next pass on. For tests.
+    pub fn sync_in_the_background(&self) {
+        self.inner.set_cadence(shy_core::sync::Cadence::Background);
+    }
+}
+
 #[uniffi::export]
 impl Subscription {
     pub fn cancel(&self) {

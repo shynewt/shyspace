@@ -159,6 +159,7 @@ fun ShyspaceNavigation(core: ShyCore, settings: AppSettings, linkKeeper: LinkKee
                             ready?.let { backStack.add(Route.Channel(it.workspaceId, channel.id, title)) }
                         },
                         onRetry = home::retry,
+                        onTryAgain = home::tryAgain,
                         onRemoveFromDevice = { workspaceId ->
                             activity.stopFollowing()
                             home.removeFromDevice(workspaceId, onRemoved = notices.onWorkspacesChanged)
@@ -241,6 +242,7 @@ fun ShyspaceNavigation(core: ShyCore, settings: AppSettings, linkKeeper: LinkKee
                         onLoadOlder = channel::loadOlder,
                         onOpenThread = { root -> backStack.add(Route.Thread(route.workspaceId, route.channelId, root.id, title)) },
                         onNotifyLevel = channel::setNotifyLevel,
+                        onTryAgain = channel::tryAgain,
                     )
                 }
                 entry<Route.Thread> { route ->
@@ -257,6 +259,7 @@ fun ShyspaceNavigation(core: ShyCore, settings: AppSettings, linkKeeper: LinkKee
                         onEdit = thread::edit,
                         onReact = thread::react,
                         onDelete = thread::delete,
+                        onTryAgain = thread::tryAgain,
                     )
                 }
                 entry<Route.Activity>(metadata = switchesAtOnce) {

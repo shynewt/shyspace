@@ -46,7 +46,7 @@ class SyncLineColoursTest {
         compose.setContent {
             ShyTheme(isDark = isDark) {
                 Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-                    HomeScreen(state, onOpenChannel = { _, _ -> }, onRetry = {}, onRemoveFromDevice = {}, bottomBar = {}, noWorkspaceContent = {})
+                    HomeScreen(state, onOpenChannel = { _, _ -> }, onRetry = {}, onTryAgain = {}, onRemoveFromDevice = {}, bottomBar = {}, noWorkspaceContent = {})
                 }
             }
         }

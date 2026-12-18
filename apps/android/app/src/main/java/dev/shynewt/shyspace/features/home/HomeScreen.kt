@@ -50,7 +50,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import dev.shynewt.shyspace.R
 import dev.shynewt.shyspace.core.Removal
-import dev.shynewt.shyspace.features.sync.SyncStatusLine
+import dev.shynewt.shyspace.features.sync.SyncStatus
 import dev.shynewt.shyspace.ui.Avatar
 import dev.shynewt.shyspace.ui.BadgeTone
 import dev.shynewt.shyspace.ui.CountBadge
@@ -70,6 +70,7 @@ fun HomeScreen(
     state: HomeState,
     onOpenChannel: (channel: Channel, title: String) -> Unit,
     onRetry: () -> Unit,
+    onTryAgain: () -> Unit,
     onRemoveFromDevice: (workspaceId: String) -> Unit,
     bottomBar: @Composable () -> Unit,
     noWorkspaceContent: @Composable (HomeState.NoWorkspace) -> Unit,
@@ -80,7 +81,7 @@ fun HomeScreen(
         HomeState.Loading -> Centered { CircularProgressIndicator() }
         is HomeState.NoWorkspace -> noWorkspaceContent(state)
         is HomeState.Failed -> OpenFailed(state, onRetry, onRemoveFromDevice)
-        is HomeState.Ready -> ChannelList(state, onOpenChannel, onRemoveFromDevice, bottomBar, notice)
+        is HomeState.Ready -> ChannelList(state, onOpenChannel, onTryAgain, onRemoveFromDevice, bottomBar, notice)
     }
 }
 
@@ -98,6 +99,7 @@ fun channelTitle(channel: Channel, members: List<Member>): String = when (channe
 private fun ChannelList(
     state: HomeState.Ready,
     onOpenChannel: (Channel, String) -> Unit,
+    onTryAgain: () -> Unit,
     onRemoveFromDevice: (workspaceId: String) -> Unit,
     bottomBar: @Composable () -> Unit,
     notice: @Composable () -> Unit,
@@ -155,7 +157,7 @@ private fun ChannelList(
                 }
             }
             state.syncLine?.let { line ->
-                item { SyncStatusLine(line, Modifier.padding(12.dp)) }
+                item { SyncStatus(line, onTryAgain, Modifier.padding(12.dp)) }
             }
             if (state.privateAccess == PrivateAccess.REMOVED || state.removal != null) {
                 item {

@@ -127,6 +127,7 @@ class ScreenImages {
             ),
             onOpenChannel = { _, _ -> },
             onRetry = {},
+            onTryAgain = {},
             onRemoveFromDevice = {},
             bottomBar = { MainTabBar(MainTab.HOME, activityCount = 2, onSelect = {}) },
             noWorkspaceContent = {},
@@ -181,7 +182,13 @@ class ScreenImages {
     }
 
     @Test
-    fun channel() = capture("channel") {
+    fun channel() = capture("channel") { generalChannel() }
+
+    @Test
+    fun channelSyncCard() = capture("channel-sync-card") { generalChannel(syncLine = lastingProblem()) }
+
+    @Composable
+    private fun generalChannel(syncLine: SyncLine? = null) {
         val messages = listOf(
             sampleMessage("1", "Ada", "Morning! The new build is on the bucket.", start),
             sampleMessage("2", "Ada", "Can someone try linking a phone?", start + minute),
@@ -201,6 +208,7 @@ class ScreenImages {
                 plainTexts = mapOf("6" to "@Linus the jump is in the docs too: the docs"),
                 isLoading = false,
                 channel = sampleChannel("general"),
+                syncLine = syncLine,
             ),
             onBack = {},
             onSend = { true },
@@ -211,11 +219,18 @@ class ScreenImages {
             onLoadOlder = {},
             onOpenThread = {},
             onNotifyLevel = {},
+            onTryAgain = {},
         )
     }
 
     @Test
-    fun thread() = capture("thread") {
+    fun thread() = capture("thread") { pixelThread() }
+
+    @Test
+    fun threadSyncCard() = capture("thread-sync-card") { pixelThread(syncLine = lastingProblem()) }
+
+    @Composable
+    private fun pixelThread(syncLine: SyncLine? = null) {
         ThreadScreen(
             channelTitle = "#general",
             state = ThreadState(
@@ -225,36 +240,48 @@ class ScreenImages {
                     sampleMessage("8", "Ada", "Tell me how the check code looks on yours.", start + 9 * minute),
                 ),
                 isLoading = false,
+                syncLine = syncLine,
             ),
-            onBack = {}, onReply = { true }, onSeen = {}, onEdit = { _, _ -> true }, onReact = { _, _, _ -> }, onDelete = {},
+            onBack = {}, onReply = { true }, onSeen = {}, onEdit = { _, _ -> true }, onReact = { _, _, _ -> }, onDelete = {}, onTryAgain = {},
         )
     }
 
     @Test
     fun homeSyncProblem() = capture("home-sync-problem") {
-        homeWithSyncProblem("can't reach the workspace's storage: Connection refused")
+        homeWithSyncProblem(SyncLine.Problem("can't reach the workspace's storage: Connection refused"))
     }
+
+    @Test
+    fun homeSyncCard() = capture("home-sync-card") { homeWithSyncProblem(lastingProblem()) }
+
+    @Test
+    fun homeSyncCardTryingAgain() = capture("home-sync-card-trying") { homeWithSyncProblem(lastingProblem().copy(isTryingAgain = true)) }
+
+    private fun lastingProblem() = SyncLine.Problem("can't reach the workspace's storage: Connection refused", isLasting = true)
 
     @Test
     fun homeLongSyncProblem() = capture("home-sync-problem-long") {
         homeWithSyncProblem(
-            "Your admin key signed a change this device never made: another device is acting as admin, " +
-                "or this one was restored from an old recovery snapshot. Keep only one admin device.",
+            SyncLine.Problem(
+                "Your admin key signed a change this device never made: another device is acting as admin, " +
+                    "or this one was restored from an old recovery snapshot. Keep only one admin device.",
+            ),
         )
     }
 
     @Composable
-    private fun homeWithSyncProblem(reason: String) {
+    private fun homeWithSyncProblem(problem: SyncLine.Problem) {
         HomeScreen(
             state = HomeState.Ready(
                 workspaceId = "w1",
                 workspaceName = "Acme",
                 channels = listOf(sampleChannel("general", unread = 4u), sampleChannel("design"), sampleChannel("notes", kind = ChannelKind.NOTES)),
                 openFailures = emptyList(),
-                syncLine = SyncLine.Problem(reason),
+                syncLine = problem,
             ),
             onOpenChannel = { _, _ -> },
             onRetry = {},
+            onTryAgain = {},
             onRemoveFromDevice = {},
             bottomBar = { MainTabBar(MainTab.HOME, activityCount = 0, onSelect = {}) },
             noWorkspaceContent = {},
@@ -282,12 +309,13 @@ class ScreenImages {
             onLoadOlder = {},
             onOpenThread = {},
             onNotifyLevel = {},
+            onTryAgain = {},
         )
     }
 
     @Test
     fun emptyChannel() = capture("channel-empty") {
-        ChannelScreen(title = "#releases", state = ChannelState(isLoading = false), onBack = {}, onSend = { true }, onSeen = {}, onEdit = { _, _ -> true }, onReact = { _, _, _ -> }, onDelete = {}, onLoadOlder = {}, onOpenThread = {}, onNotifyLevel = {})
+        ChannelScreen(title = "#releases", state = ChannelState(isLoading = false), onBack = {}, onSend = { true }, onSeen = {}, onEdit = { _, _ -> true }, onReact = { _, _, _ -> }, onDelete = {}, onLoadOlder = {}, onOpenThread = {}, onNotifyLevel = {}, onTryAgain = {})
     }
 
     @Test
@@ -418,6 +446,7 @@ class ScreenImages {
             ),
             onOpenChannel = { _, _ -> },
             onRetry = {},
+            onTryAgain = {},
             onRemoveFromDevice = {},
             bottomBar = { MainTabBar(MainTab.HOME, activityCount = 0, onSelect = {}) },
             noWorkspaceContent = {},
@@ -436,6 +465,7 @@ class ScreenImages {
             ),
             onOpenChannel = { _, _ -> },
             onRetry = {},
+            onTryAgain = {},
             onRemoveFromDevice = {},
             bottomBar = { MainTabBar(MainTab.HOME, activityCount = 0, onSelect = {}) },
             noWorkspaceContent = {},
@@ -454,6 +484,7 @@ class ScreenImages {
             ),
             onOpenChannel = { _, _ -> },
             onRetry = {},
+            onTryAgain = {},
             onRemoveFromDevice = {},
             bottomBar = { MainTabBar(MainTab.HOME, activityCount = 0, onSelect = {}) },
             noWorkspaceContent = {},
@@ -478,6 +509,7 @@ class ScreenImages {
             onLoadOlder = {},
             onOpenThread = {},
             onNotifyLevel = {},
+            onTryAgain = {},
         )
     }
 
@@ -508,6 +540,7 @@ class ScreenImages {
             ),
             onOpenChannel = { _, _ -> },
             onRetry = {},
+            onTryAgain = {},
             onRemoveFromDevice = {},
             bottomBar = {},
             noWorkspaceContent = {},
