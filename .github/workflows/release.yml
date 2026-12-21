@@ -94,7 +94,7 @@ jobs:
       - uses: pnpm/action-setup@v6.1.1
         with:
           version: 10
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
           cache: pnpm
@@ -127,7 +127,7 @@ jobs:
           jq -n --arg identity "$APPLE_SIGNING_IDENTITY" '{bundle: {macOS: {signingIdentity: $identity}}}' \
             > "$RUNNER_TEMP/signing.conf.json"
       - name: Build the app, and attach it to the draft release for a tag
-        uses: tauri-apps/tauri-action@v1.0.0
+        uses: tauri-apps/tauri-action@v1.0.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
