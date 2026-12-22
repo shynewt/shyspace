@@ -1,0 +1,844 @@
+{
+  "admin": "ada",
+  "changed_on_open": {
+    "phone": [
+      "meta unsettled_commit"
+    ]
+  },
+  "kinds": {
+    "DeviceChange": [
+      "Link",
+      "Remove"
+    ],
+    "HybridSignature": [
+      "Ed25519MlDsa65"
+    ],
+    "Op": [
+      "Profile",
+      "ChannelCreate",
+      "Message",
+      "Reaction",
+      "PageCreate",
+      "PageRename",
+      "DocUpdate",
+      "StorageSettings",
+      "MessageEdit",
+      "ChannelRename",
+      "Delete",
+      "Status",
+      "SealingKey",
+      "KeyGrant",
+      "Sealed",
+      "ProfileDetails",
+      "File",
+      "ProfilePicture",
+      "FileRename",
+      "WorkspaceIcon",
+      "WorkspaceLook",
+      "DeviceChange",
+      "DeviceKey",
+      "PersonSecrets",
+      "PersonKey"
+    ],
+    "OwnerChange": [
+      "Add",
+      "Remove",
+      "Rotate",
+      "HandOver",
+      "Claim"
+    ],
+    "PrivateOp": [
+      "Create",
+      "Owner",
+      "OwnerDelete",
+      "Leave",
+      "Content",
+      "Joined"
+    ],
+    "StatusAlerts": [
+      "All",
+      "Nothing",
+      "Mentions"
+    ]
+  },
+  "members": {
+    "ada": {
+      "channels": [
+        {
+          "dm_members": [
+            "ab0056668a5afd36e3abeb0fcdd8ca579cbf4ef76ef8e3cf85101933ee7807da"
+          ],
+          "id": "dm:f644accae99436d3a6bfed478b6bdd3d",
+          "is_member": true,
+          "kind": "dm",
+          "messages": [
+            {
+              "author": "ab0056668a5afd36e3abeb0fcdd8ca579cbf4ef76ef8e3cf85101933ee7807da",
+              "files": [],
+              "id": "dm:f644accae99436d3a6bfed478b6bdd3d/ab0056668a5afd36e3abeb0fcdd8ca57d4da824d603c4114",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "Just between us"
+            },
+            {
+              "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+              "files": [],
+              "id": "dm:f644accae99436d3a6bfed478b6bdd3d/e8ed126d96cda7d65b665f67cdea17d99f3803f71e0e4dc0",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "Are you around?"
+            }
+          ],
+          "name": ""
+        },
+        {
+          "dm_members": [],
+          "id": "e8ed126d96cda7d65b665f67cdea17d93ed5e4945c3a7704",
+          "is_member": true,
+          "kind": "public",
+          "messages": [
+            {
+              "author": "542536b4a72cd93124ca6821bab628e9ef2626fe6e67b855cc9aee755903ec6c",
+              "files": [],
+              "id": "542536b4a72cd93124ca6821bab628e9b72c6083ca07b00c",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "Carol was here"
+            },
+            {
+              "author": "ab0056668a5afd36e3abeb0fcdd8ca579cbf4ef76ef8e3cf85101933ee7807da",
+              "files": [],
+              "id": "ab0056668a5afd36e3abeb0fcdd8ca57f8bd72d2bbc8cf30",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": "e8ed126d96cda7d65b665f67cdea17d925aadc2237c7762f",
+              "text": "Glad to be here"
+            },
+            {
+              "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+              "files": [],
+              "id": "e8ed126d96cda7d65b665f67cdea17d9004d77fe85682ca3",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "Look at this [@Bob](shy://member/ab0056668a5afd36e3abeb0fcdd8ca579cbf4ef76ef8e3cf85101933ee7807da)"
+            },
+            {
+              "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+              "files": [],
+              "id": "e8ed126d96cda7d65b665f67cdea17d907fdf702e5904a0c",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "[@channel](shy://mention/channel) we ship today"
+            },
+            {
+              "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+              "files": [],
+              "id": "e8ed126d96cda7d65b665f67cdea17d925aadc2237c7762f",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "Welcome to the fixture"
+            },
+            {
+              "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+              "files": [],
+              "id": "e8ed126d96cda7d65b665f67cdea17d93c80e3da05fedeac",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "Past the watch's keys"
+            },
+            {
+              "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+              "files": [],
+              "id": "e8ed126d96cda7d65b665f67cdea17d95b4799613b409733",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": "e8ed126d96cda7d65b665f67cdea17d925aadc2237c7762f",
+              "text": "Glad you're here"
+            },
+            {
+              "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+              "files": [
+                {
+                  "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+                  "can_delete": true,
+                  "can_rename": true,
+                  "created_ms": 1797927788954,
+                  "id": "e8ed126d96cda7d65b665f67cdea17d9fe8a7064e1b64e05",
+                  "media_type": "text/plain",
+                  "message": "e8ed126d96cda7d65b665f67cdea17d9aa3206c0ffb5b948",
+                  "name": "first.txt",
+                  "place": "e8ed126d96cda7d65b665f67cdea17d93ed5e4945c3a7704",
+                  "size": 3
+                }
+              ],
+              "id": "e8ed126d96cda7d65b665f67cdea17d9aa3206c0ffb5b948",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "Two notes"
+            },
+            {
+              "author": "ab0056668a5afd36e3abeb0fcdd8ca579cbf4ef76ef8e3cf85101933ee7807da",
+              "files": [],
+              "id": "fbcbd369502da4f5b5428525561b393a4d477bfcd14be8e2",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "Also from the phone"
+            },
+            {
+              "author": "ab0056668a5afd36e3abeb0fcdd8ca579cbf4ef76ef8e3cf85101933ee7807da",
+              "files": [],
+              "id": "fbcbd369502da4f5b5428525561b393ad7fc3f40e46794f1",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "Last from the phone"
+            }
+          ],
+          "name": "general"
+        },
+        {
+          "dm_members": [],
+          "id": "fbcbd369502da4f5b5428525561b393aa1c377cb90a72c82",
+          "is_member": true,
+          "kind": "public",
+          "messages": [],
+          "name": "phone-notes"
+        },
+        {
+          "dm_members": [],
+          "id": "p:e8ed126d96cda7d65b665f67cdea17d9aea4ad72806e3a45566dc65eeb44011f",
+          "is_member": true,
+          "kind": "private",
+          "messages": [
+            {
+              "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+              "files": [],
+              "id": "p:e8ed126d96cda7d65b665f67cdea17d9aea4ad72806e3a45566dc65eeb44011f/e8ed126d96cda7d65b665f67cdea17d92014ccacddeb8f54",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "Only for the two of us"
+            }
+          ],
+          "name": "keys"
+        }
+      ],
+      "files": [
+        {
+          "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+          "id": "e8ed126d96cda7d65b665f67cdea17d9ec0d8cfbd5cafc11",
+          "media_type": "image/png",
+          "message": null,
+          "name": "dot.png",
+          "place": "e8ed126d96cda7d65b665f67cdea17d9d2dee27f6eaf09ae",
+          "size": 11
+        },
+        {
+          "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+          "id": "e8ed126d96cda7d65b665f67cdea17d9fe8a7064e1b64e05",
+          "media_type": "text/plain",
+          "message": "e8ed126d96cda7d65b665f67cdea17d9aa3206c0ffb5b948",
+          "name": "first.txt",
+          "place": "e8ed126d96cda7d65b665f67cdea17d93ed5e4945c3a7704",
+          "size": 3
+        }
+      ],
+      "members": [
+        {
+          "active": false,
+          "id": "542536b4a72cd93124ca6821bab628e9ef2626fe6e67b855cc9aee755903ec6c",
+          "is_admin": false,
+          "is_bot": false,
+          "name": "Carol",
+          "picture": null,
+          "status": null
+        },
+        {
+          "active": true,
+          "id": "67a024c06bf1329dcdc6d0d1b306c40d6bb1c95fcb2958b68ddab4e1e5907d74",
+          "is_admin": false,
+          "is_bot": false,
+          "name": "Dan",
+          "picture": null,
+          "status": null
+        },
+        {
+          "active": true,
+          "id": "9076a0e632258314a3f52ec9e10328d8e9b3f7d687836e94dfab3d05cdad252f",
+          "is_admin": false,
+          "is_bot": false,
+          "name": "Erin",
+          "picture": null,
+          "status": null
+        },
+        {
+          "active": true,
+          "id": "ab0056668a5afd36e3abeb0fcdd8ca579cbf4ef76ef8e3cf85101933ee7807da",
+          "is_admin": false,
+          "is_bot": false,
+          "name": "Bob",
+          "picture": null,
+          "status": null
+        },
+        {
+          "active": true,
+          "id": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+          "is_admin": true,
+          "is_bot": false,
+          "name": "Ada",
+          "picture": "08504d48414af2e4211fed9aed5097e8",
+          "status": null
+        }
+      ],
+      "pages": [
+        {
+          "id": "ab0056668a5afd36e3abeb0fcdd8ca57f7d2f9e12c91c97f",
+          "parent": null,
+          "text": "Ask [@Ada](shy://0123456789abcdef/member/e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a) about keys",
+          "title": "Plan"
+        },
+        {
+          "id": "e8ed126d96cda7d65b665f67cdea17d964ba590239c1c7a1",
+          "parent": null,
+          "text": "# Welcome to shyspace\n\nEverything here is end-to-end encrypted. Your bucket only ever stores ciphertext.\n\n- **Chat** in channels, react, and reply.\n- **Pages** are collaborative markdown. Type together in real time.\n- **Share a page** in chat by pasting its link; the card stays live.\n- **Agents** join with an invite code like anyone else.\n\nPress `Ctrl K` to search everything.\n",
+          "title": "Getting started"
+        },
+        {
+          "id": "e8ed126d96cda7d65b665f67cdea17d9d2dee27f6eaf09ae",
+          "parent": null,
+          "text": "![](shy://file/e8ed126d96cda7d65b665f67cdea17d9ec0d8cfbd5cafc11)",
+          "title": "Photos"
+        }
+      ]
+    },
+    "bob": {
+      "channels": [
+        {
+          "dm_members": [
+            "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a"
+          ],
+          "id": "dm:f644accae99436d3a6bfed478b6bdd3d",
+          "is_member": true,
+          "kind": "dm",
+          "messages": [
+            {
+              "author": "ab0056668a5afd36e3abeb0fcdd8ca579cbf4ef76ef8e3cf85101933ee7807da",
+              "files": [],
+              "id": "dm:f644accae99436d3a6bfed478b6bdd3d/ab0056668a5afd36e3abeb0fcdd8ca57d4da824d603c4114",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "Just between us"
+            },
+            {
+              "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+              "files": [],
+              "id": "dm:f644accae99436d3a6bfed478b6bdd3d/e8ed126d96cda7d65b665f67cdea17d99f3803f71e0e4dc0",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "Are you around?"
+            }
+          ],
+          "name": ""
+        },
+        {
+          "dm_members": [],
+          "id": "e8ed126d96cda7d65b665f67cdea17d93ed5e4945c3a7704",
+          "is_member": true,
+          "kind": "public",
+          "messages": [
+            {
+              "author": "542536b4a72cd93124ca6821bab628e9ef2626fe6e67b855cc9aee755903ec6c",
+              "files": [],
+              "id": "542536b4a72cd93124ca6821bab628e9b72c6083ca07b00c",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "Carol was here"
+            },
+            {
+              "author": "ab0056668a5afd36e3abeb0fcdd8ca579cbf4ef76ef8e3cf85101933ee7807da",
+              "files": [],
+              "id": "ab0056668a5afd36e3abeb0fcdd8ca57f8bd72d2bbc8cf30",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": "e8ed126d96cda7d65b665f67cdea17d925aadc2237c7762f",
+              "text": "Glad to be here"
+            },
+            {
+              "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+              "files": [],
+              "id": "e8ed126d96cda7d65b665f67cdea17d9004d77fe85682ca3",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "Look at this [@Bob](shy://member/ab0056668a5afd36e3abeb0fcdd8ca579cbf4ef76ef8e3cf85101933ee7807da)"
+            },
+            {
+              "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+              "files": [],
+              "id": "e8ed126d96cda7d65b665f67cdea17d907fdf702e5904a0c",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "[@channel](shy://mention/channel) we ship today"
+            },
+            {
+              "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+              "files": [],
+              "id": "e8ed126d96cda7d65b665f67cdea17d925aadc2237c7762f",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "Welcome to the fixture"
+            },
+            {
+              "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+              "files": [],
+              "id": "e8ed126d96cda7d65b665f67cdea17d93c80e3da05fedeac",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "Past the watch's keys"
+            },
+            {
+              "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+              "files": [],
+              "id": "e8ed126d96cda7d65b665f67cdea17d95b4799613b409733",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": "e8ed126d96cda7d65b665f67cdea17d925aadc2237c7762f",
+              "text": "Glad you're here"
+            },
+            {
+              "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+              "files": [
+                {
+                  "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+                  "can_delete": false,
+                  "can_rename": false,
+                  "created_ms": 1797927788954,
+                  "id": "e8ed126d96cda7d65b665f67cdea17d9fe8a7064e1b64e05",
+                  "media_type": "text/plain",
+                  "message": "e8ed126d96cda7d65b665f67cdea17d9aa3206c0ffb5b948",
+                  "name": "first.txt",
+                  "place": "e8ed126d96cda7d65b665f67cdea17d93ed5e4945c3a7704",
+                  "size": 3
+                }
+              ],
+              "id": "e8ed126d96cda7d65b665f67cdea17d9aa3206c0ffb5b948",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "Two notes"
+            },
+            {
+              "author": "ab0056668a5afd36e3abeb0fcdd8ca579cbf4ef76ef8e3cf85101933ee7807da",
+              "files": [],
+              "id": "fbcbd369502da4f5b5428525561b393a4d477bfcd14be8e2",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "Also from the phone"
+            },
+            {
+              "author": "ab0056668a5afd36e3abeb0fcdd8ca579cbf4ef76ef8e3cf85101933ee7807da",
+              "files": [],
+              "id": "fbcbd369502da4f5b5428525561b393ad7fc3f40e46794f1",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "Last from the phone"
+            }
+          ],
+          "name": "general"
+        },
+        {
+          "dm_members": [],
+          "id": "fbcbd369502da4f5b5428525561b393aa1c377cb90a72c82",
+          "is_member": true,
+          "kind": "public",
+          "messages": [],
+          "name": "phone-notes"
+        },
+        {
+          "dm_members": [],
+          "id": "p:e8ed126d96cda7d65b665f67cdea17d9aea4ad72806e3a45566dc65eeb44011f",
+          "is_member": true,
+          "kind": "private",
+          "messages": [
+            {
+              "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+              "files": [],
+              "id": "p:e8ed126d96cda7d65b665f67cdea17d9aea4ad72806e3a45566dc65eeb44011f/e8ed126d96cda7d65b665f67cdea17d92014ccacddeb8f54",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "Only for the two of us"
+            }
+          ],
+          "name": "keys"
+        }
+      ],
+      "files": [
+        {
+          "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+          "id": "e8ed126d96cda7d65b665f67cdea17d9ec0d8cfbd5cafc11",
+          "media_type": "image/png",
+          "message": null,
+          "name": "dot.png",
+          "place": "e8ed126d96cda7d65b665f67cdea17d9d2dee27f6eaf09ae",
+          "size": 11
+        },
+        {
+          "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+          "id": "e8ed126d96cda7d65b665f67cdea17d9fe8a7064e1b64e05",
+          "media_type": "text/plain",
+          "message": "e8ed126d96cda7d65b665f67cdea17d9aa3206c0ffb5b948",
+          "name": "first.txt",
+          "place": "e8ed126d96cda7d65b665f67cdea17d93ed5e4945c3a7704",
+          "size": 3
+        }
+      ],
+      "members": [
+        {
+          "active": false,
+          "id": "542536b4a72cd93124ca6821bab628e9ef2626fe6e67b855cc9aee755903ec6c",
+          "is_admin": false,
+          "is_bot": false,
+          "name": "Carol",
+          "picture": null,
+          "status": null
+        },
+        {
+          "active": true,
+          "id": "67a024c06bf1329dcdc6d0d1b306c40d6bb1c95fcb2958b68ddab4e1e5907d74",
+          "is_admin": false,
+          "is_bot": false,
+          "name": "",
+          "picture": null,
+          "status": null
+        },
+        {
+          "active": true,
+          "id": "9076a0e632258314a3f52ec9e10328d8e9b3f7d687836e94dfab3d05cdad252f",
+          "is_admin": false,
+          "is_bot": false,
+          "name": "",
+          "picture": null,
+          "status": null
+        },
+        {
+          "active": true,
+          "id": "ab0056668a5afd36e3abeb0fcdd8ca579cbf4ef76ef8e3cf85101933ee7807da",
+          "is_admin": false,
+          "is_bot": false,
+          "name": "Bob",
+          "picture": null,
+          "status": null
+        },
+        {
+          "active": true,
+          "id": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+          "is_admin": true,
+          "is_bot": false,
+          "name": "Ada",
+          "picture": "08504d48414af2e4211fed9aed5097e8",
+          "status": null
+        }
+      ],
+      "pages": [
+        {
+          "id": "ab0056668a5afd36e3abeb0fcdd8ca57f7d2f9e12c91c97f",
+          "parent": null,
+          "text": "Ask [@Ada](shy://0123456789abcdef/member/e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a) about keys",
+          "title": "Plan"
+        },
+        {
+          "id": "e8ed126d96cda7d65b665f67cdea17d964ba590239c1c7a1",
+          "parent": null,
+          "text": "# Welcome to shyspace\n\nEverything here is end-to-end encrypted. Your bucket only ever stores ciphertext.\n\n- **Chat** in channels, react, and reply.\n- **Pages** are collaborative markdown. Type together in real time.\n- **Share a page** in chat by pasting its link; the card stays live.\n- **Agents** join with an invite code like anyone else.\n\nPress `Ctrl K` to search everything.\n",
+          "title": "Getting started"
+        },
+        {
+          "id": "e8ed126d96cda7d65b665f67cdea17d9d2dee27f6eaf09ae",
+          "parent": null,
+          "text": "![](shy://file/e8ed126d96cda7d65b665f67cdea17d9ec0d8cfbd5cafc11)",
+          "title": "Photos"
+        }
+      ]
+    },
+    "phone": {
+      "channels": [
+        {
+          "dm_members": [
+            "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a"
+          ],
+          "id": "dm:f644accae99436d3a6bfed478b6bdd3d",
+          "is_member": true,
+          "kind": "dm",
+          "messages": [
+            {
+              "author": "ab0056668a5afd36e3abeb0fcdd8ca579cbf4ef76ef8e3cf85101933ee7807da",
+              "files": [],
+              "id": "dm:f644accae99436d3a6bfed478b6bdd3d/ab0056668a5afd36e3abeb0fcdd8ca57d4da824d603c4114",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "Just between us"
+            },
+            {
+              "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+              "files": [],
+              "id": "dm:f644accae99436d3a6bfed478b6bdd3d/e8ed126d96cda7d65b665f67cdea17d99f3803f71e0e4dc0",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "Are you around?"
+            }
+          ],
+          "name": ""
+        },
+        {
+          "dm_members": [],
+          "id": "e8ed126d96cda7d65b665f67cdea17d93ed5e4945c3a7704",
+          "is_member": true,
+          "kind": "public",
+          "messages": [
+            {
+              "author": "542536b4a72cd93124ca6821bab628e9ef2626fe6e67b855cc9aee755903ec6c",
+              "files": [],
+              "id": "542536b4a72cd93124ca6821bab628e9b72c6083ca07b00c",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "Carol was here"
+            },
+            {
+              "author": "ab0056668a5afd36e3abeb0fcdd8ca579cbf4ef76ef8e3cf85101933ee7807da",
+              "files": [],
+              "id": "ab0056668a5afd36e3abeb0fcdd8ca57f8bd72d2bbc8cf30",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": "e8ed126d96cda7d65b665f67cdea17d925aadc2237c7762f",
+              "text": "Glad to be here"
+            },
+            {
+              "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+              "files": [],
+              "id": "e8ed126d96cda7d65b665f67cdea17d9004d77fe85682ca3",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "Look at this [@Bob](shy://member/ab0056668a5afd36e3abeb0fcdd8ca579cbf4ef76ef8e3cf85101933ee7807da)"
+            },
+            {
+              "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+              "files": [],
+              "id": "e8ed126d96cda7d65b665f67cdea17d907fdf702e5904a0c",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "[@channel](shy://mention/channel) we ship today"
+            },
+            {
+              "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+              "files": [],
+              "id": "e8ed126d96cda7d65b665f67cdea17d925aadc2237c7762f",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "Welcome to the fixture"
+            },
+            {
+              "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+              "files": [],
+              "id": "e8ed126d96cda7d65b665f67cdea17d93c80e3da05fedeac",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "Past the watch's keys"
+            },
+            {
+              "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+              "files": [],
+              "id": "e8ed126d96cda7d65b665f67cdea17d95b4799613b409733",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": "e8ed126d96cda7d65b665f67cdea17d925aadc2237c7762f",
+              "text": "Glad you're here"
+            },
+            {
+              "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+              "files": [
+                {
+                  "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+                  "can_delete": false,
+                  "can_rename": false,
+                  "created_ms": 1797927788954,
+                  "id": "e8ed126d96cda7d65b665f67cdea17d9fe8a7064e1b64e05",
+                  "media_type": "text/plain",
+                  "message": "e8ed126d96cda7d65b665f67cdea17d9aa3206c0ffb5b948",
+                  "name": "first.txt",
+                  "place": "e8ed126d96cda7d65b665f67cdea17d93ed5e4945c3a7704",
+                  "size": 3
+                }
+              ],
+              "id": "e8ed126d96cda7d65b665f67cdea17d9aa3206c0ffb5b948",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "Two notes"
+            },
+            {
+              "author": "ab0056668a5afd36e3abeb0fcdd8ca579cbf4ef76ef8e3cf85101933ee7807da",
+              "files": [],
+              "id": "fbcbd369502da4f5b5428525561b393a4d477bfcd14be8e2",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "Also from the phone"
+            },
+            {
+              "author": "ab0056668a5afd36e3abeb0fcdd8ca579cbf4ef76ef8e3cf85101933ee7807da",
+              "files": [],
+              "id": "fbcbd369502da4f5b5428525561b393ad7fc3f40e46794f1",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "Last from the phone"
+            }
+          ],
+          "name": "general"
+        },
+        {
+          "dm_members": [],
+          "id": "fbcbd369502da4f5b5428525561b393aa1c377cb90a72c82",
+          "is_member": true,
+          "kind": "public",
+          "messages": [],
+          "name": "phone-notes"
+        },
+        {
+          "dm_members": [],
+          "id": "p:e8ed126d96cda7d65b665f67cdea17d9aea4ad72806e3a45566dc65eeb44011f",
+          "is_member": true,
+          "kind": "private",
+          "messages": [
+            {
+              "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+              "files": [],
+              "id": "p:e8ed126d96cda7d65b665f67cdea17d9aea4ad72806e3a45566dc65eeb44011f/e8ed126d96cda7d65b665f67cdea17d92014ccacddeb8f54",
+              "is_edited": false,
+              "reactions": [],
+              "reply_to": null,
+              "text": "Only for the two of us"
+            }
+          ],
+          "name": "keys"
+        }
+      ],
+      "files": [
+        {
+          "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+          "id": "e8ed126d96cda7d65b665f67cdea17d9ec0d8cfbd5cafc11",
+          "media_type": "image/png",
+          "message": null,
+          "name": "dot.png",
+          "place": "e8ed126d96cda7d65b665f67cdea17d9d2dee27f6eaf09ae",
+          "size": 11
+        },
+        {
+          "author": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+          "id": "e8ed126d96cda7d65b665f67cdea17d9fe8a7064e1b64e05",
+          "media_type": "text/plain",
+          "message": "e8ed126d96cda7d65b665f67cdea17d9aa3206c0ffb5b948",
+          "name": "first.txt",
+          "place": "e8ed126d96cda7d65b665f67cdea17d93ed5e4945c3a7704",
+          "size": 3
+        }
+      ],
+      "members": [
+        {
+          "active": false,
+          "id": "542536b4a72cd93124ca6821bab628e9ef2626fe6e67b855cc9aee755903ec6c",
+          "is_admin": false,
+          "is_bot": false,
+          "name": "Carol",
+          "picture": null,
+          "status": null
+        },
+        {
+          "active": true,
+          "id": "67a024c06bf1329dcdc6d0d1b306c40d6bb1c95fcb2958b68ddab4e1e5907d74",
+          "is_admin": false,
+          "is_bot": false,
+          "name": "",
+          "picture": null,
+          "status": null
+        },
+        {
+          "active": true,
+          "id": "9076a0e632258314a3f52ec9e10328d8e9b3f7d687836e94dfab3d05cdad252f",
+          "is_admin": false,
+          "is_bot": false,
+          "name": "",
+          "picture": null,
+          "status": null
+        },
+        {
+          "active": true,
+          "id": "ab0056668a5afd36e3abeb0fcdd8ca579cbf4ef76ef8e3cf85101933ee7807da",
+          "is_admin": false,
+          "is_bot": false,
+          "name": "Bob",
+          "picture": null,
+          "status": null
+        },
+        {
+          "active": true,
+          "id": "e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a",
+          "is_admin": true,
+          "is_bot": false,
+          "name": "Ada",
+          "picture": "08504d48414af2e4211fed9aed5097e8",
+          "status": null
+        }
+      ],
+      "pages": [
+        {
+          "id": "ab0056668a5afd36e3abeb0fcdd8ca57f7d2f9e12c91c97f",
+          "parent": null,
+          "text": "Ask [@Ada](shy://0123456789abcdef/member/e8ed126d96cda7d65b665f67cdea17d9bb1791acfd56c6dcb86295a63315fe3a) about keys",
+          "title": "Plan"
+        },
+        {
+          "id": "e8ed126d96cda7d65b665f67cdea17d964ba590239c1c7a1",
+          "parent": null,
+          "text": "# Welcome to shyspace\n\nEverything here is end-to-end encrypted. Your bucket only ever stores ciphertext.\n\n- **Chat** in channels, react, and reply.\n- **Pages** are collaborative markdown. Type together in real time.\n- **Share a page** in chat by pasting its link; the card stays live.\n- **Agents** join with an invite code like anyone else.\n\nPress `Ctrl K` to search everything.\n",
+          "title": "Getting started"
+        },
+        {
+          "id": "e8ed126d96cda7d65b665f67cdea17d9d2dee27f6eaf09ae",
+          "parent": null,
+          "text": "![](shy://file/e8ed126d96cda7d65b665f67cdea17d9ec0d8cfbd5cafc11)",
+          "title": "Photos"
+        }
+      ]
+    }
+  },
+  "signed_as": [
+    "phone"
+  ],
+  "view_rules": 10
+}
