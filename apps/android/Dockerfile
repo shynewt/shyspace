@@ -14,6 +14,7 @@ ENV PATH="${ANDROID_HOME}/cmdline-tools/latest/bin:${ANDROID_HOME}/platform-tool
 ARG NDK_VERSION=29.0.14206865
 ENV ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}
 
+# build-tools unpacks apksigner for root alone, but under Docker signing runs as the invoking user.
 # The zip's SHA-1 matches Google's repository2-3.xml; its SHA-256 is pinned here.
 ARG CMDLINE_TOOLS_SHA256=0877a1d048fe4a24efe2eff536ca4223f7adeb58648bb81909d33c446918cfa8
 RUN mkdir -p ${ANDROID_HOME}/cmdline-tools && \
@@ -23,7 +24,8 @@ RUN mkdir -p ${ANDROID_HOME}/cmdline-tools && \
     mv /tmp/cmdline-tools/cmdline-tools ${ANDROID_HOME}/cmdline-tools/latest && \
     rm -rf /tmp/cmdline-tools.zip /tmp/cmdline-tools && \
     (yes | sdkmanager --licenses > /dev/null) && \
-    sdkmanager "platforms;android-37.2" "build-tools;37.0.0" "platform-tools" "ndk;${NDK_VERSION}" > /dev/null
+    sdkmanager "platforms;android-37.2" "build-tools;37.0.0" "platform-tools" "ndk;${NDK_VERSION}" > /dev/null && \
+    chmod -R a+rX ${ANDROID_HOME}/build-tools
 
 ARG RUST_VERSION
 # rustup-init itself, pinned with the checksum rustup publishes beside it (x86_64 build machines).

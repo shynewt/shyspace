@@ -43,7 +43,8 @@ debug: image
 	@ls -lh app/build/outputs/apk/debug/*.apk
 
 # The unsigned release APK of VERSION (0.1.6, or 0.1.6-2 for a pre-release), checked for the
-# 16 KB pages newer phones use; signing it comes after, outside Gradle.
+# 16 KB pages newer phones use; signing it comes after, outside Gradle. That the user who signs
+# can run apksigner is checked here, since only a release's own build signs.
 RELEASE_APK := app/build/outputs/apk/release/app-release-unsigned.apk
 BUILD_TOOLS := /opt/android-sdk/build-tools/$(shell sed -n 's/.*"build-tools;\([0-9.]*\)".*/\1/p' Dockerfile)
 release: image
@@ -51,6 +52,7 @@ release: image
 	@./version-code.sh "$(VERSION)" >/dev/null
 	$(call gradle,assembleRelease -PversionName=$(VERSION) -PversionCode=$(shell ./version-code.sh "$(VERSION)"))
 	$(RUN) $(BUILD_TOOLS)/zipalign -c -P 16 4 $(RELEASE_APK)
+	$(SIGNING) $(IMAGE) $(BUILD_TOOLS)/apksigner --version
 	@ls -lh $(RELEASE_APK)
 
 # The release signing key lives outside the repository, backed up with its password; only the

@@ -164,7 +164,7 @@ cat ~/.tauri/shyspace-updater.key.pub
 
 ### The Android app
 
-The release workflow builds the Android release APK on every run, unsigned. Once the repository variable `SHIP_ANDROID` is `true`, a tag's build then signs it with the release key (`make sign-release`, which fails unless the APK carries the certificate in `apps/android/release-cert.sha256`) and attaches `shyspace-<version>-android.apk`, its `.sha256`, and a copy named `shyspace-android.apk` for `releases/latest/download/` links and apps like Obtainium.
+The release workflow builds the Android release APK on every run, unsigned, and checks that the signing tool runs as the user who will sign. Once the repository variable `SHIP_ANDROID` is `true`, a tag's build then signs it with the release key (`make sign-release`, which fails unless the APK carries the certificate in `apps/android/release-cert.sha256`) and attaches `shyspace-<version>-android.apk`, its `.sha256`, and a copy named `shyspace-android.apk` for `releases/latest/download/` links and apps like Obtainium.
 
 The release key is made once, by the person who makes releases. Every release must be signed with it: Android installs an update only over an app signed with the same key, so without it no phone can update again, short of uninstalling, which deletes its workspaces. Back the file and its password up together, somewhere safe, before anything else; on another computer, put the backup back in `~/.local/share/shyspace-signing/` rather than making a new key (`make release-keystore` refuses while `release-cert.sha256` is committed). Run these in a terminal, since two of them ask for the password:
 
