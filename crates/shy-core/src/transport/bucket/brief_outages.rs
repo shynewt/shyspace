@@ -14,7 +14,7 @@ use object_store::{
     },
 };
 
-use super::BucketConfig;
+use super::{Bucket, BucketConfig, Login};
 
 const WORKSPACE: &str = "w";
 const OUTGROWN_KEY: &str = "w/recovery/outgrown";
@@ -126,10 +126,17 @@ fn settings() -> BucketConfig {
     }
 }
 
+fn connected_through(http: impl HttpConnector + Clone) -> Bucket {
+    let settings = settings();
+    Login::shared(settings.clone())
+        .connect_with(|credentials| settings.sign_in_through(WORKSPACE, credentials, http.clone()))
+        .unwrap()
+}
+
 #[tokio::test]
 async fn a_delete_the_bucket_is_briefly_unavailable_for_is_tried_again() {
     let scripted = ScriptedBucket::failing(1, UNAVAILABLE);
-    let bucket = settings().connect_through(WORKSPACE, scripted.clone()).unwrap();
+    let bucket = connected_through(scripted.clone());
 
     bucket.delete_recovery_outgrown().await.unwrap();
 
@@ -139,7 +146,7 @@ async fn a_delete_the_bucket_is_briefly_unavailable_for_is_tried_again() {
 #[tokio::test]
 async fn a_delete_the_bucket_refuses_fails_without_trying_again() {
     let scripted = ScriptedBucket::failing(1, REFUSED);
-    let bucket = settings().connect_through(WORKSPACE, scripted.clone()).unwrap();
+    let bucket = connected_through(scripted.clone());
 
     let error = bucket.delete_recovery_outgrown().await.unwrap_err();
 

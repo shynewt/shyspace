@@ -317,6 +317,7 @@ pub enum Purpose {
     LinkStopped,
     LinkOutcome,
     LinkWelcome,
+    StorageGrant,
     #[cfg(test)]
     Test,
     #[cfg(test)]
@@ -338,6 +339,7 @@ impl Purpose {
             Self::LinkStopped => "shyspace link stopped signature v1",
             Self::LinkOutcome => "shyspace link outcome signature v1",
             Self::LinkWelcome => "shyspace link welcome signature v1",
+            Self::StorageGrant => "shyspace storage grant signature v1",
             #[cfg(test)]
             Self::Test => "test purpose",
             #[cfg(test)]

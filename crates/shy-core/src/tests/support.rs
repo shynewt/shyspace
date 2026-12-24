@@ -24,7 +24,7 @@ use crate::{
     },
     signing::SigningKeys,
     storage::{ProofKind, StoredKey, TEST_DB_KEY},
-    transport::bucket::{Bucket, Connector},
+    transport::bucket::{Bucket, Connector, Login},
     views::InviteState,
 };
 
@@ -394,7 +394,7 @@ pub fn memory_bucket() -> Bucket {
 /// Connects every workspace to the same in-memory bucket, whatever the settings.
 pub fn connector(bucket: &Bucket) -> Connector {
     let bucket = bucket.clone();
-    Arc::new(move |_: &str, _: &BucketConfig| Ok(bucket.clone()))
+    Arc::new(move |_: &str, _: &Login| Ok(bucket.clone()))
 }
 
 /// The texts of the latest messages in `channel`, as `member` sees them.

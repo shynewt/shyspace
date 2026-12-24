@@ -12,8 +12,8 @@ use tracing::warn;
 
 use super::replicate::is_unfetched;
 use crate::{
-    transport::heads::{Head, key_tag},
-    workspace::Workspace,
+    transport::heads::Head,
+    workspace::{Workspace, passes::login_tag},
 };
 
 const SIGNATURE_DOMAIN: &str = "shyspace head hint v1";
@@ -123,7 +123,7 @@ impl Workspace {
         }
         let head = Head {
             last_seq: pushed,
-            key: key_tag(&self.bucket_config()?.access_key_id),
+            key: login_tag(&self.login()?),
         };
         if current == Some(head) {
             self.inner.confirmed_head_seq.store(pushed, Ordering::SeqCst);

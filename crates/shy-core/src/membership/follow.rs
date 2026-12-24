@@ -10,7 +10,7 @@ use super::{
     mls::{MapKeyMismatch, Mls},
 };
 use crate::{
-    transport::read_failures::is_unreadable_object,
+    transport::{bucket::login::Reach, read_failures::is_unreadable_object},
     views::Change,
     workspace::{State, Workspace},
 };
@@ -200,7 +200,12 @@ impl Workspace {
     /// right; only those are fetched and compared. A slot that can't be read
     /// is written over: anyone with the bucket keys can put an object there
     /// that a plain GET is refused, to keep members from following.
+    /// Not on a device with a write pass: nobody without the main key could
+    /// have changed a slot, and it can't write one.
     pub(crate) async fn republish_commits(&self) -> Result<()> {
+        if self.bucket().reach() != Reach::Everywhere {
+            return Ok(());
+        }
         // Before the commits are read, so one finished meanwhile is put up
         // by a later pass.
         let had_late_commit = self.inner.has_late_commit.swap(false, Ordering::SeqCst);

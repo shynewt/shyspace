@@ -22,9 +22,11 @@ use crate::{
     signing::{HybridSignature, Purpose, Scheme, SignerId, SigningKeys},
 };
 
+/// The version of a link code to a workspace without write passes.
+const WITHOUT_PASSES: u32 = 3;
 const LINK_CODE: CodeKind = CodeKind {
     tag: "shyl",
-    version: 3,
+    version: 4,
     oldest_accepted: 3,
     name: "link code",
     if_older: "Both devices need the same version.",
@@ -125,9 +127,17 @@ impl std::fmt::Debug for LinkCode {
 
 impl LinkCode {
     pub fn encode(&self) -> Result<String> {
+        self.encode_after(&LINK_CODE.prefix_of(WITHOUT_PASSES))
+    }
+
+    /// As [`Invite::encode_where_passes_are_on`](super::invite::Invite::encode_where_passes_are_on).
+    pub fn encode_where_passes_are_on(&self) -> Result<String> {
+        self.encode_after(&LINK_CODE.prefix())
+    }
+
+    fn encode_after(&self, prefix: &str) -> Result<String> {
         Ok(format!(
-            "{}{}",
-            LINK_CODE.prefix(),
+            "{prefix}{}",
             URL_SAFE_NO_PAD.encode(postcard::to_stdvec(self)?)
         ))
     }

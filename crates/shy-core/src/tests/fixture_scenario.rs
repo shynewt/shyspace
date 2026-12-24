@@ -12,6 +12,7 @@ use super::{
     fixture_forks::{sign_as_the_phone, write_what_this_version_cant_read},
     fixture_linking::link_bobs_devices,
     fixture_notices::push_notices_to_the_phone,
+    fixture_passes::leave_a_move_to_passes_half_way,
     fixture_retries::leave_work_to_retry,
     fixture_snapshots::snapshot,
     fixture_stores::save_bucket,
@@ -72,6 +73,7 @@ pub async fn make_fixture(folder: &Path) -> Result<()> {
 
     // Last, as a pass that works would unlock it.
     phone.lock_as_likely_removed()?;
+    leave_a_move_to_passes_half_way(&ada, &bob)?;
 
     let kit = ada.recovery_kit().await?;
     std::fs::write(folder.join("recovery-kit"), kit.as_bytes())?;
@@ -84,6 +86,7 @@ pub async fn make_fixture(folder: &Path) -> Result<()> {
             "phone": snapshot(&phone)?,
         },
         "signed_as": ["phone"],
+        "moving_to_passes": { "main_key_on": "ada", "pass_on": "bob" },
         "changed_on_open": { "phone": ["meta unsettled_commit"] },
         "view_rules": VIEW_RULES,
         "kinds": kinds_as_json(&kinds_now()),

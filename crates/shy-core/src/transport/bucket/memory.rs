@@ -9,7 +9,7 @@ use std::sync::{
 
 use object_store::{ObjectStore, memory::InMemory, path::Path};
 
-use super::{Bucket, BucketConfig, Connector};
+use super::{Bucket, Connector, login::Login};
 
 /// One bucket for every workspace connected through it, whatever the
 /// settings. It's gone when the process ends.
@@ -22,7 +22,7 @@ pub struct MemoryBucket {
 impl MemoryBucket {
     pub fn connector(&self) -> Connector {
         let bucket = Bucket::without_signing(Arc::new(self.clone()));
-        Arc::new(move |_: &str, _: &BucketConfig| Ok(bucket.clone()))
+        Arc::new(move |_: &str, _: &Login| Ok(bucket.clone()))
     }
 
     pub fn take_down(&self) {

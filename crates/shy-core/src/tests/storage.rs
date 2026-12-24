@@ -6,7 +6,7 @@ use super::support::*;
 use crate::{
     ops::{Op, OpBody},
     transport::bucket::{
-        BucketConfig, Connector, MAX_ACCESS_KEY_ID_CHARS, MAX_BUCKET_CHARS, MAX_REGION_CHARS,
+        BucketConfig, Connector, Login, MAX_ACCESS_KEY_ID_CHARS, MAX_BUCKET_CHARS, MAX_REGION_CHARS,
     },
     workspace::StorageUpdate,
 };
@@ -107,7 +107,7 @@ async fn a_region_or_key_past_its_limit_is_refused_before_the_bucket_is_tried() 
     let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counting: Connector = {
         let connections = connections.clone();
-        Arc::new(move |_: &str, _: &BucketConfig| {
+        Arc::new(move |_: &str, _: &Login| {
             connections.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(bucket.clone())
         })
@@ -177,8 +177,11 @@ async fn settings_that_fail_the_check_change_nothing() {
     let root = tempfile::tempdir().unwrap();
     let bucket = memory_bucket();
     let working = bucket.clone();
-    let rejects_bad_keys: Connector = Arc::new(move |_: &str, config: &BucketConfig| {
-        anyhow::ensure!(config.access_key_id != "BADKEY", "403 Forbidden: not entitled");
+    let rejects_bad_keys: Connector = Arc::new(move |_: &str, login: &Login| {
+        anyhow::ensure!(
+            login.settings.access_key_id != "BADKEY",
+            "403 Forbidden: not entitled"
+        );
         Ok(working.clone())
     });
     let admin = crate::Workspace::create_with(

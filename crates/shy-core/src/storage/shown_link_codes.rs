@@ -48,7 +48,7 @@ impl Store {
     pub fn forget_shown_link_code(&self, token: &Token) -> Result<()> {
         self.db
             .execute("DELETE FROM shown_link_codes WHERE token = ?", [token.as_slice()])?;
-        Ok(())
+        self.forget_link_folders_of_ended_codes()
     }
 }
 

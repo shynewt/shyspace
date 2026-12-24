@@ -21,6 +21,7 @@ mod my_devices;
 mod online;
 mod page_mentions;
 mod pages_live;
+pub(crate) mod passes;
 mod pending_alerts;
 mod presence;
 mod protection;
@@ -29,6 +30,7 @@ mod reads;
 mod sections;
 mod sent;
 mod storage;
+mod storage_moves;
 
 pub(crate) use actions::{EpochMoved, MadeOp, OpMaker};
 pub use device_linking::{CheckAfterRestart, CheckOnNewDevice, DeviceLinking, LinkRefused, ResumedLink};
@@ -40,6 +42,7 @@ pub(crate) use lifecycle::{CLOSING_WAIT, MLS_FILE, STORE_FILE};
 pub(crate) use lifecycle::{CUT_SHORT_CLEARINGS, CUT_SHORT_CREATES, CUT_SHORT_JOINS};
 pub use lifecycle::{DataDir, JoinCancel};
 pub use linking::{LinkCheckShown, LinkCodeRanOut, LinkKeptUnfinished, NewDeviceRefused};
+pub use passes::{NewStorage, TwoKeys};
 pub use presence::Heartbeat;
 #[cfg(test)]
 pub(crate) use presence::MIN_CHANGE_GAP_MS;
@@ -434,6 +437,11 @@ pub(crate) struct Inner {
     pub relays: Mutex<crate::sync::RelayState>,
     /// When we last dialed each peer over gossip, by our clock.
     pub last_dialed_ms: Mutex<std::collections::HashMap<iroh::PublicKey, i64>>,
+    /// What this device knows it and the admin's other devices handed out
+    /// to write with; in memory only.
+    pub issued_grants: tokio::sync::Mutex<passes::Issued>,
+    /// Held through a change of storage keys, so two never mix.
+    pub storage_change: tokio::sync::Mutex<()>,
     /// Whom we asked for the storage settings since our key stopped
     /// working; in memory only.
     pub key_round: Mutex<crate::sync::key_handoff::KeyRound>,

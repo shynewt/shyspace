@@ -19,6 +19,7 @@ mod open_failures;
 mod pages_live;
 mod removal;
 mod single_instance;
+mod storage_keys;
 mod tray;
 mod updates;
 mod window;
@@ -27,15 +28,14 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 use shy_core::{
-    BucketConfig, DataDir, JoinCancel, KeyStorage, Networking, Profile, Workspace, WorkspaceOptions,
+    BucketConfig, DataDir, JoinCancel, KeyStorage, Networking, NewStorage, Profile, StorageKey, Workspace,
+    WorkspaceOptions,
     profile::ProfileDetails,
     views::{
         Channel, Draft, DueReminder, Inbox, Invite, LaterItem, LinkedMessage, Member, Message, MessageCursor,
-        NotifyLevel, OldKeyCheck, Page, PageEditorSession, PrivateMembers, ProtectionCheck, SearchHit,
-        SectionSort, SidebarSection, StatusUpdate, StorageRotation, StorageSettings, WorkspaceBadge,
-        WorkspaceItem, WorkspaceLook,
+        NotifyLevel, Page, PageEditorSession, PrivateMembers, ProtectionCheck, SearchHit, SectionSort,
+        SidebarSection, StatusUpdate, StorageSettings, WorkspaceBadge, WorkspaceItem, WorkspaceLook,
     },
-    workspace::StorageUpdate,
     workspaces::{AppIcon, DeviceKeys, Workspaces},
 };
 use shy_media::ShyMedia;
@@ -361,7 +361,9 @@ async fn create_workspace(
     workspace_name: String,
     name: String,
     bucket: BucketConfig,
+    reading: Option<StorageKey>,
 ) -> CommandResult<Session> {
+    let storage = NewStorage::entered(bucket, reading).map_err(failed)?;
     let profile = Profile {
         name: name.trim(),
         is_bot: false,
@@ -370,7 +372,7 @@ async fn create_workspace(
         let _opening = state.opening.lock().await;
         state
             .workspaces
-            .create(workspace_name.trim(), profile, bucket, state.online())
+            .create(workspace_name.trim(), profile, storage, state.online())
             .await
             .map_err(failed)?
     };
@@ -503,12 +505,6 @@ async fn recovery_kit(state: State<'_, AppState>) -> CommandResult<String> {
     Ok(kit.as_str().to_owned())
 }
 
-/// Checks bucket settings before a workspace is created with them.
-#[tauri::command]
-async fn test_bucket(bucket: BucketConfig) -> CommandResult<()> {
-    bucket.check().await.map_err(failed)
-}
-
 #[tauri::command]
 async fn storage_settings(state: State<'_, AppState>) -> CommandResult<StorageSettings> {
     current(&state).await?.storage_settings().map_err(failed)
@@ -526,47 +522,6 @@ async fn check_storage_protection(state: State<'_, AppState>) -> CommandResult<P
         .check_storage_protection()
         .await
         .map_err(failed)
-}
-
-#[tauri::command]
-async fn storage_rotation(state: State<'_, AppState>) -> CommandResult<Option<StorageRotation>> {
-    current(&state).await?.storage_rotation().await.map_err(failed)
-}
-
-#[tauri::command]
-async fn check_old_key_deleted(state: State<'_, AppState>) -> CommandResult<OldKeyCheck> {
-    current(&state)
-        .await?
-        .check_old_key_deleted()
-        .await
-        .map_err(failed)
-}
-
-#[tauri::command]
-async fn cancel_storage_rotation(state: State<'_, AppState>) -> CommandResult<()> {
-    current(&state).await?.cancel_storage_rotation().map_err(failed)
-}
-
-/// Returns the admin's new recovery kit, if they have one: it holds the keys.
-#[tauri::command]
-async fn update_storage(
-    state: State<'_, AppState>,
-    region: String,
-    access_key_id: String,
-    secret_access_key: String,
-) -> CommandResult<Option<String>> {
-    let workspace = current(&state).await?;
-    let update = StorageUpdate {
-        region: &region,
-        access_key_id: &access_key_id,
-        secret_access_key: &secret_access_key,
-    };
-    workspace.update_storage(update).await.map_err(failed)?;
-    if !workspace.has_recovery_kit().map_err(failed)? {
-        return Ok(None);
-    }
-    let kit = workspace.recovery_kit().await.map_err(failed)?;
-    Ok(Some(kit.as_str().to_owned()))
 }
 
 #[tauri::command]
@@ -1300,11 +1255,11 @@ pub fn run() {
             create_workspace,
             join_workspace,
             restore_workspace,
-            test_bucket,
+            storage_keys::test_bucket,
             storage_settings,
             storage_protection,
             check_storage_protection,
-            update_storage,
+            storage_keys::update_storage,
             workspaces,
             select_workspace,
             move_workspace,
@@ -1315,9 +1270,16 @@ pub fn run() {
             set_workspace_muted,
             set_notifications_paused,
             notifications_paused,
-            storage_rotation,
-            check_old_key_deleted,
-            cancel_storage_rotation,
+            storage_keys::storage_rotation,
+            storage_keys::check_old_key_deleted,
+            storage_keys::cancel_storage_rotation,
+            storage_keys::storage_passes,
+            storage_keys::storage_moves,
+            storage_keys::updated_recovery_kit,
+            storage_keys::start_using_passes,
+            storage_keys::finish_moving_to_passes,
+            storage_keys::stop_moving_to_passes,
+            storage_keys::replace_main_key,
             safety_code,
             recovery_kit,
             channels,

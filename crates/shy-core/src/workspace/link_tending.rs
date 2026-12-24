@@ -6,6 +6,7 @@
 //! code this device showed, confirmed or not, are cleared the same way.
 
 use anyhow::Result;
+use iroh::PublicKey;
 use tracing::warn;
 
 use super::Workspace;
@@ -18,6 +19,7 @@ use crate::{
     },
     ops::{Op, now_ms},
     storage::{PendingLink, RecordedChange},
+    transport::bucket::login::Reach,
 };
 
 impl Workspace {
@@ -61,9 +63,7 @@ impl Workspace {
         let token = link.code.token;
         if now >= link.until_ms {
             self.delete_link_slots(&link).await?;
-            self.bucket()
-                .delete_link_reply(&token, &device, "outcome")
-                .await?;
+            self.delete_outcome(&token, &device).await?;
             return self.state().store.delete_pending_link(&token);
         }
         // Before anything else: a device added without its hand-over can
@@ -118,9 +118,7 @@ impl Workspace {
                 return Ok(());
             }
             self.delete_link_slots(&link).await?;
-            self.bucket()
-                .delete_link_reply(&token, &device, "outcome")
-                .await?;
+            self.delete_outcome(&token, &device).await?;
             return self.state().store.delete_pending_link(&token);
         }
         if now >= link.answer_until_ms && !link.are_slots_deleted {
@@ -239,7 +237,8 @@ impl Workspace {
     /// Whether the answer slot holds the very hand-over this device put up:
     /// one someone removed or overwrote goes up again.
     async fn is_handover_up(&self, link: &PendingLink) -> Result<bool> {
-        let answer = self.bucket().link_slot(&link.code.token, "answer").await?;
+        let folder = self.link_folder(&link.code.token)?;
+        let answer = self.bucket().link_slot(&folder, "answer").await?;
         Ok(answer
             .zip(link.handover.as_ref())
             .is_some_and(|(answer, handover)| answer.as_ref() == handover.as_slice()))
@@ -267,8 +266,23 @@ impl Workspace {
     }
 
     async fn delete_code_slots(&self, token: &Token) -> Result<()> {
-        let bucket = self.bucket();
-        bucket.delete_link_slot(token, "request").await?;
-        bucket.delete_link_slot(token, "answer").await
+        // A code from before this device wrote with a pass: its slots are
+        // where a pass doesn't reach.
+        let has_own_place = self.state().store.link_folder(token)?.is_some();
+        if !has_own_place && self.bucket().reach() != Reach::Everywhere {
+            return Ok(());
+        }
+        let (bucket, folder) = (self.bucket(), self.link_folder(token)?);
+        bucket.delete_link_slot(&folder, "request").await?;
+        bucket.delete_link_slot(&folder, "answer").await
+    }
+
+    /// The admin's answer about the link. A device with a write pass can't
+    /// reach it: the admin's app deletes it once the record ends there.
+    async fn delete_outcome(&self, token: &Token, device: &PublicKey) -> Result<()> {
+        match self.bucket().reach() {
+            Reach::Everywhere => self.bucket().delete_link_reply(token, device, "outcome").await,
+            Reach::OwnPlaces(_) => Ok(()),
+        }
     }
 }

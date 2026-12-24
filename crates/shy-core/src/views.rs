@@ -511,12 +511,65 @@ pub struct DueReminder {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct StorageRotation {
     pub provider: StorageProvider,
+    pub key: StorageKeyKind,
     /// The key in use is one no removed member had.
     pub has_new_key: bool,
-    /// Current members other than the admin, and whether each now uses the
-    /// new key (as their head in the bucket says: a hint only).
-    pub members: Vec<MemberMove>,
+    /// The keys that were replaced and still have to be deleted at the
+    /// provider, the oldest first.
+    pub old_keys: Vec<OldStorageKey>,
     pub old_key: OldKeyState,
+}
+
+/// A replaced key, named as the provider does so the admin deletes the
+/// right one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OldStorageKey {
+    pub kind: StorageKeyKind,
+    pub access_key_id: String,
+}
+
+/// Which of a bucket's keys.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageKeyKind {
+    /// The one key everyone reads and writes with.
+    #[default]
+    Shared,
+    /// Signs write passes; only the admin's devices have it.
+    Main,
+    /// Only reads; everyone has it, beside a write pass each.
+    Reading,
+}
+
+/// Where a workspace is with write passes (see `workspace::passes`), for the
+/// admin; `Off` on other devices.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct StoragePasses {
+    pub stage: PassStage,
+    /// The bucket is with a provider whose passes this app can sign.
+    pub is_possible: bool,
+    pub main_key_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PassStage {
+    /// Everyone shares one key that writes too.
+    Off,
+    /// Passes are out, and the shared key still writes for the devices
+    /// that don't use theirs yet.
+    MovingOver,
+    On,
+}
+
+/// Whether a device uses the newest storage keys yet, as its head in the
+/// bucket says: a hint only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DeviceMove {
+    pub device: String,
+    /// The person it belongs to.
+    pub member: String,
+    pub has_moved: bool,
 }
 
 /// The storage provider, told from the bucket's endpoint, so the app can
@@ -529,12 +582,6 @@ pub enum StorageProvider {
     B2,
     S3,
     Other,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct MemberMove {
-    pub member: String,
-    pub has_moved: bool,
 }
 
 /// What the last check of the old key found, while it isn't proved dead.

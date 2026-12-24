@@ -25,7 +25,7 @@ use super::counting_store::{CountingStore, Requests};
 use crate::{
     BucketConfig, Edit, Networking, Workspace,
     tests::support::*,
-    transport::bucket::{Bucket, Connector, probe::read_settings},
+    transport::bucket::{Bucket, Connector, Login, probe::read_settings},
 };
 
 const MESSAGES: usize = 40;
@@ -60,7 +60,7 @@ impl Timer {
 /// stored settings say, and every request is counted into `tally`.
 fn real_connector(settings: &BucketConfig, run_prefix: &str, tally: &Arc<CountingStore>) -> Connector {
     let (settings, run_prefix, tally) = (settings.clone(), run_prefix.to_owned(), tally.clone());
-    Arc::new(move |workspace_id: &str, _: &BucketConfig| {
+    Arc::new(move |workspace_id: &str, _: &Login| {
         let bucket = settings.connect(&format!("{run_prefix}/{workspace_id}"))?;
         Ok(bucket.wrapped(|store| -> Arc<dyn ObjectStore> { Arc::new(tally.wrapping(store)) }))
     })
@@ -167,7 +167,7 @@ async fn provider_run() {
     let run_prefix = format!("provider-run/{}", hex::encode(rand::random::<[u8; 8]>()));
     let tally = Arc::new(CountingStore::default());
     let connect = real_connector(&settings, &run_prefix, &tally);
-    let bucket = connect("workspace-id", &settings).unwrap();
+    let bucket = connect("workspace-id", &Login::shared(settings.clone())).unwrap();
 
     let outcome = tokio::spawn(async move {
         let mut timer = Timer {

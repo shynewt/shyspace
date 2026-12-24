@@ -24,7 +24,9 @@ use crate::{
     ops::{Envelope, MAX_PAGE_UPDATE_BYTES, SignatureKind, now_ms},
     signing::NotPinned,
     storage::{CheckedFork, NewerClaim, ProofKind, Store, Version},
-    transport::bucket::{ListedProof, MAX_FORK_PROOF_BYTES, fork_proof_name_hash},
+    transport::bucket::{
+        ListedProof, MAX_FORK_PROOF_BYTES, fork_proof_name_hash, is_in_a_devices_folder, login::Reach,
+    },
     views::Change,
     workspace::{State, Workspace},
 };
@@ -511,6 +513,10 @@ impl Workspace {
         let Some((path, version)) = self.state().store.fork_proof_copy(author, *seq, *kind)? else {
             return Ok(false);
         };
+        // 0.1.8 doesn't look where devices with a write pass put theirs.
+        if self.bucket().reach() == Reach::Everywhere && is_in_a_devices_folder(&path) {
+            return Ok(false);
+        }
         let Some(listing) = listed.get(path.as_str()) else {
             return Ok(false);
         };

@@ -14,7 +14,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail, ensure};
 use tracing::warn;
 
-use super::Workspace;
+use super::{Workspace, passes::Taking};
 use crate::{
     config,
     membership::{
@@ -29,7 +29,14 @@ use crate::{
     },
     ops::{Op, now_ms},
     storage::{MAX_DEVICES_PER_PERSON, MAX_SHOWN_LINK_CODES, PendingLink},
+    transport::{
+        bucket::{InviteLinks, links::LinkFolder},
+        heads::is_refused,
+    },
 };
+
+const NO_PASS_TO_LINK_WITH: &str =
+    "This device can't add another one right now. It can once the workspace admin opens shyspace.";
 
 /// How long a confirmed link waits for the admin's app.
 const PENDING_LINK_LIFETIME_MS: i64 = 7 * 24 * 60 * 60 * 1000;
@@ -146,20 +153,55 @@ impl Workspace {
     /// one. Refuses, with the reason, when linking can't work right now.
     pub async fn create_link_code(&self) -> Result<String> {
         self.ensure_may_link()?;
+        // One may have come since the last pass, or never been taken yet.
+        self.take_storage_grant(Taking::NewerOnly).await?;
         let secrets = LinkSecrets::new()?;
-        let links = self
-            .bucket()
-            .presign_link(
-                &secrets.token(),
-                Duration::from_millis(LINK_CODE_LIFETIME_MS as u64),
-                Duration::from_millis(ANSWER_LIFETIME_MS as u64),
-            )
-            .await?;
+        let links = self.presigned_link(&secrets.token()).await?;
         let code = self.link_code(&secrets, links.request_url, links.answer_url)?;
         self.post_request_key(&code, &secrets).await?;
-        let encoded = code.encode()?;
+        let encoded = match self.login()?.is_shared() {
+            true => code.encode()?,
+            false => code.encode_where_passes_are_on()?,
+        };
         self.open_link(code, secrets)?;
         Ok(encoded)
+    }
+
+    /// The two links for the code named `token`: signed here, or, on a
+    /// device with a write pass, those of a place the pass came with.
+    async fn presigned_link(&self, token: &Token) -> Result<InviteLinks> {
+        let slots = super::passes::link_slots(&self.state().store)?;
+        let Some(slots) = slots else {
+            return self
+                .bucket()
+                .presign_link(
+                    token,
+                    Duration::from_millis(LINK_CODE_LIFETIME_MS as u64),
+                    Duration::from_millis(ANSWER_LIFETIME_MS as u64),
+                )
+                .await;
+        };
+        let state = self.state();
+        let in_use = state.store.link_folders_in_use()?;
+        let slot = slots
+            .into_iter()
+            .find(|slot| !in_use.contains(&slot.folder))
+            .context("You've made many link codes recently. Try again in an hour.")?;
+        // Noted with the code, or the place would count as free again.
+        state.store.atomically(|store| {
+            store.note_shown_link_code(token, now_ms()? + ANSWER_LIFETIME_MS)?;
+            store.put_link_folder(token, &slot.folder)
+        })?;
+        Ok(InviteLinks {
+            request_url: slot.request_url,
+            answer_url: slot.answer_url,
+        })
+    }
+
+    /// Where the slots of the code named `token` are.
+    pub(super) fn link_folder(&self, token: &Token) -> Result<LinkFolder> {
+        let folder = self.state().store.link_folder(token)?;
+        Ok(folder.unwrap_or_else(|| LinkFolder::from(token)))
     }
 
     /// A link code without presigned links, since in-memory buckets can't sign.
@@ -177,9 +219,15 @@ impl Workspace {
     /// the code holds only its hash.
     async fn post_request_key(&self, code: &LinkCode, secrets: &LinkSecrets) -> Result<()> {
         let key = Answer::RequestKey(secrets.request_public_key().to_vec()).encode()?;
-        self.put_answer(code, key)
-            .await
-            .context("can't put the link code's key in the workspace's storage")
+        let put = self.put_answer(code, key).await;
+        if let Err(error) = &put
+            && is_refused(error)
+            && self.can_use_a_pass()
+        {
+            warn!("the storage refused a link code: {error:#}");
+            bail!(NO_PASS_TO_LINK_WITH);
+        }
+        put.context("can't put the link code's key in the workspace's storage")
     }
 
     /// Puts `answer` in the code's answer slot, noting the code first, so
@@ -190,7 +238,8 @@ impl Workspace {
         self.state()
             .store
             .note_shown_link_code(&code.token, code.answer_until_ms())?;
-        self.bucket().put_link_slot(&code.token, "answer", answer).await
+        let folder = self.link_folder(&code.token)?;
+        self.bucket().put_link_slot(&folder, "answer", answer).await
     }
 
     /// Shows `code` from now on; the one it replaces still works until it
@@ -346,7 +395,8 @@ impl Workspace {
         };
         // Every open code's slot: junk in one leaves the other working.
         for token in tokens {
-            if let Some(bytes) = self.bucket().link_slot(&token, "request").await?
+            let folder = self.link_folder(&token)?;
+            if let Some(bytes) = self.bucket().link_slot(&folder, "request").await?
                 && let Some(shown) = self.open_request(&token, &bytes).await?
             {
                 return Ok(Some(shown));

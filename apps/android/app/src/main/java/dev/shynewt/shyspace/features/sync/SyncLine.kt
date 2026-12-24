@@ -39,13 +39,16 @@ sealed interface SyncLine {
     /** A newer app sent something this one can't read; [names] are whose, of the members known here. */
     data class UpdateNeeded(val names: List<String>) : SyncLine
 
+    /** What this phone sends reaches only who is online, until one of the admin's devices renews its access to the bucket. */
+    data object WaitingForTheAdmin : SyncLine
+
     /** Someone signed a change as this device that it never made. It stays for good, so it waits behind the others. */
     data object SignedAsThisDevice : SyncLine
 }
 
 /**
  * The line for [problems], null while there is nothing to say. A failed sync comes first, as on the desktop,
- * then an update. A [removal] stops syncing and has its own line, so it hides this one.
+ * then an update, then messages that wait for the admin's app. A [removal] stops syncing and has its own line, so it hides this one.
  */
 internal fun syncLine(problems: SyncProblems, members: List<Member>, removal: Removal?): SyncLine? {
     if (removal != null) return null
@@ -54,7 +57,11 @@ internal fun syncLine(problems: SyncProblems, members: List<Member>, removal: Re
         val names = problems.needsUpdateFrom.mapNotNull { id -> members.find { it.id == id }?.let { displayName(it.name, id) } }
         return SyncLine.UpdateNeeded(names)
     }
-    return if (problems.signedAsThisDevice) SyncLine.SignedAsThisDevice else null
+    return when {
+        problems.waitingForPass -> SyncLine.WaitingForTheAdmin
+        problems.signedAsThisDevice -> SyncLine.SignedAsThisDevice
+        else -> null
+    }
 }
 
 internal fun ShyWorkspace.syncLine(members: List<Member>, removal: Removal?): SyncLine? = syncLine(syncProblems(), members, removal)
@@ -70,6 +77,7 @@ internal fun SyncStatusLine(line: SyncLine, modifier: Modifier = Modifier) {
     val (label, detail) = when (line) {
         is SyncLine.Problem -> stringResource(R.string.sync_problem) to line.reason
         is SyncLine.UpdateNeeded -> stringResource(R.string.update_shyspace) to updateNotice(line.names)
+        SyncLine.WaitingForTheAdmin -> stringResource(R.string.waiting_for_the_admin) to stringResource(R.string.waiting_for_the_admin_detail)
         SyncLine.SignedAsThisDevice -> stringResource(R.string.signed_as_this_device) to stringResource(R.string.signed_as_this_device_detail)
     }
     val shortLines = if (line is SyncLine.Problem) SHORT_DETAIL_LINES else Int.MAX_VALUE

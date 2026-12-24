@@ -1,24 +1,35 @@
-//! Changing the bucket key after a member is removed: they keep the old key
-//! until the admin deletes it at the provider. A removal starts a rotation
-//! on the admin's device; the admin saves a new key (sent to current
-//! members only, under the epoch key the removal replaced), sees who has
-//! moved to it, deletes the old key at the provider, and the app proves it
-//! dead. The old secrets are kept, in the encrypted store on the admin's
-//! device only, just until each is proved dead or the rotation is stopped.
+//! Changing a bucket key someone removed could still use: they keep it
+//! until the admin deletes it at the provider. With one key for everyone,
+//! any removal starts a rotation on the admin's device; with write passes,
+//! only that of a device that held the main key does, as the key that only
+//! reads shows a removed member nothing new. The admin saves a new key
+//! (one for everyone goes to current members only, under the epoch key the
+//! removal replaced), sees who has moved to it, deletes the old key at the
+//! provider, and the app proves it dead. The old secrets are kept, in the
+//! encrypted store on the admin's device only, just until each is proved
+//! dead or the rotation is stopped.
 
 use anyhow::{Result, ensure};
+use iroh::PublicKey;
 use serde::{Deserialize, Serialize};
 
-use super::Workspace;
+use super::{
+    Workspace,
+    passes::{self, NEXT_SETTINGS_META},
+};
 use crate::{
     config,
     ops::Op,
     storage::Store,
     transport::{
-        bucket::BucketConfig,
-        heads::{is_refused, key_tag},
+        bucket::{BucketConfig, login::Login},
+        heads::is_refused,
+        passes::StorageKey,
     },
-    views::{Change, MemberMove, OldKeyCheck, OldKeyState, StorageProvider, StorageRotation, member_id},
+    views::{
+        Change, OldKeyCheck, OldKeyState, OldStorageKey, PassStage, StorageKeyKind, StorageProvider,
+        StorageRotation,
+    },
 };
 
 const ROTATION_META: &str = "storage_rotation";
@@ -33,10 +44,59 @@ struct Rotation {
 }
 
 impl Rotation {
-    /// Over once every replaced key is dead and the key in use is one no
+    /// Over once every replaced key is dead and no key in use is one a
     /// removed member had.
-    fn is_over(&self, current_key_id: &str) -> bool {
-        self.old_keys.is_empty() && !self.compromised.iter().any(|id| id == current_key_id)
+    fn is_over(&self, in_use: &KeysInUse) -> bool {
+        self.old_keys.is_empty() && !self.has_compromised(in_use)
+    }
+
+    fn has_compromised(&self, in_use: &KeysInUse) -> bool {
+        self.is_compromised(&in_use.settings) || self.is_main_compromised(in_use)
+    }
+
+    fn is_main_compromised(&self, in_use: &KeysInUse) -> bool {
+        in_use.main.as_ref().is_some_and(|main| self.is_compromised(main))
+    }
+
+    /// The key this rotation is about: the one still to change, else the
+    /// last one that was and is still to delete.
+    fn key_to_change(&self, in_use: &KeysInUse, stage: PassStage) -> StorageKeyKind {
+        if self.is_main_compromised(in_use) {
+            return StorageKeyKind::Main;
+        }
+        match self.old_keys.last() {
+            Some(old) if !self.has_compromised(in_use) => old.kind,
+            _ => kind_in_settings(stage),
+        }
+    }
+
+    fn is_compromised(&self, key_id: &str) -> bool {
+        self.compromised.iter().any(|id| id == key_id)
+    }
+
+    /// Whether it is a replaced key that every member had.
+    fn was_everyones(&self, key_id: &str) -> bool {
+        self.old_keys
+            .iter()
+            .any(|old| old.access_key_id == key_id && old.kind != StorageKeyKind::Main)
+    }
+
+    /// `key_id` is in use from now on, so it isn't one to delete.
+    fn use_key(&mut self, key_id: &str) {
+        self.old_keys.retain(|kept| kept.access_key_id != key_id);
+    }
+
+    fn compromise(&mut self, key_id: String) {
+        if !self.is_compromised(&key_id) {
+            self.compromised.push(key_id);
+        }
+        self.old_key = OldKeyState::NotChecked;
+    }
+
+    /// Keeps `old` to prove it dead later, now that it is out of use.
+    fn retire(&mut self, old: OldKey) {
+        self.old_keys.push(old);
+        self.old_key = OldKeyState::NotChecked;
     }
 }
 
@@ -44,6 +104,30 @@ impl Rotation {
 struct OldKey {
     access_key_id: String,
     secret_access_key: String,
+    /// Every key was shared before write passes.
+    #[serde(default)]
+    kind: StorageKeyKind,
+}
+
+/// What the key in the settings is.
+fn kind_in_settings(stage: PassStage) -> StorageKeyKind {
+    match stage {
+        PassStage::On => StorageKeyKind::Reading,
+        PassStage::Off | PassStage::MovingOver => StorageKeyKind::Shared,
+    }
+}
+
+/// The access key ids in use now.
+struct KeysInUse {
+    settings: String,
+    main: Option<String>,
+}
+
+fn keys_in_use(store: &Store) -> Result<KeysInUse> {
+    Ok(KeysInUse {
+        settings: config::current_bucket(store)?.access_key_id,
+        main: passes::main_key(store)?.map(|key| key.access_key_id),
+    })
 }
 
 fn load(store: &Store) -> Result<Option<Rotation>> {
@@ -56,10 +140,17 @@ fn load(store: &Store) -> Result<Option<Rotation>> {
         .map_err(|_| anyhow::anyhow!("the saved bucket key rotation is unreadable"))
 }
 
+/// Whether a removed member had a key the workspace still uses.
+pub(super) fn is_key_in_use_compromised(store: &Store) -> Result<bool> {
+    let rotation = load(store)?;
+    let in_use = keys_in_use(store)?;
+    Ok(rotation.is_some_and(|rotation| rotation.has_compromised(&in_use)))
+}
+
 /// Saves `rotation`, or ends it if it is over. The recovery snapshot holds
 /// this too (the old secrets, encrypted), so it is refreshed either way.
-fn save(store: &Store, rotation: &Rotation, current_key_id: &str) -> Result<()> {
-    match rotation.is_over(current_key_id) {
+fn save(store: &Store, rotation: &Rotation, in_use: &KeysInUse) -> Result<()> {
+    match rotation.is_over(in_use) {
         true => store.delete_meta(ROTATION_META)?,
         false => store.set_meta(ROTATION_META, &serde_json::to_vec(rotation)?)?,
     }
@@ -82,26 +173,49 @@ fn provider_of(endpoint: &str) -> StorageProvider {
 }
 
 impl Workspace {
-    /// A member was removed: the key in use is now one they have, so a
-    /// rotation is due until a new key is in use and the old ones are dead.
-    pub(crate) fn start_storage_rotation(store: &Store) -> Result<()> {
-        let current = config::current_bucket(store)?;
+    /// `removed` were removed, or a device that was handed the settings
+    /// never got in: a rotation is due for every key they could still write
+    /// with, until new ones are in use and the old ones are dead. Marks the
+    /// recovery snapshot stale either way.
+    pub(crate) fn note_keys_left_behind(
+        store: &Store,
+        removed: &[PublicKey],
+        admin: &PublicKey,
+    ) -> Result<()> {
+        let in_use = keys_in_use(store)?;
         let mut rotation = load(store)?.unwrap_or_default();
-        if !rotation.compromised.contains(&current.access_key_id) {
-            rotation.compromised.push(current.access_key_id.clone());
+        if passes::stage(store)? != PassStage::On {
+            rotation.compromise(in_use.settings.clone());
         }
-        rotation.old_key = OldKeyState::NotChecked;
-        save(store, &rotation, &current.access_key_id)
+        if let Some(main) = &in_use.main {
+            for device in removed {
+                if store.person_of(device)? == *admin {
+                    rotation.compromise(main.clone());
+                }
+            }
+        }
+        save(store, &rotation, &in_use)
     }
 
     /// Refuses a key a removed member had.
-    fn ensure_not_compromised(&self, next: &BucketConfig) -> Result<()> {
+    pub(super) fn ensure_not_compromised(&self, key_id: &str) -> Result<()> {
         let rotation = load(&self.state().store)?;
-        let is_compromised =
-            rotation.is_some_and(|rotation| rotation.compromised.contains(&next.access_key_id));
+        let is_compromised = rotation.is_some_and(|rotation| rotation.is_compromised(key_id));
         ensure!(
             !is_compromised,
             "a removed member had this key; make a new one at your storage provider"
+        );
+        Ok(())
+    }
+
+    /// Refuses a key someone but the admin's own devices has or had, as a
+    /// main key or beside one.
+    pub(super) fn ensure_nobody_had(&self, key_id: &str) -> Result<()> {
+        self.ensure_not_compromised(key_id)?;
+        let rotation = load(&self.state().store)?;
+        ensure!(
+            !rotation.is_some_and(|rotation| rotation.was_everyones(key_id)),
+            "every member had the key {key_id}; make a new one at your storage provider"
         );
         Ok(())
     }
@@ -111,57 +225,88 @@ impl Workspace {
     /// later: never one without the other, so the key in use is never
     /// offered for deletion.
     pub(crate) fn replace_bucket_key(&self, next: BucketConfig) -> Result<()> {
-        self.ensure_not_compromised(&next)?;
+        self.ensure_not_compromised(&next.access_key_id)?;
         self.write_with(|store, _| {
             let current = config::current_bucket(store)?;
-            let is_replaced = current.access_key_id != next.access_key_id
-                || current.secret_access_key != next.secret_access_key;
-            if is_replaced {
+            // With only a new secret, it is still the key in use: deleting it
+            // at the provider would cut everyone off.
+            if current.access_key_id != next.access_key_id {
                 let mut rotation = load(store)?.unwrap_or_default();
-                rotation
-                    .old_keys
-                    .retain(|old| old.access_key_id != next.access_key_id);
-                rotation.old_keys.push(OldKey {
+                let old = OldKey {
                     access_key_id: current.access_key_id,
                     secret_access_key: current.secret_access_key,
-                });
-                rotation.old_key = OldKeyState::NotChecked;
-                save(store, &rotation, &next.access_key_id)?;
+                    kind: kind_in_settings(passes::stage(store)?),
+                };
+                rotation.use_key(&next.access_key_id);
+                rotation.retire(old);
+                let in_use = KeysInUse {
+                    settings: next.access_key_id.clone(),
+                    ..keys_in_use(store)?
+                };
+                save(store, &rotation, &in_use)?;
             }
+            // With them: a move to passes ends the moment its settings go out.
+            store.delete_meta(NEXT_SETTINGS_META)?;
+            Workspace::mark_recovery_snapshot_stale(store)?;
             Ok(Op::StorageSettings { bucket: next }.into())
         })?;
         self.emit(Change::KeyRotation);
         Ok(())
     }
 
+    /// Keeps the main key `next` replaces, to prove it dead later. One that
+    /// only got a new secret is still in use.
+    pub(super) fn retire_main_key(store: &Store, old: StorageKey, next: &StorageKey) -> Result<()> {
+        if old.access_key_id == next.access_key_id {
+            return Ok(());
+        }
+        let mut rotation = load(store)?.unwrap_or_default();
+        let old = OldKey {
+            access_key_id: old.access_key_id,
+            secret_access_key: old.secret_access_key,
+            kind: StorageKeyKind::Main,
+        };
+        rotation.use_key(&next.access_key_id);
+        rotation.retire(old);
+        save(store, &rotation, &keys_in_use(store)?)
+    }
+
+    /// The main key goes out of use with no other in its place. If a removed
+    /// device had it, it still has to be deleted and proved dead.
+    pub(super) fn retire_unused_main_key(store: &Store) -> Result<()> {
+        let (Some(main), Some(mut rotation)) = (passes::main_key(store)?, load(store)?) else {
+            return Ok(());
+        };
+        if !rotation.is_compromised(&main.access_key_id) {
+            return Ok(());
+        }
+        rotation.retire(OldKey {
+            access_key_id: main.access_key_id,
+            secret_access_key: main.secret_access_key,
+            kind: StorageKeyKind::Main,
+        });
+        store.set_meta(ROTATION_META, &serde_json::to_vec(&rotation)?)
+    }
+
     /// The rotation under way, for the admin; `None` when nothing is due.
-    /// Reads each member's head, so it costs a request per member.
-    pub async fn storage_rotation(&self) -> Result<Option<StorageRotation>> {
+    pub fn storage_rotation(&self) -> Result<Option<StorageRotation>> {
         if !self.is_admin() {
             return Ok(None);
         }
-        let Some(rotation) = load(&self.state().store)? else {
+        let state = self.state();
+        let Some(rotation) = load(&state.store)? else {
             return Ok(None);
         };
-        let config = self.bucket_config()?;
-        let has_new_key = !rotation.compromised.contains(&config.access_key_id);
-        let current_key = key_tag(&config.access_key_id);
-        let me = self.me();
-        let mut members = Vec::new();
-        for member in self.current_members()? {
-            if member == me {
-                continue;
-            }
-            let head = self.bucket().head(&member).await?;
-            members.push(MemberMove {
-                member: member_id(&member),
-                has_moved: has_new_key && head.is_some_and(|head| head.key == current_key),
-            });
-        }
+        let in_use = keys_in_use(&state.store)?;
+        let old_keys = rotation.old_keys.iter().map(|old| OldStorageKey {
+            kind: old.kind,
+            access_key_id: old.access_key_id.clone(),
+        });
         Ok(Some(StorageRotation {
-            provider: provider_of(&config.endpoint),
-            has_new_key,
-            members,
+            provider: provider_of(&config::current_bucket(&state.store)?.endpoint),
+            key: rotation.key_to_change(&in_use, passes::stage(&state.store)?),
+            has_new_key: !rotation.has_compromised(&in_use),
+            old_keys: old_keys.collect(),
             old_key: rotation.old_key,
         }))
     }
@@ -190,7 +335,7 @@ impl Workspace {
                 secret_access_key: old.secret_access_key.clone(),
                 ..config.clone()
             };
-            let bucket = (self.inner.connect)(&self.inner.config.workspace_id, &old_config)?;
+            let bucket = (self.inner.connect)(&self.inner.config.workspace_id, &Login::shared(old_config))?;
             match bucket.probe_access(&me).await {
                 Ok(()) => check = OldKeyCheck::StillWorks,
                 Err(error) if is_refused(&error) => dead.push(old.access_key_id.clone()),
@@ -208,14 +353,13 @@ impl Workspace {
             let Some(mut rotation) = load(&state.store)? else {
                 return Ok(check);
             };
-            let current = config::current_bucket(&state.store)?;
             rotation.old_keys.retain(|old| !dead.contains(&old.access_key_id));
             rotation.old_key = match check {
                 OldKeyCheck::StillWorks => OldKeyState::StillWorks,
                 OldKeyCheck::Dead if rotation.old_keys.is_empty() => OldKeyState::NotChecked,
                 OldKeyCheck::Dead | OldKeyCheck::Unknown => OldKeyState::Unknown,
             };
-            save(&state.store, &rotation, &current.access_key_id)?;
+            save(&state.store, &rotation, &keys_in_use(&state.store)?)?;
         }
         self.emit(Change::KeyRotation);
         Ok(check)

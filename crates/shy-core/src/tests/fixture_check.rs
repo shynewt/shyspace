@@ -11,6 +11,7 @@ use serde_json::{Map, Value};
 
 use super::{
     fixture_opening::{changed_on_open, fake_settings_only, open_member, open_store_only},
+    fixture_passes::ensure_still_moving_to_passes,
     fixture_scenario::{WELCOME, kinds_as_json},
     fixture_snapshots::check_sees,
     fixture_stores::{copy_files, fresh_schema, load_bucket, stores_in},
@@ -78,6 +79,9 @@ pub async fn check_fixture(kept: &Path) -> Result<()> {
         member.send_message(&general, &format!("{name} wrote after updating"), None)?;
         member.sync().await;
         ensure_synced(name, member, &signed_as).context("after writing")?;
+    }
+    for (name, member, _) in &opened {
+        ensure_still_moving_to_passes(name, member, &expected["moving_to_passes"])?;
     }
     for (_, member, _) in opened {
         member.shutdown().await?;

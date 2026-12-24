@@ -16,9 +16,9 @@ use object_store::{
 
 use super::support::*;
 use crate::{
-    BucketConfig, Workspace,
-    transport::bucket::{Bucket, Connector},
-    views::{MemberMove, OldKeyCheck, OldKeyState, StorageProvider, member_id},
+    Workspace,
+    transport::bucket::{Bucket, Connector, Login},
+    views::{Change, DeviceMove, OldKeyCheck, OldKeyState, StorageProvider, member_id},
     workspace::StorageUpdate,
 };
 
@@ -53,10 +53,10 @@ impl Provider {
 
     pub fn connector(&self) -> Connector {
         let provider = self.clone();
-        Arc::new(move |_: &str, config: &BucketConfig| {
+        Arc::new(move |_: &str, login: &Login| {
             Ok(Bucket::without_signing(Arc::new(KeyedStore {
                 inner: provider.store.clone(),
-                key: config.access_key_id.clone(),
+                key: login.settings.access_key_id.clone(),
                 rules: provider.rules.clone(),
             })))
         })
@@ -233,27 +233,29 @@ pub async fn change_key(admin: &Workspace, key: &str) {
 async fn removing_a_member_asks_the_admin_to_change_the_bucket_key() {
     let provider = Provider::new();
     let (_root, admin, bob, carol) = admin_bob_carol(&provider).await;
-    assert!(admin.storage_rotation().await.unwrap().is_none());
+    assert!(admin.storage_rotation().unwrap().is_none());
+
+    let mut changes = admin.subscribe();
 
     admin.remove_member(&carol.my_id()).await.unwrap();
 
-    let rotation = admin
-        .storage_rotation()
-        .await
-        .unwrap()
-        .expect("a rotation is due");
+    let announced: Vec<Change> = std::iter::from_fn(|| changes.try_recv().ok()).collect();
+    assert!(announced.contains(&Change::KeyRotation), "{announced:?}");
+    let rotation = admin.storage_rotation().unwrap().expect("a rotation is due");
     assert_eq!(rotation.provider, StorageProvider::Other);
     assert!(!rotation.has_new_key);
     assert_eq!(rotation.old_key, OldKeyState::NotChecked);
+    let bobs = member_id(&bob.me());
     assert_eq!(
-        rotation.members,
-        [MemberMove {
-            member: member_id(&bob.me()),
+        admin.storage_moves().await.unwrap(),
+        [DeviceMove {
+            device: bobs.clone(),
+            member: bobs,
             has_moved: false
         }]
     );
     assert!(
-        bob.storage_rotation().await.unwrap().is_none(),
+        bob.storage_rotation().unwrap().is_none(),
         "only the admin is asked"
     );
     assert!(
@@ -269,15 +271,13 @@ async fn members_who_picked_up_the_new_key_show_as_moved() {
     admin.remove_member(&carol.my_id()).await.unwrap();
 
     change_key(&admin, "new-key").await;
-    let rotation = admin.storage_rotation().await.unwrap().unwrap();
-    assert!(rotation.has_new_key);
-    assert!(!rotation.members[0].has_moved);
+    assert!(admin.storage_rotation().unwrap().unwrap().has_new_key);
+    assert!(!admin.storage_moves().await.unwrap()[0].has_moved);
 
     admin.sync().await;
     bob.sync().await;
     bob.check().await;
-    let rotation = admin.storage_rotation().await.unwrap().unwrap();
-    assert!(rotation.members[0].has_moved);
+    assert!(admin.storage_moves().await.unwrap()[0].has_moved);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -292,7 +292,7 @@ async fn the_old_key_counts_as_deleted_only_when_the_provider_refuses_it() {
         OldKeyCheck::StillWorks
     );
     assert_eq!(
-        admin.storage_rotation().await.unwrap().unwrap().old_key,
+        admin.storage_rotation().unwrap().unwrap().old_key,
         OldKeyState::StillWorks
     );
 
@@ -314,7 +314,7 @@ async fn the_old_key_counts_as_deleted_only_when_the_provider_refuses_it() {
 
     provider.reconnect("new-key");
     assert_eq!(admin.check_old_key_deleted().await.unwrap(), OldKeyCheck::Dead);
-    assert!(admin.storage_rotation().await.unwrap().is_none());
+    assert!(admin.storage_rotation().unwrap().is_none());
     assert_eq!(admin.kept_old_keys().unwrap(), 0, "the old secret is erased");
 }
 
@@ -328,7 +328,7 @@ async fn stopping_a_rotation_erases_the_old_key() {
 
     admin.cancel_storage_rotation().unwrap();
 
-    assert!(admin.storage_rotation().await.unwrap().is_none());
+    assert!(admin.storage_rotation().unwrap().is_none());
     assert_eq!(admin.kept_old_keys().unwrap(), 0);
 }
 
@@ -346,7 +346,7 @@ async fn a_check_that_couldnt_tell_is_tried_again_in_the_background() {
     admin.make_slow_duties_due();
     admin.check().await;
 
-    assert!(admin.storage_rotation().await.unwrap().is_none());
+    assert!(admin.storage_rotation().unwrap().is_none());
     assert_eq!(admin.kept_old_keys().unwrap(), 0);
 }
 
@@ -385,7 +385,7 @@ async fn a_removal_during_a_rotation_asks_for_a_key_the_removed_member_never_had
 
     admin.remove_member(&carol.my_id()).await.unwrap();
 
-    let rotation = admin.storage_rotation().await.unwrap().unwrap();
+    let rotation = admin.storage_rotation().unwrap().unwrap();
     assert!(
         !rotation.has_new_key,
         "Carol holds the current key, so no new key is saved since her removal"
@@ -393,9 +393,29 @@ async fn a_removal_during_a_rotation_asks_for_a_key_the_removed_member_never_had
     provider.delete_key(FIRST_KEY);
     admin.check_old_key_deleted().await.ok();
     assert!(
-        admin.storage_rotation().await.unwrap().is_some(),
+        admin.storage_rotation().unwrap().is_some(),
         "the rotation can't end while the current key is one Carol had"
     );
+}
+
+/// A key can get a new secret and keep its id. The id is then the one in
+/// use, so deleting it at the provider would cut everyone off.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_secret_for_the_key_in_use_leaves_no_key_to_delete() {
+    let provider = Provider::new();
+    let (_root, admin, _bob, _carol) = admin_bob_carol(&provider).await;
+
+    admin
+        .update_storage(StorageUpdate {
+            region: "us-east-1",
+            access_key_id: FIRST_KEY,
+            secret_access_key: "rolled",
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(admin.bucket_config().unwrap().secret_access_key, "rolled");
+    assert!(admin.storage_rotation().unwrap().is_none());
 }
 
 /// A key a removed member had can't be put back in use.
@@ -445,5 +465,5 @@ async fn a_restore_after_a_rotation_ended_has_no_old_secret() {
     .unwrap();
 
     assert_eq!(restored.kept_old_keys().unwrap(), 0);
-    assert!(restored.storage_rotation().await.unwrap().is_none());
+    assert!(restored.storage_rotation().unwrap().is_none());
 }

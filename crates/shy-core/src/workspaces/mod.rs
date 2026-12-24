@@ -26,7 +26,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 
 use crate::{
-    BucketConfig, DataDir, JoinCancel, Profile, Workspace, WorkspaceOptions,
+    DataDir, JoinCancel, NewStorage, Profile, Workspace, WorkspaceOptions,
     config::WorkspaceConfig,
     device_settings::{DeviceSettings, DeviceSettingsFile},
     keys::{HostKeyStore, KeyStorage},
@@ -313,7 +313,7 @@ impl Workspaces {
         &self,
         workspace_name: &str,
         profile: Profile<'_>,
-        bucket: BucketConfig,
+        storage: impl Into<NewStorage>,
         options: impl Into<WorkspaceOptions>,
     ) -> Result<Workspace> {
         let workspace_id = new_random_id();
@@ -323,7 +323,7 @@ impl Workspaces {
             workspace_id.clone(),
             workspace_name,
             profile,
-            bucket,
+            storage,
             self.connect.clone(),
             self.with_device_settings(options),
         )

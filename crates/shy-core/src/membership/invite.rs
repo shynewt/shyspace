@@ -20,9 +20,11 @@ use crate::{
     transport::bucket::BucketConfig,
 };
 
+/// The version of an invite to a workspace without write passes.
+const WITHOUT_PASSES: u32 = 5;
 const INVITE: CodeKind = CodeKind {
     tag: "shy",
-    version: 5,
+    version: 6,
     oldest_accepted: 5,
     name: "invite",
     if_older: "Ask for an invite from a workspace set up with this version.",
@@ -58,9 +60,18 @@ impl Invite {
     }
 
     pub fn encode(&self) -> Result<String> {
+        self.encode_after(&INVITE.prefix_of(WITHOUT_PASSES))
+    }
+
+    /// The code to a workspace with write passes, where an app from before
+    /// them would join and then have no way to upload.
+    pub fn encode_where_passes_are_on(&self) -> Result<String> {
+        self.encode_after(&INVITE.prefix())
+    }
+
+    fn encode_after(&self, prefix: &str) -> Result<String> {
         Ok(format!(
-            "{}{}",
-            INVITE.prefix(),
+            "{prefix}{}",
             URL_SAFE_NO_PAD.encode(postcard::to_stdvec(self)?)
         ))
     }

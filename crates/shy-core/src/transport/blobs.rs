@@ -10,9 +10,14 @@ use object_store::path::Path;
 use super::bucket::Bucket;
 use crate::{files::blob::is_blob_id, views::member_id};
 
+/// Where `author`'s files are.
+pub(super) fn folder_of(author: &PublicKey) -> String {
+    format!("files/{}/", member_id(author))
+}
+
 fn blob_prefix(author: &PublicKey, blob_id: &str) -> Result<String> {
     ensure!(is_blob_id(blob_id), "malformed file id");
-    Ok(format!("files/{}/{blob_id}", member_id(author)))
+    Ok(format!("{}{blob_id}", folder_of(author)))
 }
 
 fn chunk_path(author: &PublicKey, blob_id: &str, index: u32) -> Result<Path> {

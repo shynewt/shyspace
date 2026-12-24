@@ -54,6 +54,9 @@ pub struct SyncProblems {
     /// Someone signed a change as this device that it never made. It stays
     /// for good, beside the rest.
     pub signed_as_this_device: bool,
+    /// What this device sends reaches only who is online, until one of the
+    /// admin's devices renews its access to the bucket.
+    pub waiting_for_pass: bool,
 }
 
 impl From<SyncStatus> for SyncProblems {
@@ -65,6 +68,7 @@ impl From<SyncStatus> for SyncProblems {
             needs_update: status.needs_update,
             needs_update_from: status.needs_update_from,
             signed_as_this_device: status.signed_as_this_device,
+            waiting_for_pass: status.waiting_for_pass,
         }
     }
 }

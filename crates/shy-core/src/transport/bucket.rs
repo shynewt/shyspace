@@ -4,9 +4,13 @@
 //! Layout under the workspace prefix:
 //!   ops/<author>/<last seq>-<first seq>-<nonce>-<hash>   segments of envelopes
 //!   ops/forks/<author>/<seq>/<hash>-<random> two versions of one op signed as its author
+//!   ops/forks/by/<device>/<author>/…      the same, put there by a device with a write pass
 //!   mls/commit/<from epoch>               admin-signed commits, one per epoch
 //!   invites/<token>/request               a joiner's request (via presigned link)
 //!   invites/<token>/answer                the admin's answer (via presigned link)
+//!   links/…                               a new device's request and the answers to it
+//!   relays/by/<device>/<author>/…         others' segments, put there by a device with a write pass
+//!   passes/<device>                       what a device writes with, sealed to it
 //!   peers/<endpoint id>                   gossip bootstrap hints
 //!   recovery/snapshot                     the admin's encrypted recovery snapshot
 //!   recovery/outgrown                     a sealed note that a later snapshot outgrew restore
@@ -23,12 +27,14 @@ use object_store::{
     aws::AmazonS3Builder,
     client::{HttpConnector, ReqwestConnector},
     path::Path,
-    prefix::PrefixStore,
     signer::{Method, Signer},
 };
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
+
+pub use login::Login;
+use login::{Credentials, Reach, SignedIn};
 
 use crate::{
     ops::Envelope,
@@ -333,33 +339,38 @@ impl BucketConfig {
         self.connect(&scratch)?.check_access().await
     }
 
+    /// The bucket reached with the key in these settings alone.
     pub fn connect(&self, workspace_id: &str) -> Result<Bucket> {
-        self.connect_through(workspace_id, ReqwestConnector::default())
+        Login::shared(self.clone()).connect(workspace_id)
     }
 
-    fn connect_through(&self, workspace_id: &str, connector: impl HttpConnector) -> Result<Bucket> {
+    fn sign_in(&self, workspace_id: &str, credentials: Credentials<'_>) -> Result<SignedIn> {
+        self.sign_in_through(workspace_id, credentials, ReqwestConnector::default())
+    }
+
+    fn sign_in_through(
+        &self,
+        workspace_id: &str,
+        credentials: Credentials<'_>,
+        connector: impl HttpConnector,
+    ) -> Result<SignedIn> {
         let endpoint = self.endpoint_url()?;
-        let s3 = AmazonS3Builder::new()
+        let mut builder = AmazonS3Builder::new()
             .with_endpoint(&endpoint)
             .with_allow_http(endpoint.starts_with("http://"))
             .with_region(&self.region)
             .with_bucket_name(&self.bucket)
-            .with_access_key_id(&self.access_key_id)
-            .with_secret_access_key(&self.secret_access_key)
+            .with_access_key_id(credentials.access_key_id)
+            .with_secret_access_key(credentials.secret_access_key)
             // A bulk delete's reply reports a key the bucket couldn't delete
             // yet inside a success, which the client never tries again.
             .with_disable_bulk_delete(true)
-            .with_http_connector(readable_listings::ReadableListings(connector))
-            .build()
-            .context("invalid bucket settings")?;
-        let s3 = Arc::new(s3);
-        Ok(Bucket {
-            store: Arc::new(PrefixStore::new(s3.clone(), workspace_id)),
-            signing: Some(Signing {
-                signer: s3,
-                prefix: workspace_id.to_owned(),
-            }),
-        })
+            .with_http_connector(readable_listings::ReadableListings(connector));
+        if let Some(token) = credentials.session_token {
+            builder = builder.with_token(token);
+        }
+        let s3 = Arc::new(builder.build().context("invalid bucket settings")?);
+        Ok(SignedIn::new(s3.clone(), s3, workspace_id))
     }
 }
 
@@ -388,14 +399,16 @@ struct Signing {
 pub struct Bucket {
     store: Arc<dyn ObjectStore>,
     signing: Option<Signing>,
+    reach: Reach,
 }
 
-/// Turns bucket settings into a connected bucket for a workspace. The app
-/// uses S3 ([`s3_connector`]); tests use an in-memory bucket.
-pub type Connector = Arc<dyn Fn(&str, &BucketConfig) -> Result<Bucket> + Send + Sync>;
+/// Turns what a device signs in with into a connected bucket for a
+/// workspace. The app uses S3 ([`s3_connector`]); tests use an in-memory
+/// bucket.
+pub type Connector = Arc<dyn Fn(&str, &Login) -> Result<Bucket> + Send + Sync>;
 
 pub fn s3_connector() -> Connector {
-    Arc::new(|workspace_id: &str, config: &BucketConfig| config.connect(workspace_id))
+    Arc::new(|workspace_id: &str, login: &Login| login.connect(workspace_id))
 }
 
 /// Presigned links to one invite's request and answer slots.
@@ -406,11 +419,6 @@ pub struct InviteLinks {
 
 fn invite_path(token: &str, slot: &str) -> Path {
     Path::from(format!("invites/{token}/{slot}"))
-}
-
-/// A slot between the two devices of a link (`request`, `answer`).
-fn link_path(token: &crate::membership::link::Token, slot: &str) -> Path {
-    Path::from(format!("links/{}/{slot}", hex::encode(token)))
 }
 
 /// A slot the admin's app answers one device in (`welcome`, `outcome`):
@@ -428,6 +436,14 @@ fn padded(number: u64) -> String {
 }
 
 const FORKS_PREFIX: &str = "ops/forks";
+
+fn segments_folder_of(author: &PublicKey) -> String {
+    format!("ops/{}/", member_id(author))
+}
+
+fn peer_path(peer: &PublicKey) -> Path {
+    Path::from(format!("peers/{}", member_id(peer)))
+}
 
 /// A fork proof object in the bucket, as listed.
 pub struct ListedProof {
@@ -452,14 +468,30 @@ pub const MAX_FORK_PROOF_BYTES: u64 = 2 * MAX_OBJECT_SIZE + 4096;
 /// where a lock refuses overwrites. Readers judge a proof by its content;
 /// its name only lets one holding that proof at that place pass over its
 /// copies.
-fn new_fork_proof_path(author: &PublicKey, seq: u64, proof: &[u8]) -> String {
+fn new_fork_proof_path(reach: Reach, author: &PublicKey, seq: u64, proof: &[u8]) -> String {
+    let folder = match reach {
+        Reach::Everywhere => format!("{FORKS_PREFIX}/"),
+        Reach::OwnPlaces(owner) => forks_folder_of(&owner),
+    };
     format!(
-        "{FORKS_PREFIX}/{}/{}/{}-{}",
+        "{folder}{}/{}/{}-{}",
         member_id(author),
         padded(seq),
         fork_proof_name_hash(proof),
         hex::encode(rand::random::<[u8; 16]>())
     )
+}
+
+/// Where a device with a write pass puts the fork proofs it finds.
+fn forks_folder_of(device: &PublicKey) -> String {
+    format!("{FORKS_PREFIX}/by/{}/", member_id(device))
+}
+
+/// Whether the fork proof at `path` was put there by a device with a write
+/// pass, in its own folder.
+pub fn is_in_a_devices_folder(path: &str) -> bool {
+    path.strip_prefix(FORKS_PREFIX)
+        .is_some_and(|place| place.starts_with("/by/"))
 }
 
 /// The hash a copy of `proof` is named after.
@@ -573,7 +605,16 @@ fn segment_path(author: &PublicKey, first: u64, last: u64, nonce: &[u8; 16], byt
 impl Bucket {
     /// A bucket that can't presign links (for example in-memory, in tests).
     pub fn without_signing(store: Arc<dyn ObjectStore>) -> Self {
-        Self { store, signing: None }
+        Self {
+            store,
+            signing: None,
+            reach: Reach::Everywhere,
+        }
+    }
+
+    /// Where this device's keys let it write.
+    pub fn reach(&self) -> Reach {
+        self.reach
     }
 
     async fn get(&self, path: &Path) -> Result<Option<Bytes>> {
@@ -701,7 +742,7 @@ impl Bucket {
         seq: u64,
         proof: Vec<u8>,
     ) -> Result<(String, Option<String>)> {
-        let path = new_fork_proof_path(author, seq, &proof);
+        let path = new_fork_proof_path(self.reach, author, seq, &proof);
         let written = self
             .store
             .put(&Path::from(path.as_str()), PutPayload::from(proof))
@@ -722,7 +763,14 @@ impl Bucket {
                 .parts()
                 .map(|part| part.as_ref().to_owned())
                 .collect();
-            let [_, _, author, seq, name] = parts.as_slice() else {
+            let [_, _, place @ ..] = parts.as_slice() else {
+                continue;
+            };
+            let place = match place {
+                [by, _, rest @ ..] if by == "by" => rest,
+                place => place,
+            };
+            let [author, seq, name] = place else {
                 continue;
             };
             // A seq past what the store can hold names no op anyone wrote.
@@ -825,31 +873,6 @@ impl Bucket {
     }
 
     /// Links an invitee can use without credentials, valid for `valid_for`.
-    /// A link code's two links: the new device puts its request with one
-    /// and reads the answer with the other, which outlives the code so a
-    /// late confirmation still reaches it.
-    pub async fn presign_link(
-        &self,
-        token: &crate::membership::link::Token,
-        request_for: Duration,
-        answer_for: Duration,
-    ) -> Result<InviteLinks> {
-        let signing = self.signing.as_ref().context("this bucket can't presign links")?;
-        let full_path = |slot| Path::from(format!("{}/{}", signing.prefix, link_path(token, slot)));
-        let request = signing
-            .signer
-            .signed_url(Method::PUT, &full_path("request"), request_for)
-            .await?;
-        let answer = signing
-            .signer
-            .signed_url(Method::GET, &full_path("answer"), answer_for)
-            .await?;
-        Ok(InviteLinks {
-            request_url: request.to_string(),
-            answer_url: answer.to_string(),
-        })
-    }
-
     pub async fn presign_invite(&self, token: &str, valid_for: Duration) -> Result<InviteLinks> {
         let signing = self.signing.as_ref().context("this bucket can't presign links")?;
         let full_path = |slot| Path::from(format!("{}/invites/{token}/{slot}", signing.prefix));
@@ -892,27 +915,6 @@ impl Bucket {
 
     pub async fn put_invite_answer(&self, token: &str, answer: Vec<u8>) -> Result<()> {
         self.put(&invite_path(token, "answer"), answer).await
-    }
-
-    pub async fn put_link_slot(
-        &self,
-        token: &crate::membership::link::Token,
-        slot: &str,
-        bytes: Vec<u8>,
-    ) -> Result<()> {
-        self.put(&link_path(token, slot), bytes).await
-    }
-
-    pub async fn link_slot(
-        &self,
-        token: &crate::membership::link::Token,
-        slot: &str,
-    ) -> Result<Option<Bytes>> {
-        self.get(&link_path(token, slot)).await
-    }
-
-    pub async fn delete_link_slot(&self, token: &crate::membership::link::Token, slot: &str) -> Result<()> {
-        self.delete(&link_path(token, slot)).await
     }
 
     pub async fn put_link_reply(
@@ -1028,6 +1030,13 @@ impl Bucket {
             .context("can't delete from the bucket")
     }
 
+    /// Writes a small object in `folder` and deletes it again.
+    pub async fn try_writing_in(&self, folder: &str) -> Result<()> {
+        let path = Path::from(format!("{folder}/{}", hex::encode(rand::random::<[u8; 8]>())));
+        self.put(&path, Vec::new()).await?;
+        self.delete(&path).await
+    }
+
     /// Whether deleted or overwritten data can be brought back, proved
     /// rather than asked. Locked: the bucket refuses to delete this member's
     /// probe among the ops (a retention lock on the write-once `ops/` and
@@ -1102,8 +1111,7 @@ impl Bucket {
     }
 
     pub async fn announce_peer(&self, peer: &PublicKey) -> Result<()> {
-        self.put(&Path::from(format!("peers/{}", member_id(peer))), Vec::new())
-            .await
+        self.put(&peer_path(peer), Vec::new()).await
     }
 
     /// Who announced themselves for gossip, and when they last did.
@@ -1152,7 +1160,13 @@ impl Bucket {
     }
 }
 
+mod grants;
+pub mod links;
+pub mod login;
+pub mod places;
 pub mod read_only;
+pub mod relays;
+mod split;
 
 #[cfg(any(test, feature = "memory-bucket"))]
 pub mod memory;
@@ -1172,6 +1186,7 @@ impl Bucket {
         Self {
             store: wrap(self.store),
             signing: self.signing,
+            reach: self.reach,
         }
     }
 

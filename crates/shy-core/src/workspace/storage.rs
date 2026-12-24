@@ -3,14 +3,17 @@
 //! reconnect. Moving to another endpoint or bucket would leave the data
 //! behind, so those stay fixed.
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use tracing::warn;
 
-use super::Workspace;
+use super::{
+    Workspace,
+    passes::{self, TwoKeys, check_two_keys, key_in},
+};
 use crate::{
     config,
-    transport::bucket::{BucketConfig, MAX_RECOVERY_SNAPSHOT_BYTES},
-    views::{Change, StorageSettings},
+    transport::bucket::{BucketConfig, MAX_RECOVERY_SNAPSHOT_BYTES, login::Login},
+    views::{Change, PassStage, StorageSettings},
 };
 
 /// What the admin can change.
@@ -45,6 +48,7 @@ impl Workspace {
             self.is_admin(),
             "only the workspace admin can change storage settings"
         );
+        let _no_other_change = self.inner.storage_change.lock().await;
         let current = self.bucket_config()?;
         let next = BucketConfig {
             region: update.region.trim().to_owned(),
@@ -57,21 +61,39 @@ impl Workspace {
             "region, access key and secret key are all needed"
         );
         next.check_limits()?;
-        let bucket = (self.inner.connect)(&self.inner.config.workspace_id, &next)?;
-        bucket
-            .check_access()
-            .await
-            .context("checking the new storage settings")?;
+        let (stage, main_key) = {
+            let state = self.state();
+            (passes::stage(&state.store)?, passes::main_key(&state.store)?)
+        };
+        match (stage, main_key) {
+            (PassStage::MovingOver, _) => {
+                bail!("the storage key is already being changed; finish that first")
+            }
+            (PassStage::On, Some(main)) => {
+                let keys = TwoKeys {
+                    main,
+                    reading: key_in(&next),
+                };
+                check_two_keys(&self.inner.connect, &next, &keys.checked()?).await?;
+            }
+            _ => {
+                let login = Login::shared(next.clone());
+                (self.inner.connect)(&self.inner.config.workspace_id, &login)?
+                    .check_access()
+                    .await
+                    .context("checking the new storage settings")?;
+            }
+        }
         self.replace_bucket_key(next)?;
-        Workspace::mark_recovery_snapshot_stale(&self.state().store)?;
-        self.refresh_recovery_snapshot().await
+        self.try_to_refresh_recovery_snapshot().await;
+        Ok(())
     }
 
     /// Reconnects with the settings now stored, after they changed.
     pub(crate) fn reconnect_bucket(&self) {
         let reconnected = self
-            .bucket_config()
-            .and_then(|config| (self.inner.connect)(&self.inner.config.workspace_id, &config));
+            .login()
+            .and_then(|login| (self.inner.connect)(&self.inner.config.workspace_id, &login));
         match reconnected {
             Ok(bucket) => {
                 *self

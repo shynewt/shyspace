@@ -35,8 +35,8 @@ uniffi::setup_scaffolding!();
 pub use keys::KeyStorage;
 pub use membership::admin::{DeviceWelcome, UnpublishedDevice};
 pub use pages::Edit;
-pub use transport::{bucket::BucketConfig, gossip::ExtraProtocols};
+pub use transport::{bucket::BucketConfig, gossip::ExtraProtocols, passes::StorageKey};
 pub use workspace::{
-    DataDir, DeviceEnrollment, DeviceLink, DeviceRequest, JoinCancel, Networking, Profile, Workspace,
-    WorkspaceOptions,
+    DataDir, DeviceEnrollment, DeviceLink, DeviceRequest, JoinCancel, Networking, NewStorage, Profile,
+    TwoKeys, Workspace, WorkspaceOptions,
 };

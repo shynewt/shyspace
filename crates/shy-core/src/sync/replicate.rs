@@ -17,15 +17,15 @@ use crate::{
 
 /// At most this many skipped objects are remembered; past it, the rest are
 /// fetched again each pass rather than using unbounded memory.
-const MAX_SKIPPED_SEGMENTS: usize = 10_000;
+pub(super) const MAX_SKIPPED_SEGMENTS: usize = 10_000;
 /// Failed downloads of one object before it's skipped for the run: enough
 /// to ride out a network blip, few enough that objects a key holder made
 /// unreadable cost little.
 const MAX_FETCH_FAILURES: u32 = 3;
 /// Reads of a member's log before their removal freezes it: as many as it
 /// takes to give up an object that keeps failing.
-const REMOVAL_READS: u32 = MAX_FETCH_FAILURES;
-const REMOVAL_RETRY_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
+pub(super) const REMOVAL_READS: u32 = MAX_FETCH_FAILURES;
+pub(super) const REMOVAL_RETRY_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// A read left out an object that couldn't be downloaded and may hold ops
 /// we lack.
@@ -51,8 +51,14 @@ pub(super) fn is_unfetched(error: &anyhow::Error) -> bool {
 }
 
 #[derive(Debug)]
-struct NewerOwnSegment {
+pub(super) struct NewerOwnSegment {
     key: String,
+}
+
+impl NewerOwnSegment {
+    pub(super) fn at(key: &str) -> Self {
+        Self { key: key.to_owned() }
+    }
 }
 
 impl std::fmt::Display for NewerOwnSegment {
@@ -204,6 +210,11 @@ impl Workspace {
     /// their last messages off on every device. One that still fails is
     /// left out: the member could plant a fresh one before every attempt.
     pub(crate) async fn collect_removed_log(&self, member: &PublicKey) -> Result<()> {
+        self.read_whole_log_of(member).await?;
+        self.read_relayed_ops_of(member).await
+    }
+
+    async fn read_whole_log_of(&self, member: &PublicKey) -> Result<()> {
         self.forget_given_up_segments_of(member);
         for read in 1..=REMOVAL_READS {
             let Some(error) = self.pull_author(member).await? else {
@@ -293,7 +304,7 @@ impl Workspace {
         }
         let held = self.state().store.last_seq(author)?;
         if let Some((key, _)) = read.newer.into_iter().find(|(_, last)| *last > held) {
-            return Ok(Some(anyhow::Error::new(NewerOwnSegment { key })));
+            return Ok(Some(NewerOwnSegment::at(&key).into()));
         }
         Ok(read
             .unfetched
@@ -447,7 +458,7 @@ impl Workspace {
 
     /// Whether a restore is reading `author`'s log back as ours. Nothing of
     /// it may be passed over then: a write could take its seqs.
-    fn is_reading_back_our_log(&self, author: &PublicKey) -> Result<bool> {
+    pub(super) fn is_reading_back_our_log(&self, author: &PublicKey) -> Result<bool> {
         Ok(*author == self.me() && self.state().store.is_catching_up()?)
     }
 

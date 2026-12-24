@@ -17,3 +17,4 @@ pub(crate) mod member_devices;
 pub mod mls;
 pub mod recovery;
 pub(crate) mod request_seal;
+pub mod storage_grant;

@@ -1,8 +1,10 @@
 //! The version in an invite, link code or recovery kit's prefix (`shy5_`,
 //! `shyl3_`, `shyrec3_`). A code from a version this one doesn't accept is
-//! refused before it is read, saying which way that version lies. Invite
-//! and link codes live days at most, so only this version's are accepted; a
-//! recovery kit is kept for years, so every kit since 0.1.8 stays accepted.
+//! refused before it is read, saying which way that version lies. An invite
+//! or link code to a workspace with write passes has a newer version than
+//! one to a workspace without, though both read the same: an app from
+//! before passes couldn't write there. A recovery kit is kept for years, so
+//! every kit since 0.1.8 stays accepted.
 
 use anyhow::{Result, bail};
 
@@ -21,7 +23,7 @@ impl std::error::Error for OtherVersion {}
 pub(crate) struct CodeKind {
     /// The prefix up to its version number.
     pub tag: &'static str,
-    /// The version this app writes.
+    /// The newest version this app writes and reads.
     pub version: u32,
     /// The oldest version this app still reads.
     pub oldest_accepted: u32,
@@ -35,7 +37,12 @@ pub(crate) struct CodeKind {
 
 impl CodeKind {
     pub fn prefix(&self) -> String {
-        format!("{}{}_", self.tag, self.version)
+        self.prefix_of(self.version)
+    }
+
+    /// The prefix of a code any app since `version` can use.
+    pub fn prefix_of(&self, version: u32) -> String {
+        format!("{}{version}_", self.tag)
     }
 
     /// The version in `code`'s prefix and what follows it. A code from a

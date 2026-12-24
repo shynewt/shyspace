@@ -50,7 +50,7 @@ pub struct ListedHead {
     pub version: String,
 }
 
-fn head_path(author: &PublicKey) -> Path {
+pub(super) fn head_path(author: &PublicKey) -> Path {
     Path::from(format!("{HEADS_PREFIX}/{}", member_id(author)))
 }
 

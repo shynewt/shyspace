@@ -13,7 +13,9 @@ use tokio::sync::{Notify, broadcast, mpsc, watch};
 use tracing::warn;
 
 use super::{
-    Inner, Networking, Profile, State, Workspace, WorkspaceMode, WorkspaceOptions, reading::Opening,
+    Inner, Networking, Profile, State, Workspace, WorkspaceMode, WorkspaceOptions,
+    passes::{self, NewStorage, keep_join_key, keep_main_key},
+    reading::Opening,
 };
 use crate::{
     config::{self, WorkspaceConfig},
@@ -363,7 +365,7 @@ impl Workspace {
         data: &DataDir,
         workspace_name: &str,
         profile: Profile<'_>,
-        bucket: BucketConfig,
+        storage: impl Into<NewStorage>,
         options: impl Into<WorkspaceOptions>,
     ) -> Result<Self> {
         Self::create_with(
@@ -371,7 +373,7 @@ impl Workspace {
             new_random_id(),
             workspace_name,
             profile,
-            bucket,
+            storage,
             s3_connector(),
             options,
         )
@@ -407,18 +409,14 @@ impl Workspace {
         workspace_id: String,
         workspace_name: &str,
         profile: Profile<'_>,
-        bucket_config: BucketConfig,
+        storage: impl Into<NewStorage>,
         connect: Connector,
         options: impl Into<WorkspaceOptions>,
     ) -> Result<Self> {
         let name = super::actions::checked_profile_name(profile.name)?;
         config::check_workspace_name(workspace_name)?;
-        bucket_config.check_limits()?;
-        let bucket = connect(&workspace_id, &bucket_config)?;
-        bucket
-            .check_access()
-            .await
-            .context("checking the bucket settings")?;
+        let storage: NewStorage = storage.into();
+        storage.check_for(&connect, &workspace_id).await?;
         prepare_empty_dir(&data.path)?;
         let local = data.open_local().await?;
         refuse_linking_store(data, &local.store)?;
@@ -429,9 +427,12 @@ impl Workspace {
             workspace_id,
             name: workspace_name.to_owned(),
             admin: local.identity.public(),
-            bucket: bucket_config,
+            bucket: storage.settings,
         };
         config.save_in_store(&local.store)?;
+        if let Some(main_key) = &storage.main_key {
+            keep_main_key(&local.store, main_key)?;
+        }
         config::record_settings_op(&local.store, config::NO_SETTINGS_OP)?;
         let pending = PendingProfile {
             name,
@@ -479,7 +480,8 @@ impl Workspace {
         let local = data.open_local().await?;
         refuse_linking_store(data, &local.store)?;
         let mut mls = local.open_mls(data, None)?;
-        let key_package = mls.key_package()?;
+        let (key_package, join_key) = mls.new_key_package()?;
+        keep_join_key(&local.store, &join_key)?;
         let request = JoinRequest {
             binding: identity_binding(&SigningKeys::derive(&local.identity)?, &key_package)?,
             key_package,
@@ -592,7 +594,8 @@ impl Workspace {
             local.store.meta(SIGNER_META)?.is_some(),
             "the MLS signing key reference is missing"
         );
-        connect(&config.workspace_id, &config.bucket).context(
+        let login = passes::login(&local.store, &local.identity.public())?;
+        connect(&config.workspace_id, &login).context(
             "the bucket settings this workspace has (from its admin) can't be used; ask the workspace admin to check them in Settings › Storage",
         )?;
         let mls = local.open_mls(data, Some(config.workspace_id.as_bytes()))?;
@@ -644,13 +647,14 @@ impl Workspace {
         options: impl Into<WorkspaceOptions>,
     ) -> Result<Self> {
         let (connect, mode) = opening.into_parts();
-        let bucket = connect(&config.workspace_id, &config.bucket)?;
         let Local {
             lock,
             store,
             identity,
             device_key,
         } = local;
+        let login = passes::login(&store, &identity.public())?;
+        let bucket = connect(&config.workspace_id, &login)?;
         let mut state = State { store, mls };
         state.recover_staged_commit()?;
         state.record_epoch(&config)?;
@@ -742,6 +746,8 @@ impl Workspace {
                 confirmed_head_seq: Default::default(),
                 heard_hints: Mutex::new(std::collections::HashMap::new()),
                 relays: Mutex::new(Default::default()),
+                issued_grants: tokio::sync::Mutex::default(),
+                storage_change: tokio::sync::Mutex::default(),
                 key_round: Mutex::new(Default::default()),
                 key_rations: Mutex::default(),
                 refused_requests: Mutex::default(),

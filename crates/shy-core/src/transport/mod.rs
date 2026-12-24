@@ -9,6 +9,7 @@ pub mod heads;
 pub mod key_handoff;
 mod member_tls;
 pub mod page_gossip;
+pub mod passes;
 pub mod presigned;
 pub(crate) mod read_failures;
 pub(crate) mod server_text;

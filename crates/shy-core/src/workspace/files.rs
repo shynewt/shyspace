@@ -23,6 +23,7 @@ use crate::{
     },
     ops::{EntityId, MAX_MESSAGE_CHARS, Op, new_owned_id},
     storage::{BlobRemoval, ItemKind, StoredFile},
+    transport::bucket::login::Reach,
     views::{Change, FileInfo, member_id},
 };
 
@@ -538,10 +539,26 @@ impl Workspace {
         let cached = BlobKey::new(&author, &removal.blob_id)?;
         self.file_cache().forget(&cached)?;
         self.picture_cache().forget(&cached)?;
-        if removal.requested_by == me.as_bytes() {
+        if self.takes_out_of_the_bucket(removal, &author, me)? {
             self.bucket().delete_blob(&author, &removal.blob_id).await?;
         }
         Ok(())
+    }
+
+    /// With one key for everyone, the device that deleted a file takes it
+    /// out of the bucket. With write passes that one may not be able to, so
+    /// each device that can does.
+    fn takes_out_of_the_bucket(
+        &self,
+        removal: &BlobRemoval,
+        author: &PublicKey,
+        me: &PublicKey,
+    ) -> Result<bool> {
+        Ok(match self.bucket().reach() {
+            Reach::OwnPlaces(_) => author == me,
+            Reach::Everywhere if self.login()?.is_shared() => removal.requested_by == me.as_bytes(),
+            Reach::Everywhere => true,
+        })
     }
 }
 

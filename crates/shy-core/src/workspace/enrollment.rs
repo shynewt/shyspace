@@ -25,7 +25,7 @@ use crate::{
     ops::now_ms,
     signing::{Scheme, SignerId, SigningKeys},
     storage::DeviceSource,
-    transport::bucket::{BucketConfig, Connector, s3_connector},
+    transport::bucket::{BucketConfig, Connector, login::Login, s3_connector},
 };
 
 /// How many reads of the commit slot may find something that doesn't verify
@@ -95,7 +95,8 @@ impl DeviceEnrollment {
         prepare_empty_dir(&data.path)?;
         let local = data.open_local().await?;
         let mls = local.open_mls(&data, None)?;
-        let key_package = mls.key_package()?;
+        let (key_package, join_key) = mls.new_key_package()?;
+        super::passes::keep_join_key(&local.store, &join_key)?;
         let signing_keys = SigningKeys::derive(&local.identity)?;
         let request = DeviceRequest {
             device: local.identity.public(),
@@ -301,7 +302,7 @@ async fn read_join_commit(
     join_epoch: u64,
 ) -> Result<VerifiedCommit> {
     let from_epoch = join_epoch.checked_sub(1).context("joined at the first epoch")?;
-    let bucket = connect(&link.workspace_id, bucket_config)?;
+    let bucket = connect(&link.workspace_id, &Login::shared(bucket_config.clone()))?;
     let mut wrong_reads = 0;
     let mut has_warned = false;
     loop {

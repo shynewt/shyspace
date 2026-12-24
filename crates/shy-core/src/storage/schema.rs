@@ -37,6 +37,7 @@ const MIGRATIONS: &[&str] = &[
     NOTICE_SEEN,
     SHOWN_ALERTS,
     ERASED_ON_REMOVAL,
+    WRITE_PASSES,
 ];
 
 /// The schema each release shipped: its version, how many steps it had,
@@ -54,6 +55,16 @@ pub(crate) const RELEASED_SCHEMAS: &[(&str, usize, &str)] = &[(
 /// whether it's hidden as likely removed. An older version would show a
 /// hidden workspace, so it refuses the store.
 const ERASED_ON_REMOVAL: &str = "";
+
+/// The key package key each newcomer joined with, for sealing its first
+/// write pass, and where the slots of a link code shown here are when not
+/// at the place its token names. Meta values hold the main storage key and
+/// what this device was handed to write with, which an older version would
+/// write past.
+const WRITE_PASSES: &str = r#"
+CREATE TABLE join_keys (device BLOB PRIMARY KEY, public BLOB NOT NULL);
+CREATE TABLE link_folders (token BLOB PRIMARY KEY, folder TEXT NOT NULL);
+"#;
 
 /// Each message's files in log order, so a reader ranks only that
 /// message's first few. Files outside a message stay out, so a page's are

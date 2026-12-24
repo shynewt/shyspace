@@ -2,6 +2,7 @@
 //! views (channels, messages, pages, search) that ops are folded into.
 
 mod apply;
+mod bucket_access;
 mod device_actions;
 mod device_changes;
 mod device_cuts;
@@ -90,6 +91,12 @@ impl Store {
     /// Runs raw SQL, to set up states a test needs.
     pub(crate) fn execute_for_test(&self, sql: &str) {
         self.db.execute_batch(sql).expect("test SQL");
+    }
+
+    pub(crate) fn every_meta_for_test(&self) -> Result<Vec<(String, Vec<u8>)>> {
+        let mut rows = self.db.prepare("SELECT key, value FROM meta")?;
+        let found = rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(found.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Counts the page rows changed from now on, a measure of page writes

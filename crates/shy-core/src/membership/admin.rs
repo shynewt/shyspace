@@ -20,8 +20,8 @@ use crate::{
     signing::{Purpose, SignerId},
     storage::{OwedWelcome, Store},
     transport::bucket::InviteLinks,
-    views::{self, Change, InviteState, parse_member_id, safety_code, shown_safety_code},
-    workspace::{State, Workspace},
+    views::{self, Change, InviteState, PassStage, parse_member_id, safety_code, shown_safety_code},
+    workspace::{State, Workspace, passes},
 };
 
 /// Presigned S3 links can't outlive seven days.
@@ -300,7 +300,12 @@ impl Workspace {
         self.ensure_admin()?;
         let token = new_random_id();
         let links = self.bucket().presign_invite(&token, INVITE_LIFETIME).await?;
-        self.record_invite(token, label, INVITE_LIFETIME, links)?.encode()
+        let invite = self.record_invite(token, label, INVITE_LIFETIME, links)?;
+        let stage = passes::stage(&self.state().store)?;
+        match stage {
+            PassStage::On => invite.encode_where_passes_are_on(),
+            PassStage::Off | PassStage::MovingOver => invite.encode(),
+        }
     }
 
     fn record_invite(
@@ -375,6 +380,7 @@ impl Workspace {
 
             let from_epoch = state.mls.epoch()?;
             let binding = self.bind_next_commit(&state, from_epoch, &[], &[])?;
+            let join_key = key_package.hpke_init_key().as_slice().to_vec();
             let (commit, welcome) = state
                 .mls
                 .add_member(key_package, &binding.lists, &binding.map_key)?;
@@ -387,6 +393,7 @@ impl Workspace {
             let signed = self.sign_commit(&state, from_epoch, commit, Vec::new(), &[])?;
             state.save_commit_with(from_epoch, &signed, |store| {
                 store.put_delivery(&claimed.ed25519, token, &postcard::to_stdvec(&delivery)?)?;
+                store.put_join_key(&claimed.ed25519, &join_key)?;
                 Workspace::mark_recovery_snapshot_stale(store)
             })?;
             state.finish_saved_commit(&self.inner.config)?;
@@ -400,6 +407,8 @@ impl Workspace {
         // recovery snapshot that includes it.
         self.refresh_recovery_snapshot().await?;
         self.upload_commit(from_epoch, signed).await?;
+        // Before the answer, so the newcomer finds its write pass at once.
+        self.try_to_renew_write_passes().await;
         self.deliver_answers().await?;
         self.bucket().delete_invite_request(token).await
     }
@@ -503,6 +512,7 @@ impl Workspace {
 
             let binding = self.bind_next_commit(&state, from_epoch, &[], certificates)?;
             let map_digest = binding.map_key;
+            let join_key = key_package.hpke_init_key().as_slice().to_vec();
             // The group rejecting the key package is the device's fault.
             #[cfg(test)]
             let added = match self
@@ -528,6 +538,7 @@ impl Workspace {
             let signed = self.sign_commit(&state, from_epoch, commit, Vec::new(), certificates)?;
             state.save_commit_with(from_epoch, &signed, |store| {
                 also(store, &added)?;
+                store.put_join_key(&certificate.certificate.device, &join_key)?;
                 Workspace::mark_recovery_snapshot_stale(store)
             })?;
             state.finish_saved_commit(&self.inner.config)?;
@@ -549,6 +560,7 @@ impl Workspace {
             self.upload_commit(from_epoch, signed).await
         }
         .await;
+        self.try_to_renew_write_passes().await;
         match published {
             Ok(()) => Ok(welcome),
             Err(error) => Err(UnpublishedDevice { welcome, error }.into()),
@@ -819,13 +831,14 @@ impl Workspace {
                 also(store)?;
                 self.note_removed_devices(store, &devices)?;
                 // This marks the recovery snapshot stale too.
-                Workspace::start_storage_rotation(store)
+                Workspace::note_keys_left_behind(store, &devices, &self.inner.config.admin)
             })?;
             // Freezing comes after the merge, as on every member's device.
             state.finish_saved_commit(&self.inner.config)?;
             (from_epoch, signed)
         };
         self.emit(Change::Members);
+        self.emit(Change::KeyRotation);
         // The removal is made; views catch up here or at the next pass.
         if let Err(error) = self.finish_view_work() {
             warn!("the views will catch up with the removal at the next pass: {error:#}");
@@ -1067,12 +1080,13 @@ impl Workspace {
                 store.clear_key_only_commit_owed()?;
                 // The refused device may have kept the bucket keys too. This
                 // marks the recovery snapshot stale as well.
-                Workspace::start_storage_rotation(store)
+                Workspace::note_keys_left_behind(store, &[], &self.inner.config.admin)
             })?;
             state.finish_saved_commit(&self.inner.config)?;
             (from_epoch, signed)
         };
         self.emit(Change::Members);
+        self.emit(Change::KeyRotation);
         self.refresh_recovery_snapshot().await?;
         self.upload_commit(from_epoch, signed).await
     }

@@ -130,6 +130,6 @@ impl Store {
     pub fn delete_pending_link(&self, token: &Token) -> Result<()> {
         self.db
             .execute("DELETE FROM pending_links WHERE token = ?", [token.as_slice()])?;
-        Ok(())
+        self.forget_link_folders_of_ended_codes()
     }
 }

@@ -36,7 +36,7 @@ To check that a real provider does what sync relies on (listings carry an ETag t
 SHY_BUCKET_PROBE=/path/to/probe.env cargo test -p shy-core --lib bucket_probe -- --ignored --nocapture
 ```
 
-The CLI reads bucket settings from `SHY_S3_ENDPOINT`, `SHY_S3_BUCKET`, `SHY_S3_ACCESS_KEY_ID`, `SHY_S3_SECRET_ACCESS_KEY` (and `SHY_S3_REGION`).
+The CLI reads bucket settings from `SHY_S3_ENDPOINT`, `SHY_S3_BUCKET`, `SHY_S3_ACCESS_KEY_ID`, `SHY_S3_SECRET_ACCESS_KEY` (and `SHY_S3_REGION`). On Cloudflare R2, `shy create` also takes `SHY_S3_READING_ACCESS_KEY_ID` and `SHY_S3_READING_SECRET_ACCESS_KEY`, a key that only reads, and then makes a workspace with write passes.
 
 ## Running
 

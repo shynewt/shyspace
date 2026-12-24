@@ -21,6 +21,7 @@ use rusqlite::Connection;
 
 use crate::{
     crypto::{EPOCH_KEY_LEN, EpochKey},
+    private::crypto::SealingKeyPair,
     signing::{HybridSignature, Purpose, SignerId, SigningKeys},
     storage::open_encrypted,
 };
@@ -299,11 +300,24 @@ impl Mls {
     }
 
     /// A fresh key package the admin uses to add us. Its private part stays
-    /// in our storage until the matching Welcome arrives.
-    pub fn key_package(&self) -> Result<Vec<u8>> {
+    /// in our storage until the matching Welcome arrives. Also returns its
+    /// key pair, to open what the admin seals to it.
+    pub fn new_key_package(&self) -> Result<(Vec<u8>, SealingKeyPair)> {
         let provider = provider_over(&self.crypto, &self.connection);
         let bundle = KeyPackage::builder().build(CIPHERSUITE, &provider, &self.signer, self.credential())?;
-        Ok(MlsMessageOut::from(bundle.key_package().clone()).to_bytes()?)
+        let pair = SealingKeyPair {
+            secret: bundle.init_private_key().to_vec().into(),
+            public: bundle.key_package().hpke_init_key().as_slice().to_vec(),
+        };
+        Ok((
+            MlsMessageOut::from(bundle.key_package().clone()).to_bytes()?,
+            pair,
+        ))
+    }
+
+    #[cfg(test)]
+    pub fn key_package(&self) -> Result<Vec<u8>> {
+        Ok(self.new_key_package()?.0)
     }
 
     /// [`Self::key_package`] with a credential naming any signer, as an

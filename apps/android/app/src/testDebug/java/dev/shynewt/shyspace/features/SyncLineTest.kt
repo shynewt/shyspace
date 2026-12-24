@@ -17,6 +17,7 @@ class SyncLineTest {
         needsUpdate = false,
         needsUpdateFrom = emptyList(),
         signedAsThisDevice = false,
+        waitingForPass = false,
     )
 
     @Test
@@ -74,6 +75,15 @@ class SyncLineTest {
     }
 
     @Test
+    fun messagesThatWaitForTheAdminsAppShowBetweenProblemsAndTheWarningThatStaysForGood() {
+        val waiting = syncing.copy(waitingForPass = true, signedAsThisDevice = true)
+        val failed = waiting.copy(error = "The bucket can't be reached.")
+
+        assertEquals(SyncLine.WaitingForTheAdmin, syncLine(waiting, members = emptyList(), removal = null))
+        assertEquals(SyncLine.Problem("The bucket can't be reached."), syncLine(failed, members = emptyList(), removal = null))
+    }
+
+    @Test
     fun anUpdateNamesTheMembersWhoseAppsSentWhatThisOneCantRead() {
         val members = listOf(sampleMember("grace", "Grace"), sampleMember("linus0123", ""), sampleMember("ada", "Ada"))
         val update = syncing.copy(needsUpdate = true, needsUpdateFrom = listOf("grace", "stranger", "linus0123"))
@@ -97,6 +107,7 @@ class SyncLineTest {
             needsUpdate = true,
             needsUpdateFrom = emptyList(),
             signedAsThisDevice = true,
+            waitingForPass = true,
         )
 
         assertEquals(null, syncLine(refused, members = emptyList(), removal = Removal.PHONE_REMOVED))

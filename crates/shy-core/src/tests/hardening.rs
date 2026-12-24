@@ -3147,12 +3147,11 @@ async fn settings_that_cannot_connect_say_what_is_wrong_on_open() {
         .unwrap();
     bob.shutdown().await.unwrap();
     drop(bob);
-    let like_the_real_one: crate::transport::bucket::Connector = std::sync::Arc::new(
-        move |_: &str, settings: &crate::transport::bucket::BucketConfig| {
-            settings.endpoint_url()?;
+    let like_the_real_one: crate::transport::bucket::Connector =
+        std::sync::Arc::new(move |_: &str, login: &crate::transport::bucket::Login| {
+            login.settings.endpoint_url()?;
             Ok(bucket.clone())
-        },
-    );
+        });
 
     let opened = Workspace::open_with(
         &data_dir(&root.path().join("bob")),
@@ -4837,7 +4836,7 @@ async fn send_live_then_die(
     envelope
 }
 
-fn see_each_other_online(members: &[&Workspace]) {
+pub(super) fn see_each_other_online(members: &[&Workspace]) {
     for from in members {
         let beat = from.heartbeat(PresenceState::Online).unwrap();
         for to in members.iter().filter(|to| to.me() != from.me()) {
@@ -4848,7 +4847,7 @@ fn see_each_other_online(members: &[&Workspace]) {
 
 /// Checks enough times, with enough time passing, for every member in line
 /// to have had their turn to relay.
-async fn let_relays_happen(members: &[&Workspace]) {
+pub(super) async fn let_relays_happen(members: &[&Workspace]) {
     use crate::sync::relay::{RELAY_AFTER_MS, RELAY_STEP_MS};
     for member in members {
         member.check().await;
@@ -8166,7 +8165,7 @@ async fn a_removal_whose_settle_failed_still_rotates_the_bucket_key_and_reaches_
     allow_epoch_key_writes(&admin);
 
     assert!(
-        admin.storage_rotation().await.unwrap().is_some(),
+        admin.storage_rotation().unwrap().is_some(),
         "Carol's bucket key is due for rotation"
     );
     let restored = restore_after_a_pass(admin, &kit, &bucket, &root.path().join("ada-new-laptop")).await;
@@ -8181,7 +8180,7 @@ async fn a_keys_only_commit_whose_settle_failed_still_rotates_the_bucket_key_and
     assert!(admin.commit_keys_only().await.is_err());
     allow_epoch_key_writes(&admin);
 
-    assert!(admin.storage_rotation().await.unwrap().is_some());
+    assert!(admin.storage_rotation().unwrap().is_some());
     restore_after_a_pass(admin, &kit, &bucket, &root.path().join("ada-new-laptop")).await;
 }
 
@@ -12674,6 +12673,8 @@ mod fork_proof_names {
 /// A code, kit or store from a version this one doesn't accept is refused
 /// before anything is written, saying which way that version lies.
 mod other_versions {
+    use std::ops::RangeInclusive;
+
     use super::*;
     use crate::{
         membership::link::Platform,
@@ -12691,22 +12692,22 @@ mod other_versions {
         format!("{tag}{version}{payload}")
     }
 
-    /// The same payload under older and newer versions, and with no prefix.
-    fn other_versions_of(code: &str, tag: &str, unrecognised: &str) -> Vec<(String, String)> {
-        let current: u64 = code
-            .strip_prefix(tag)
-            .and_then(|rest| rest.split('_').next())
-            .unwrap()
-            .parse()
-            .unwrap();
+    /// The same payload under versions older and newer than those this one
+    /// `accepts`, and with no prefix.
+    fn other_versions_of(
+        code: &str,
+        tag: &str,
+        accepts: RangeInclusive<u64>,
+        unrecognised: &str,
+    ) -> Vec<(String, String)> {
         vec![
             (
-                with_version(code, tag, &(current - 1).to_string()),
+                with_version(code, tag, &(accepts.start() - 1).to_string()),
                 OLDER.to_owned(),
             ),
             (with_version(code, tag, "1"), OLDER.to_owned()),
             (
-                with_version(code, tag, &(current + 1).to_string()),
+                with_version(code, tag, &(accepts.end() + 1).to_string()),
                 NEWER.to_owned(),
             ),
             (
@@ -12728,7 +12729,7 @@ mod other_versions {
             .unwrap()
             .encode()
             .unwrap();
-        for (code, expected) in other_versions_of(&invite, "shy", "not a shyspace invite code") {
+        for (code, expected) in other_versions_of(&invite, "shy", 5..=6, "not a shyspace invite code") {
             let data = data_dir(&root.path().join("carol"));
 
             let refused = Workspace::join(
@@ -12753,7 +12754,7 @@ mod other_versions {
     async fn a_link_code_from_another_version_is_refused_before_anything_is_written() {
         let (root, _bucket, _admin, bob) = admin_and_bob().await;
         let link_code = bob.create_test_link_code().await.unwrap().encode().unwrap();
-        for (code, expected) in other_versions_of(&link_code, "shyl", "This isn't a link code") {
+        for (code, expected) in other_versions_of(&link_code, "shyl", 3..=4, "This isn't a link code") {
             let read = Workspaces::read_link_code(&code).unwrap_err();
             assert!(read.to_string().contains(&expected), "{code}: {read:#}");
             let data = data_dir(&root.path().join("phone"));
@@ -12773,7 +12774,7 @@ mod other_versions {
     async fn a_recovery_kit_from_another_version_is_refused_before_anything_is_written() {
         let (root, bucket, admin, _bob) = admin_and_bob().await;
         let kit = admin.recovery_kit().await.unwrap();
-        for (code, expected) in other_versions_of(&kit, "shyrec", "not a shyspace recovery kit") {
+        for (code, expected) in other_versions_of(&kit, "shyrec", 3..=3, "not a shyspace recovery kit") {
             let data = data_dir(&root.path().join("new-admin-device"));
 
             let refused = Workspace::restore_with(&data, &code, connector(&bucket), Networking::Offline)

@@ -9,12 +9,13 @@ use std::{io::IsTerminal, path::PathBuf};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use shy_core::{
-    BucketConfig, DataDir, KeyStorage, Networking, Profile, Workspace,
+    BucketConfig, DataDir, KeyStorage, Networking, NewStorage, Profile, StorageKey, Workspace,
     sync::{SIGNED_AS_THIS_DEVICE, SyncStatus},
     workspace::StorageUpdate,
 };
 
 const RECOVERY_KIT_VARIABLE: &str = "SHY_RECOVERY_KIT";
+const WAITING_FOR_THE_ADMIN: &str = "what you write reaches people who are online now. Everyone else gets it once the workspace admin's app has been open and this device syncs again";
 const INVITE_VARIABLE: &str = "SHY_INVITE";
 
 #[derive(Parser)]
@@ -147,6 +148,43 @@ struct BucketArgs {
     /// Prefer the environment variable, to keep it out of shell history.
     #[arg(long, env = "SHY_S3_SECRET_ACCESS_KEY", hide_env_values = true)]
     secret_access_key: String,
+    /// On Cloudflare R2: the id of a second key that can only read. Members
+    /// get that one, and each device writes with a pass of its own that the
+    /// admin's devices renew. The first key stays with the admin.
+    #[arg(
+        long,
+        env = "SHY_S3_READING_ACCESS_KEY_ID",
+        requires = "reading_secret_access_key"
+    )]
+    reading_access_key_id: Option<String>,
+    /// Prefer the environment variable, to keep it out of shell history.
+    #[arg(
+        long,
+        env = "SHY_S3_READING_SECRET_ACCESS_KEY",
+        hide_env_values = true,
+        requires = "reading_access_key_id"
+    )]
+    reading_secret_access_key: Option<String>,
+}
+
+impl BucketArgs {
+    fn into_storage(self) -> Result<NewStorage> {
+        let settings = BucketConfig {
+            endpoint: self.endpoint,
+            region: self.region,
+            bucket: self.bucket,
+            access_key_id: self.access_key_id,
+            secret_access_key: self.secret_access_key,
+        };
+        let reading = self
+            .reading_access_key_id
+            .zip(self.reading_secret_access_key)
+            .map(|(access_key_id, secret_access_key)| StorageKey {
+                access_key_id,
+                secret_access_key,
+            });
+        NewStorage::entered(settings, reading)
+    }
 }
 
 #[tokio::main]
@@ -176,13 +214,6 @@ async fn main() -> Result<()> {
             name,
             bucket,
         } => {
-            let config = BucketConfig {
-                endpoint: bucket.endpoint,
-                region: bucket.region,
-                bucket: bucket.bucket,
-                access_key_id: bucket.access_key_id,
-                secret_access_key: bucket.secret_access_key,
-            };
             let created = Workspace::create(
                 &data,
                 &workspace,
@@ -190,7 +221,7 @@ async fn main() -> Result<()> {
                     name: &name,
                     is_bot: false,
                 },
-                config,
+                bucket.into_storage()?,
                 Networking::Offline,
             )
             .await?;
@@ -378,11 +409,14 @@ fn report_sync_status(workspace: &Workspace) -> Result<()> {
     report_sync(&workspace.status(), &mut std::io::stderr())
 }
 
-/// Shows the warning that someone signed as this device, which stops
-/// nothing, and fails only when the sync did.
+/// Shows what a sync that worked still has to say, which stops nothing, and
+/// fails only when the sync did.
 fn report_sync(status: &SyncStatus, warnings: &mut impl std::io::Write) -> Result<()> {
     if status.signed_as_this_device {
         writeln!(warnings, "warning: {SIGNED_AS_THIS_DEVICE}").context("couldn't show a warning")?;
+    }
+    if status.waiting_for_pass {
+        writeln!(warnings, "warning: {WAITING_FOR_THE_ADMIN}").context("couldn't show a warning")?;
     }
     match &status.error {
         Some(error) => bail!("sync failed: {error}"),
@@ -492,6 +526,23 @@ mod tests {
         assert!(!failure.contains(SIGNED_AS_THIS_DEVICE), "{failure}");
         let shown = String::from_utf8(warnings).unwrap();
         assert!(shown.contains(SIGNED_AS_THIS_DEVICE), "{shown}");
+    }
+
+    #[test]
+    fn a_message_that_couldnt_be_uploaded_yet_says_so_and_stops_nothing() {
+        let mut warnings = Vec::new();
+        let waiting = SyncStatus {
+            waiting_for_pass: true,
+            ..SyncStatus::default()
+        };
+
+        report_sync(&waiting, &mut warnings).unwrap();
+
+        let shown = String::from_utf8(warnings).unwrap();
+        assert!(
+            shown.contains("once the workspace admin's app has been open"),
+            "{shown}"
+        );
     }
 
     #[test]

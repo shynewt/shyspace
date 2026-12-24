@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use object_store::{ObjectStore, path::Path};
 
-use super::{Bucket, Connector};
+use super::{Bucket, Connector, login::Login};
 
 const REFUSAL: &str = "a device that is only linking writes nothing to the bucket";
 
@@ -20,6 +20,7 @@ impl ReadingBucket {
         Self(Bucket {
             store: Arc::new(ReadOnlyStore(bucket.store)),
             signing: None,
+            reach: bucket.reach,
         })
     }
 
@@ -38,12 +39,12 @@ impl ReadingConnector {
         Self(connect)
     }
 
-    pub fn connect(&self, workspace_id: &str, config: &super::BucketConfig) -> anyhow::Result<ReadingBucket> {
-        Ok(ReadingBucket::over((self.0)(workspace_id, config)?))
+    pub fn connect(&self, workspace_id: &str, login: &Login) -> anyhow::Result<ReadingBucket> {
+        Ok(ReadingBucket::over((self.0)(workspace_id, login)?))
     }
 
     pub(crate) fn into_connector(self) -> Connector {
-        Arc::new(move |workspace_id, config| Ok(self.connect(workspace_id, config)?.into_bucket()))
+        Arc::new(move |workspace_id, login| Ok(self.connect(workspace_id, login)?.into_bucket()))
     }
 }
 

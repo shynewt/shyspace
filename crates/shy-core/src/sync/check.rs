@@ -19,16 +19,21 @@ impl Workspace {
     pub async fn sync_once(&self, deadline: Duration) -> Result<bool> {
         // Half the deadline at most, so duties that overrun (every commit
         // slot read afresh, a padded fork listing) never keep it from the pull.
+        let ends_at = tokio::time::Instant::now() + deadline;
         let duties_by = tokio::time::Instant::now() + deadline / 2;
-        let pass = tokio::time::timeout(
-            deadline,
-            self.locked_pass(PassKind::BackgroundCheck { duties_by }),
-        )
-        .await;
-        let is_complete = pass.is_ok_and(|outcome| outcome.has_caught_up);
-        if is_complete {
+        let pass =
+            tokio::time::timeout_at(ends_at, self.locked_pass(PassKind::BackgroundCheck { duties_by })).await;
+        let Ok(outcome) = pass else {
+            return Ok(false);
+        };
+        if outcome.has_caught_up {
             self.state().store.note_checked_in_background()?;
         }
-        Ok(is_complete)
+        if outcome.has_caught_up && outcome.has_followed_commits {
+            // The admin's phone may be the only one of their devices on.
+            // What doesn't fit in the time left goes on at the next check.
+            let _ = tokio::time::timeout_at(ends_at, self.tend_write_passes()).await;
+        }
+        Ok(outcome.has_caught_up)
     }
 }

@@ -12,7 +12,7 @@ use iroh::PublicKey;
 
 use crate::{
     ops::now_ms,
-    transport::bucket::{listing_after, parse_segment_name, split_into_segments},
+    transport::bucket::{SegmentName, listing_after, login::Reach, parse_segment_name, split_into_segments},
     views::PresenceState,
     workspace::Workspace,
 };
@@ -127,7 +127,7 @@ impl Workspace {
         first_failure.map_or(Ok(()), Err)
     }
 
-    fn known_uploaded(&self, author: &PublicKey) -> Result<u64> {
+    pub(super) fn known_uploaded(&self, author: &PublicKey) -> Result<u64> {
         let noted = self.relays().uploaded_through.get(author).copied().unwrap_or(0);
         Ok(noted.max(self.checked_against_bucket(author)?))
     }
@@ -157,19 +157,31 @@ impl Workspace {
     /// after `known` are checked, so names claiming the whole log can't make
     /// each relay hash it; missing a pack that covers more only costs a
     /// duplicate upload. Ops kept without their content (refused for size)
-    /// aren't relayed.
-    async fn relay(&self, author: &PublicKey, known: u64, held: u64) -> Result<()> {
-        let listed = self
-            .bucket()
+    /// aren't relayed. A device with a write pass leaves them in a folder of
+    /// its own for the admin's devices to file (`relayed`).
+    pub(super) async fn relay(&self, author: &PublicKey, known: u64, held: u64) -> Result<()> {
+        let bucket = self.bucket();
+        let listed = bucket
             .list_segments(author, Some(&listing_after(author, known)))
             .await?;
+        let mut names: Vec<SegmentName> = listed
+            .iter()
+            .filter_map(|object| parse_segment_name(author, &object.key))
+            .collect();
+        if bucket.reach() != Reach::Everywhere {
+            let relayers = self.state().store.everyone_ever()?;
+            let relayed = bucket.relayed_of(author, &relayers).await?;
+            names.extend(
+                relayed
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|object| object.segment)
+                    .map(|segment| segment.name),
+            );
+        }
         let mut covered = Vec::new();
-        for object in listed {
-            if let Some(name) = parse_segment_name(author, &object.key)
-                && name.first > known
-                && name.last <= held
-                && self.is_same_as_ours(author, &name)?
-            {
+        for name in names {
+            if name.first > known && name.last <= held && self.is_same_as_ours(author, &name)? {
                 covered.push((name.first, name.last));
             }
         }
@@ -177,7 +189,10 @@ impl Workspace {
             let envelopes = self.state().store.envelopes_between(author, first, last)?;
             for run in envelopes.split(|envelope| envelope.ciphertext.is_empty()) {
                 for segment in split_into_segments(run)? {
-                    self.bucket().put_segment(segment).await?;
+                    match bucket.reach() {
+                        Reach::Everywhere => bucket.put_segment(segment).await?,
+                        Reach::OwnPlaces(me) => bucket.put_relayed_segment(&me, segment).await?,
+                    }
                 }
             }
         }

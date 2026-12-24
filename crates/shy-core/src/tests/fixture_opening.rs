@@ -11,13 +11,14 @@ use rusqlite::{Connection, types::Value as SqlValue};
 use serde_json::Value;
 
 use super::{
+    fixture_passes::{ensure_only_a_fake_move, fake_next_settings},
     fixture_stores::{Rows, Schema, kept_tables, meta_value, open_database, read_rows, schema_of},
     support::{TEST_WORKSPACE_ID, data_dir, test_bucket_config},
 };
 use crate::{
     BucketConfig, Networking, Workspace,
     storage::Store,
-    transport::bucket::{Bucket, Connector},
+    transport::bucket::{Bucket, Connector, Login},
     workspace::DataDir,
 };
 
@@ -43,13 +44,14 @@ pub const KEY_ROTATION_META: &str = "storage_rotation";
 #[test]
 fn only_the_fake_bucket_settings_connect() {
     let connect = fake_settings_only(&Bucket::without_signing(Arc::new(InMemory::new())));
-    assert!(connect(TEST_WORKSPACE_ID, &test_bucket_config()).is_ok());
-    assert!(connect(TEST_WORKSPACE_ID, &changed_bucket_key()).is_ok());
+    let connects = |settings| connect(TEST_WORKSPACE_ID, &Login::shared(settings)).is_ok();
+    assert!(connects(test_bucket_config()));
+    assert!(connects(changed_bucket_key()));
     let real = BucketConfig {
         endpoint: "https://s3.example.com".into(),
         ..test_bucket_config()
     };
-    assert!(connect(TEST_WORKSPACE_ID, &real).is_err());
+    assert!(!connects(real));
 }
 
 #[test]
@@ -118,7 +120,10 @@ async fn check_opening<T>(
     fresh_schema: &Schema,
     changed: &BTreeSet<String>,
 ) -> Result<T> {
-    ensure_only_fake_keys_kept(&open_database(store, "shy.db").await?)?;
+    let kept = open_database(store, "shy.db").await?;
+    ensure_only_fake_keys_kept(&kept)?;
+    ensure_only_a_fake_move(&kept)?;
+    drop(kept);
     let mut kept_before = Vec::new();
     for (database, skipped) in databases {
         let db = open_database(store, database).await?;
@@ -242,16 +247,16 @@ fn changed_bucket_key() -> BucketConfig {
 }
 
 fn is_fake(settings: &BucketConfig) -> bool {
-    [test_bucket_config(), changed_bucket_key()].contains(settings)
+    [test_bucket_config(), changed_bucket_key(), fake_next_settings()].contains(settings)
 }
 
 /// Connects to `bucket`, refusing any settings but the fake ones, so a
 /// fixture holding real credentials is caught.
 pub fn fake_settings_only(bucket: &Bucket) -> Connector {
     let bucket = bucket.clone();
-    Arc::new(move |_: &str, settings: &BucketConfig| {
+    Arc::new(move |_: &str, login: &Login| {
         ensure!(
-            is_fake(settings),
+            is_fake(&login.settings),
             "a fixture holds bucket settings other than the fake ones"
         );
         Ok(bucket.clone())

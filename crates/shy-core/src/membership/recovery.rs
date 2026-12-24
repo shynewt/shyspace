@@ -27,8 +27,10 @@ use crate::{
     keys::DeviceKey,
     signing::{Scheme, SignerId},
     storage::{snapshot_database, snapshot_store_without_content},
-    transport::bucket::{Bucket, BucketConfig, Connector, MAX_RECOVERY_SNAPSHOT_BYTES, s3_connector},
-    workspace::{DataDir, MLS_FILE, STORE_FILE, Workspace, WorkspaceOptions},
+    transport::bucket::{
+        Bucket, BucketConfig, Connector, MAX_RECOVERY_SNAPSHOT_BYTES, login::Login, s3_connector,
+    },
+    workspace::{DataDir, MLS_FILE, STORE_FILE, Workspace, WorkspaceOptions, passes::settings_for_the_kit},
 };
 
 const RECOVERY_KIT: CodeKind = CodeKind {
@@ -323,7 +325,7 @@ impl Workspace {
             workspace_id: config.workspace_id.clone(),
             admin: config.admin,
             admin_key_hash: self.inner.signing_keys.signer_id().key_hash,
-            bucket: self.bucket_config()?,
+            bucket: settings_for_the_kit(&self.state().store)?,
             recovery_key: *recovery_key,
         }
         .encode()
@@ -344,6 +346,14 @@ impl Workspace {
     pub(crate) fn mark_recovery_snapshot_stale(store: &crate::storage::Store) -> Result<()> {
         let next = generation(store, CHANGE_GENERATION_META)? + 1;
         store.set_meta(CHANGE_GENERATION_META, &next.to_be_bytes())
+    }
+
+    /// Refreshes it after a change that is made already, which a failure
+    /// here must not hide: the next sync pass tries again.
+    pub(crate) async fn try_to_refresh_recovery_snapshot(&self) {
+        if let Err(error) = self.refresh_recovery_snapshot().await {
+            warn!("couldn't refresh the recovery snapshot yet: {error:#}");
+        }
     }
 
     /// Uploads a new snapshot if membership changed since the last one. Does
@@ -497,7 +507,7 @@ impl Workspace {
         options: impl Into<WorkspaceOptions>,
     ) -> Result<Self> {
         let kit = RecoveryKit::decode(recovery_kit)?;
-        let bucket = connect(&kit.workspace_id, &kit.bucket)?;
+        let bucket = connect(&kit.workspace_id, &Login::shared(kit.bucket.clone()))?;
         ensure_new_empty_dir(&data.path)?;
         let sealed = bucket
             .recovery_snapshot()
@@ -555,6 +565,11 @@ impl Workspace {
         if let Some(error) = self.pull_author(&me).await? {
             return Err(error.context("reading this device's changes back after a restore"));
         }
+        // What only reached members live, before the device this restores
+        // was lost, waits where they put it.
+        self.read_relayed_ops_of(&me)
+            .await
+            .context("reading back this device's changes that others kept after a restore")?;
         if let Some(waiting) = self.parked_own_change()? {
             bail!(waiting.reason());
         }

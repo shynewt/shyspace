@@ -125,6 +125,8 @@
     <string name="update_needed_from_several">%1$s apps sent something this version can\'t read. Updating shyspace usually fixes it; if it doesn\'t, ask them or an admin.</string>
     <string name="whose_two">%1$s\'s and %2$s\'s</string>
     <string name="whose_three">%1$s\'s, %2$s\'s and %3$s\'s</string>
+    <string name="waiting_for_the_admin">Waiting for the admin\'s app</string>
+    <string name="waiting_for_the_admin_detail">What you write reaches people who are online now. Everyone else gets it once the workspace admin\'s app has been open.</string>
     <string name="signed_as_this_device">Someone signed as this device</string>
     <string name="signed_as_this_device_detail">Someone signed a change as this device that it never made. Messages you sent may not have arrived: check, and send again any that are missing. Membership and key changes are still safe.</string>
     <string name="show_more">Show more</string>

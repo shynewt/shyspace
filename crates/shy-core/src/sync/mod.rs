@@ -18,6 +18,7 @@ pub(crate) mod page_mentions;
 mod peers;
 mod receive;
 pub(crate) mod relay;
+mod relayed;
 mod replicate;
 
 pub(crate) use check_now::TakingWakes;
@@ -49,10 +50,11 @@ use crate::{
     transport::{
         direct::DirectMessage,
         gossip::{Incoming, Wire},
+        heads::is_refused,
     },
     views::Change,
     views::{PresenceState, member_id},
-    workspace::{NextBeat, Via, Workspace},
+    workspace::{NextBeat, Via, Workspace, passes::Taking},
 };
 
 /// Well under the presence timeout, so one lost heartbeat doesn't count.
@@ -94,6 +96,9 @@ struct PassOutcome {
     /// downloaded: one member could plant those for good, and a check that
     /// starts afresh never gives them up.
     has_caught_up: bool,
+    /// The admin's commits were followed as far as the bucket has them, so
+    /// this device knows who is in.
+    has_followed_commits: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -116,6 +121,10 @@ pub struct SyncStatus {
     /// The workspace is hidden here since this device was `likely_removed`,
     /// also after a restart, until a pass works again.
     pub locked: bool,
+    /// What this device writes reaches only who is online: the bucket takes
+    /// its uploads again once one of the admin's devices renews its write
+    /// pass.
+    pub waiting_for_pass: bool,
     /// A teammate's newer version sent a change this one can't read, and
     /// their later changes wait for it until this app is updated; or the
     /// admin's newer version made a commit this one can't follow.
@@ -441,6 +450,10 @@ impl Workspace {
     /// apply. Returns what failed.
     async fn slow_duties(&self, has_snapshot: bool) -> Vec<anyhow::Error> {
         let mut failures = Vec::new();
+        // First, as everything this device writes needs it.
+        if let Err(error) = self.take_storage_grant(Taking::NewerOnly).await {
+            failures.push(error);
+        }
         if self.is_admin()
             && let Err(error) = self.recheck_old_key_if_unknown().await
         {
@@ -450,6 +463,9 @@ impl Workspace {
             failures.push(error);
         }
         if let Err(error) = self.share_forks().await {
+            failures.push(error);
+        }
+        if let Err(error) = self.file_relayed_ops().await {
             failures.push(error);
         }
         failures
@@ -531,12 +547,19 @@ impl Workspace {
     /// A sync pass, then, on the admin's device, acting on device changes:
     /// that makes commits, each taking the sync lock the pass holds.
     async fn pass(&self, kind: PassKind) -> bool {
-        let has_found_new = self.locked_pass(kind).await.has_found_new;
+        let is_sweep = matches!(kind, PassKind::Sweep);
+        let outcome = self.locked_pass(kind).await;
         if self.is_admin()
             && !self.status().has_stopped()
             && let Err(error) = self.act_on_device_changes().await
         {
             warn!("couldn't act on device changes yet: {error:#}");
+        }
+        if outcome.has_followed_commits && !self.status().has_stopped() {
+            if is_sweep {
+                self.look_at_passes_again().await;
+            }
+            self.tend_write_passes().await;
         }
         if !self.is_reading_only()
             && !self.status().has_stopped()
@@ -544,7 +567,7 @@ impl Workspace {
         {
             warn!("couldn't tend this device's links and link codes yet: {error:#}");
         }
-        has_found_new
+        outcome.has_found_new
     }
 
     async fn locked_pass(&self, kind: PassKind) -> PassOutcome {
@@ -578,6 +601,7 @@ impl Workspace {
             return PassOutcome {
                 has_found_new: false,
                 has_caught_up: false,
+                has_followed_commits: false,
             };
         }
         // Nothing to learn until the workspace opens again, and the status
@@ -586,6 +610,7 @@ impl Workspace {
             return PassOutcome {
                 has_found_new: false,
                 has_caught_up: false,
+                has_followed_commits: false,
             };
         }
         if self.is_reading_only() {
@@ -595,7 +620,9 @@ impl Workspace {
         let mut has_found_new = false;
         let mut has_caught_up = false;
         let mut is_admin_newer = false;
-        if let Err(error) = self.follow_admin_commits().await {
+        let followed = self.follow_admin_commits().await;
+        let has_followed_commits = followed.is_ok();
+        if let Err(error) = followed {
             is_admin_newer = error.downcast_ref::<NewerCommit>().is_some()
                 || error.downcast_ref::<NewerFormatHint>().is_some();
             errors.push(error);
@@ -721,9 +748,10 @@ impl Workspace {
                 Err(error) => errors.push(error),
             }
         }
-        if errors.is_empty()
-            && let Err(error) = self.unlock()
-        {
+        self.check_write_pass(&mut errors).await;
+        // The admin's commits say this device is in, whatever else failed.
+        let is_known_to_be_in = has_followed_commits && has_caught_up && !self.status().has_stopped();
+        if is_known_to_be_in && let Err(error) = self.unlock() {
             errors.push(error);
         }
         if errors.is_empty() {
@@ -745,7 +773,34 @@ impl Workspace {
         PassOutcome {
             has_found_new,
             has_caught_up,
+            has_followed_commits,
         }
+    }
+
+    /// Whether what failed is that the bucket refuses this device's writes
+    /// but not its reads. Then another pass may be waiting; if not, that
+    /// is no error: the refusals leave `errors`, and the status says what
+    /// this device waits for.
+    async fn check_write_pass(&self, errors: &mut Vec<anyhow::Error>) {
+        let needs_a_pass = errors.iter().any(is_refused) && self.can_use_a_pass();
+        let is_waiting = needs_a_pass
+            && match self.take_storage_grant(Taking::AnyOther).await {
+                Ok(true) => {
+                    self.inner.wake.notify_one();
+                    false
+                }
+                Ok(false) => true,
+                Err(error) => {
+                    errors.push(error);
+                    false
+                }
+            };
+        if is_waiting {
+            for refused in errors.extract_if(.., |error| is_refused(error)) {
+                warn!("the bucket refused a write that waits for a new pass: {refused:#}");
+            }
+        }
+        self.status_lock().waiting_for_pass = is_waiting;
     }
 
     /// What a device that only reads does: pulls what it can and applies
@@ -771,6 +826,7 @@ impl Workspace {
         PassOutcome {
             has_caught_up: pulled.is_ok(),
             has_found_new: pulled.unwrap_or(false),
+            has_followed_commits: false,
         }
     }
 
