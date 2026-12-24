@@ -23,6 +23,7 @@ import {
   EmojiPicker,
   EmptyState,
   Field,
+  FieldGroup,
   FormError,
   IconButton,
   InlineNotice,
@@ -40,6 +41,7 @@ import {
   Select,
   Spinner,
   StatusLine,
+  Step,
   Switch,
   TextArea,
   ThemeSwatches,
@@ -103,6 +105,10 @@ export default function Gallery() {
             <Field label="Start">{(id) => <GallerySelect id={id} />}</Field>
             <FormError message="The bucket refused these keys: 403 Forbidden" />
           </div>
+          <FieldGroup label="Main key" hint="Object Read & Write. Stays on your own devices.">
+            <Field label="Access key ID">{(id) => <Input id={id} />}</Field>
+            <Field label="Secret access key">{(id) => <Input id={id} type="password" />}</Field>
+          </FieldGroup>
         </Example>
 
         <Example title="Selection">
@@ -264,6 +270,15 @@ export default function Gallery() {
               <p className="text-sm text-muted">For things that need attention, like join requests.</p>
             </Card>
           </div>
+        </Example>
+
+        <Example title="Steps">
+          <ol className="flex flex-col gap-3.5">
+            <Step number={1} isDone title="Make a new key">
+              With access to this bucket only.
+            </Step>
+            <Step number={2} isDone={false} title="Paste it here" />
+          </ol>
         </Example>
 
         <Example title="Linking a device">

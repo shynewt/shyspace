@@ -24,6 +24,9 @@ type Provider = {
   places?: Record<string, string>;
 };
 
+/** The provider where each device can have its own access. */
+export const CLOUDFLARE_R2 = "Cloudflare R2";
+
 const LABEL = "[a-z0-9](?:[a-z0-9-]*[a-z0-9])?";
 const BUCKET = `(?:(?<bucket>${LABEL}(?:\\.${LABEL})*)\\.)?`;
 
@@ -61,8 +64,9 @@ const PROVIDERS: Provider[] = [
     places: { "us-east-1": "N. Virginia" },
   },
   {
-    name: "Cloudflare R2",
-    host: new RegExp(`^${BUCKET}(?<account>[a-f0-9]+)\\.r2\\.cloudflarestorage\\.com$`),
+    name: CLOUDFLARE_R2,
+    // The account's id, then the jurisdiction the bucket is kept in, if any ("eu").
+    host: new RegExp(`^${BUCKET}(?<account>[a-f0-9]+(?:\\.[a-z]+)?)\\.r2\\.cloudflarestorage\\.com$`),
     endpoint: ({ account }) => `https://${account}.r2.cloudflarestorage.com`,
     region: () => "auto",
   },
@@ -104,15 +108,16 @@ const PROVIDERS: Provider[] = [
 
 /** What a pasted address says, or null when it's no provider this knows (MinIO, a half-typed address). */
 export function parseStorageEndpoint(typed: string): ParsedEndpoint | null {
-  const host = hostOf(typed);
-  if (!host) return null;
+  const url = urlOf(typed);
+  if (!url) return null;
+  const host = url.hostname.toLowerCase();
   for (const provider of PROVIDERS) {
     const groups = host.match(provider.host)?.groups;
     if (!groups) continue;
     const region = provider.region(groups);
     return {
       endpoint: provider.endpoint(groups),
-      bucket: groups.bucket ?? null,
+      bucket: groups.bucket ?? firstFolderOf(url),
       region,
       provider: provider.name,
       // R2's "auto" is no place; elsewhere the region's code says where, if no name is known.
@@ -127,11 +132,21 @@ export function describeProvider({ provider, place }: Pick<ParsedEndpoint, "prov
   return place ? `${provider}, ${place}` : provider;
 }
 
-function hostOf(typed: string): string | null {
+/** Whether an address goes on after its host, as R2's does for a bucket ("https://….r2.cloudflarestorage.com/team"). */
+export function hasPath(typed: string): boolean {
+  const url = urlOf(typed);
+  return url !== null && firstFolderOf(url) !== null;
+}
+
+function firstFolderOf(url: URL): string | null {
+  return url.pathname.split("/")[1] || null;
+}
+
+function urlOf(typed: string): URL | null {
   const trimmed = typed.trim();
   if (!trimmed) return null;
   try {
-    return new URL(/^[a-z]+:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`).hostname.toLowerCase();
+    return new URL(/^[a-z]+:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
   } catch {
     return null;
   }

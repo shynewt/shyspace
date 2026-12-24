@@ -10,8 +10,8 @@ async function createWorkspace(app: Browser) {
   await app.$("aria/Endpoint").setValue(BUCKET.endpoint);
   await app.$("aria/Bucket").setValue(BUCKET.bucket);
   await app.$("aria/Region").setValue(BUCKET.region);
-  await app.$("aria/Access key").setValue(BUCKET.accessKey);
-  await app.$("aria/Secret key").setValue(BUCKET.secretKey);
+  await app.$("aria/Access key ID").setValue(BUCKET.accessKey);
+  await app.$("aria/Secret access key").setValue(BUCKET.secretKey);
   await app.$("button=Test connection").click();
   await app.$("span*=The bucket works").waitForDisplayed(TIMEOUT);
   await app.$("button*=Create workspace").click();

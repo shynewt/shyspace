@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { api, type CheckAfterRestart, onLinkEnded, type Session } from "../../lib/api";
 import { reportError } from "../../lib/toast";
 import { Button, Logo, SegmentedControl, tweens } from "../../ui";
-import { CreateForm } from "./CreateForm";
+import { CreateForm, useCreateDraft } from "./CreateForm";
 import { JoinForm } from "./JoinForm";
 import { LinkJoinForm } from "./LinkJoinForm";
 import { RestoreForm } from "./RestoreForm";
@@ -29,6 +29,7 @@ export function Onboarding({
   cancelLabel?: string;
 }) {
   const [mode, setMode] = useState<Mode>("create");
+  const createDraft = useCreateDraft();
   const [resumedLink, setResumedLink] = useState<CheckAfterRestart | undefined>();
   const [endedLink, setEndedLink] = useState<string | undefined>();
   useEffect(() => {
@@ -91,7 +92,7 @@ export function Onboarding({
                 exit={{ opacity: 0, x: -12 }}
                 transition={tweens.base}
               >
-                {mode === "create" && <CreateForm onReady={onReady} />}
+                {mode === "create" && <CreateForm draft={createDraft} onReady={onReady} />}
                 {mode === "join" && <JoinForm onReady={onReady} />}
                 {mode === "link" && (
                   <LinkJoinForm key={endedLink} onReady={onReady} resumed={resumedLink} ended={endedLink} />

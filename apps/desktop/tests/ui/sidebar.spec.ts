@@ -58,6 +58,7 @@ test("an update notice names whose app sent what this version can't read, withou
     signed_as_this_device: false,
     is_only_this_device_removed: false,
     is_to_be_erased: false,
+    waiting_for_pass: false,
   });
   await answerWith(page, "status", stuck([grace]), { kind: "sync" });
   await page.getByText("Update shyspace").hover();
@@ -97,6 +98,7 @@ test("a warning that someone signed as this device shows beside the sync status,
     signed_as_this_device: true,
     is_only_this_device_removed: false,
     is_to_be_erased: false,
+    waiting_for_pass: false,
   });
   await answerWith(page, "status", warned(null), { kind: "sync" });
 
@@ -110,6 +112,36 @@ test("a warning that someone signed as this device shows beside the sync status,
   await answerWith(page, "status", warned("The bucket can't be reached."), { kind: "sync" });
   await expect(page.getByText("Sync problem")).toBeVisible();
   await expect(page.getByText("Someone signed as this device")).toBeVisible();
+});
+
+test("a device whose uploads wait for the admin's app says who gets its messages meanwhile", async ({ page }) => {
+  const status = {
+    peers: 1,
+    last_sync_ms: Date.now(),
+    error: null,
+    failing_since_ms: null,
+    last_failed_ms: null,
+    removed: false,
+    likely_removed: false,
+    locked: false,
+    needs_update: false,
+    needs_update_from: [],
+    signed_as_this_device: false,
+    is_only_this_device_removed: false,
+    is_to_be_erased: false,
+    waiting_for_pass: true,
+  };
+  await answerWith(page, "status", status, { kind: "sync" });
+
+  await expect(page.getByText("Live · 1 peer")).toBeVisible();
+  await page.getByText("Waiting for the admin's app").hover();
+  await expect(page.getByRole("tooltip")).toHaveText(
+    "What you write reaches people who are online now. Everyone else gets it once the workspace admin's app has been open.",
+  );
+
+  await page.mouse.move(600, 400);
+  await answerWith(page, "status", { ...status, waiting_for_pass: false }, { kind: "sync" });
+  await expect(page.getByText("Waiting for the admin's app")).toHaveCount(0);
 });
 
 test("a workspace you were removed from but that stays here says so, rather than connecting forever", async ({
@@ -129,6 +161,7 @@ test("a workspace you were removed from but that stays here says so, rather than
     signed_as_this_device: false,
     is_only_this_device_removed: false,
     is_to_be_erased: false,
+    waiting_for_pass: false,
   };
   await answerWith(page, "status", removedAfterRestart, { kind: "sync" });
 
@@ -151,6 +184,7 @@ test("syncing through the bucket alone looks calm, not like a warning", async ({
     signed_as_this_device: false,
     is_only_this_device_removed: false,
     is_to_be_erased: false,
+    waiting_for_pass: false,
   };
   await answerWith(page, "status", idle, { kind: "sync" });
 

@@ -44,6 +44,19 @@ test("Cloudflare R2: the account's endpoint, with region auto", () => {
   });
 });
 
+test("Cloudflare R2: a bucket kept in one jurisdiction, and a bucket's address with the bucket after a slash", () => {
+  expect(parseStorageEndpoint("https://0123abcd.eu.r2.cloudflarestorage.com")).toMatchObject({
+    endpoint: "https://0123abcd.eu.r2.cloudflarestorage.com",
+    bucket: null,
+    region: "auto",
+    provider: "Cloudflare R2",
+  });
+  expect(parseStorageEndpoint("https://0123abcd.eu.r2.cloudflarestorage.com/team-space")).toMatchObject({
+    endpoint: "https://0123abcd.eu.r2.cloudflarestorage.com",
+    bucket: "team-space",
+  });
+});
+
 test("Backblaze B2, Hetzner, DigitalOcean Spaces and Wasabi", () => {
   expect(parseStorageEndpoint("https://s3.eu-central-003.backblazeb2.com")).toMatchObject({
     region: "eu-central-003",

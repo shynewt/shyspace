@@ -1,193 +1,293 @@
-import { Check } from "lucide-react";
-import { type ReactNode, useCallback, useState } from "react";
-import { api, type OldKeyState, type StorageProvider, type StorageRotation } from "../../lib/api";
-import { openExternal } from "../../lib/contact";
-import { useMembers } from "../../lib/members";
-import { displayName } from "../../lib/people";
+import { type ReactNode, type Ref, useRef, useState } from "react";
+import {
+  api,
+  type OldKeyState,
+  type OldStorageKey,
+  type StorageKeyKind,
+  type StoragePasses,
+  type StorageRotation,
+  type StorageSettings,
+} from "../../lib/api";
 import { showToast } from "../../lib/toast";
 import { useFormAction } from "../../lib/useFormAction";
 import { useLive } from "../../lib/useLive";
-import { useWorkspace } from "../../lib/workspace";
-import { Button, ConfirmDialog, cx, FormError } from "../../ui";
+import { Button, FormError, Step } from "../../ui";
+import { inASentence, type PersonMoving, stillToMove, useKeyMoves } from "./keyMoves";
+import { type KeyTask, oldKeysTitle } from "./keyTask";
+import { MoveList } from "./MoveList";
+import { fetchNewKit, type NewKit, NewKitDialog } from "./NewKitDialog";
+import { HowToDeleteOldKeys, HowToMakeKey, providerName } from "./providerKeys";
+import { ReplaceKeyDialog } from "./ReplaceKeyDialog";
+import { KeepOldKeyButton, StopKeyChangeButton } from "./StopKeyChange";
+import { StorageCard } from "./StorageCard";
 
-/** The bucket key change a removal started, for the admin; null when none is due. */
-export function useStorageRotation(): StorageRotation | null | undefined {
-  const { session } = useWorkspace();
-  const load = useCallback(
-    () => (session.is_admin ? api.storageRotation() : Promise.resolve(null)),
-    [session.is_admin],
+/**
+ * What's left to do about a storage key someone removed had, or that was replaced. `DeviceAccess` shows what's done by
+ * giving each device its own access. The dialog stays up here, as what it changes replaces the card that opened it.
+ */
+export function KeyRotation({
+  task,
+  rotation,
+  passes,
+  settings,
+  sharedKeyTitleRef,
+}: {
+  task: KeyTask;
+  rotation: StorageRotation;
+  passes: StoragePasses;
+  settings: StorageSettings;
+  sharedKeyTitleRef: Ref<HTMLHeadingElement>;
+}) {
+  const [isReplacing, setReplacing] = useState(false);
+  const hasKit = settings.recovery_snapshot_bytes !== null;
+  return (
+    <>
+      {task.kind === "replace_main_key" && <ReplaceMainKey onReplace={() => setReplacing(true)} />}
+      {task.kind === "delete_old_keys" && (
+        <DeleteOldKeys keys={task.keys} rotation={rotation} passes={passes} hasKit={hasKit} />
+      )}
+      {task.kind === "change_shared_key" && (
+        <ChangeSharedKey rotation={rotation} hasKit={hasKit} titleRef={sharedKeyTitleRef} />
+      )}
+      {isReplacing && <ReplaceKeyDialog kind="main" region={settings.region} onClose={() => setReplacing(false)} />}
+    </>
   );
-  return useLive(load, (change) => change.kind === "key_rotation" || change.kind === "storage");
 }
 
-type ProviderSteps = { name: string; create: string; remove: string; guide?: { label: string; url: string } };
+function ReplaceMainKey({ onReplace }: { onReplace: () => void }) {
+  return (
+    <StorageCard
+      title="Replace the main key"
+      description="The device you removed had the main key, so it could still change anything in the bucket. Make a new one, then delete the old one."
+    >
+      <div className="flex gap-2">
+        <Button variant="primary" size="sm" onClick={onReplace}>
+          Replace the main key…
+        </Button>
+        <StopKeyChangeButton />
+      </div>
+    </StorageCard>
+  );
+}
 
-/** Where each provider makes and deletes keys. Scaleway's menus weren't verified, so its steps stay general. */
-const PROVIDER_STEPS: Record<StorageProvider, ProviderSteps> = {
-  scaleway: {
-    name: "Scaleway",
-    create: "In the Scaleway console, create a new API key for the app's IAM application, with access to this bucket.",
-    remove: "In the Scaleway console, delete the old API key.",
-  },
-  r2: {
-    name: "Cloudflare",
-    create:
-      "In the Cloudflare dashboard: R2 object storage › Account Details › Manage next to API Tokens › Create token, with Object Read & Write for this bucket only.",
-    remove: "In the same list of API tokens, delete the old one.",
-    guide: { label: "Cloudflare's guide", url: "https://developers.cloudflare.com/r2/api/tokens/" },
-  },
-  b2: {
-    name: "Backblaze",
-    create:
-      "With Backblaze's b2 command-line tool, run: b2 key create --bucket <bucket> <key name> listBuckets,listFiles,readFiles,writeFiles. The web console can only make keys that may delete old versions.",
-    remove: "In Application Keys, use Delete Key on the old one.",
-    guide: {
-      label: "Backblaze's guide",
-      url: "https://www.backblaze.com/docs/cloud-storage-create-and-manage-app-keys",
-    },
-  },
-  s3: {
-    name: "AWS",
-    create: "In AWS: IAM › Users › the app's user › Security credentials › Create access key.",
-    remove: "For the old key: Actions › Deactivate, then Delete.",
-    guide: {
-      label: "AWS's guide",
-      url: "https://docs.aws.amazon.com/IAM/latest/UserGuide/id-credentials-access-keys-update.html",
-    },
-  },
-  other: {
-    name: "your storage provider",
-    create: "At your storage provider, create a new key that can read and write this bucket, and nothing else.",
-    remove: "At your storage provider, delete the old key.",
-  },
-};
+function describeOldKeys(kinds: Set<StorageKeyKind>, passes: StoragePasses): string {
+  if (kinds.size > 1) {
+    return "New keys are in use. Until you delete these, anyone who has one can still use it, such as a removed member or a lost device.";
+  }
+  if (kinds.has("shared")) {
+    return "Each device has its own access now. Until you delete the key everyone shared, anyone who had it can still use it, removed members too.";
+  }
+  if (kinds.has("reading")) return "The new members' key is in use. The old one can only read, so there's no hurry.";
+  const inUse = passes.main_key_id === null ? "It isn't used any more." : "The new main key is in use.";
+  return `${inUse} Until you delete the old one, anyone who has it can still use it, such as a lost device.`;
+}
+
+/** The last step of a change where what replaces the old keys is already in place. */
+function DeleteOldKeys({
+  keys,
+  rotation,
+  passes,
+  hasKit,
+}: {
+  keys: OldStorageKey[];
+  rotation: StorageRotation;
+  passes: StoragePasses;
+  hasKit: boolean;
+}) {
+  const kinds = new Set(keys.map((old) => old.kind));
+  // Only the admin's own devices had the main key: nobody waits for a new one, and the kit never held it.
+  const wasShared = kinds.has("shared") || kinds.has("reading");
+  // An invite's links are signed with a key that writes.
+  const endsInvites = kinds.has("shared") || kinds.has("main");
+  return (
+    <StorageCard title={oldKeysTitle(keys)} description={describeOldKeys(kinds, passes)}>
+      {wasShared && <MovesBeforeDeleting />}
+      {wasShared && hasKit && (
+        <div className="text-sm leading-relaxed text-muted">
+          <KitReminder />
+        </div>
+      )}
+      <div className="flex flex-col gap-2 text-sm leading-relaxed text-muted">
+        {endsInvites && <InvitesWarning />}
+        <HowToDeleteOldKeys provider={rotation.provider} count={keys.length} />
+        <KeysToDelete keys={keys} />
+        <OldKeyCheck rotation={rotation} otherAction={rotation.has_new_key && <KeepOldKeyButton />} />
+      </div>
+    </StorageCard>
+  );
+}
+
+function MovesBeforeDeleting() {
+  const moves = useKeyMoves();
+  return (
+    <>
+      <MoveList label="Moved to the new key" {...moves} />
+      <CutOffWarning people={moves.people} />
+    </>
+  );
+}
 
 /**
  * After a removal, the steps to a storage key the removed member never had:
  * make one, save it, wait for everyone to move to it, delete the old one.
  */
-export function KeyRotation() {
-  const rotation = useStorageRotation();
-  if (!rotation) return null;
-  return <RotationSteps rotation={rotation} />;
-}
-
-function RotationSteps({ rotation }: { rotation: StorageRotation }) {
-  const members = useMembers();
-  const [isStopping, setStopping] = useState(false);
-  const steps = PROVIDER_STEPS[rotation.provider];
-  const nameOf = (id: string) => displayName(members?.find((member) => member.id === id)?.name ?? "", id);
-  const waiting = rotation.members.filter((move) => !move.has_moved).length;
-  // Their links are signed with the key in use when they were made.
-  const invites = useLive(api.invites, (change) => change.kind === "invites");
-  const hasPendingInvites = invites?.some((invite) => invite.state === "open" || invite.state === "requested") ?? false;
-  const check = useFormAction(async () => {
-    const found = await api.checkOldKeyDeleted();
-    if (found === "dead") showToast("The old key is deleted. Removed members can't reach the bucket any more.");
-  });
+function ChangeSharedKey({
+  rotation,
+  hasKit,
+  titleRef,
+}: {
+  rotation: StorageRotation;
+  hasKit: boolean;
+  titleRef: Ref<HTMLHeadingElement>;
+}) {
+  const moves = useKeyMoves();
+  const hasNewKey = rotation.has_new_key;
+  const hasEveryoneMoved = hasNewKey && moves.people !== undefined && stillToMove(moves.people).length === 0;
   return (
-    <section
-      aria-labelledby="key-rotation-title"
-      className="flex flex-col gap-4 rounded-xl border border-line bg-surface px-4 py-3.5"
+    <StorageCard
+      titleRef={titleRef}
+      title={hasNewKey ? "Finish changing the storage key" : "Change the storage key"}
+      description={
+        hasNewKey
+          ? "The new key is in use. Let everyone move to it, then delete the old one: until then, anyone who has that one can still use it."
+          : "A removed member still has the storage key, so they could still reach the bucket. Make a new key, let everyone move to it, then delete the old one."
+      }
     >
-      <header>
-        <h4 id="key-rotation-title" className="text-sm font-semibold">
-          Change the storage key
-        </h4>
-        <p className="mt-1 text-sm leading-relaxed text-muted">
-          A removed member still has the storage key, so they could still reach the bucket. Make a new key, let everyone
-          move to it, then delete the old one.
-        </p>
-      </header>
       <ol className="flex flex-col gap-3.5">
-        <Step number={1} isDone={rotation.has_new_key} title={`Create a new key at ${steps.name}`}>
-          {steps.create}
-          {steps.guide && (
-            <>
-              {" "}
-              <a
-                href={steps.guide.url}
-                onClick={(event) => {
-                  event.preventDefault();
-                  if (steps.guide) openExternal(steps.guide.url);
-                }}
-                className="text-accent-text underline-offset-2 hover:underline"
-              >
-                {steps.guide.label}
-              </a>
-            </>
-          )}
+        <Step number={1} isDone={hasNewKey} title={`Create a new key at ${providerName(rotation.provider)}`}>
+          <HowToMakeKey provider={rotation.provider} />
         </Step>
-        <Step number={2} isDone={rotation.has_new_key} title="Save it below">
-          Paste the new access key and secret key in the form below. Then save the new recovery kit it gives you: the
-          old one stops working once you delete the old key.
+        <Step number={2} isDone={hasNewKey} title="Save it below">
+          {hasNewKey && hasKit ? (
+            <KitReminder />
+          ) : (
+            "Paste the new access key ID and secret access key in the form below. Then save the new recovery kit it gives you: the old one stops working once you delete the old key."
+          )}
         </Step>
         <Step
           number={3}
-          isDone={rotation.has_new_key && waiting === 0}
-          title={waiting === 0 ? "Everyone has moved to the new key" : "Let everyone move to the new key"}
+          isDone={hasEveryoneMoved}
+          title={hasEveryoneMoved ? "Everyone has moved to the new key" : "Let everyone move to the new key"}
         >
-          {rotation.has_new_key && waiting > 0 && (
-            <p className="text-warning-text">
-              Deleting the old key now cuts off {waiting} {waiting === 1 ? "person who hasn't" : "people who haven't"}{" "}
-              moved yet, until another member is online to pass them the new key. If nobody is, they'd need a new
-              invite.
-            </p>
-          )}
-          {rotation.has_new_key && hasPendingInvites && (
-            <p className="text-warning-text">
-              Deleting the old key also stops invites made before the change working. Make new ones afterwards.
-            </p>
-          )}
-          {rotation.members.length > 0 && (
-            <ul aria-label="Moved to the new key" className="mt-1.5 flex flex-col gap-1">
-              {rotation.members.map((move) => (
-                <li key={move.member} className="flex items-center justify-between gap-3">
-                  <span className="truncate text-ink">{nameOf(move.member)}</span>
-                  <span className={cx("shrink-0 text-xs", move.has_moved ? "text-success-text" : "text-faint")}>
-                    {move.has_moved ? "Moved" : "Not yet"}
-                  </span>
-                </li>
-              ))}
-            </ul>
+          {hasNewKey && (
+            <>
+              <CutOffWarning people={moves.people} />
+              <InvitesWarning />
+              <div className="mt-1.5">
+                <MoveList label="Moved to the new key" {...moves} />
+              </div>
+            </>
           )}
         </Step>
         <Step number={4} isDone={false} title="Delete the old key">
-          {steps.remove}
-          <OldKeyFinding state={rotation.old_key} />
-          <FormError message={check.error} />
-          <Button
-            size="sm"
-            isLoading={check.isBusy}
-            disabled={!rotation.has_new_key}
-            onClick={() => check.run()}
-            className="mt-2 self-start"
-          >
-            {rotation.old_key === "not_checked" ? "I deleted the old key" : "Check again"}
-          </Button>
+          <HowToDeleteOldKeys provider={rotation.provider} count={1} />
+          <KeysToDelete keys={rotation.old_keys} />
+          <OldKeyCheck rotation={rotation} />
         </Step>
       </ol>
-      <Button variant="ghost" size="sm" onClick={() => setStopping(true)} className="self-start">
-        Don't change the key
-      </Button>
-      <ConfirmDialog
-        open={isStopping}
-        onOpenChange={setStopping}
-        title="Stop changing the storage key?"
-        description="The removed member's key may still work, so they could still reach the bucket. The app stops reminding you."
-        confirmLabel="Stop"
-        onConfirm={() => api.cancelStorageRotation()}
-      />
-    </section>
+      <div>{hasNewKey ? <KeepOldKeyButton /> : <StopKeyChangeButton />}</div>
+    </StorageCard>
   );
 }
 
-/** What the last check of the old key found, while it isn't gone. */
-function OldKeyFinding({ state }: { state: OldKeyState }) {
+const KEY_NAMES: Record<StorageKeyKind, string> = { shared: "Shared key", main: "Main key", reading: "Members' key" };
+
+/** The old keys by the name their provider gives them, so the admin can tell them from the new ones. */
+function KeysToDelete({ keys }: { keys: OldStorageKey[] }) {
+  if (keys.length === 0) return null;
+  return (
+    <ul aria-label="Keys to delete" className="flex flex-col gap-1">
+      {keys.map((old) => (
+        <li key={old.access_key_id} className="flex min-w-0 items-baseline gap-2">
+          <span className="shrink-0 text-ink">{KEY_NAMES[old.kind]}</span>
+          <span className="selectable truncate font-mono text-2xs">{old.access_key_id}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function CutOffWarning({ people }: { people: PersonMoving[] | undefined }) {
+  const waiting = stillToMove(people ?? []);
+  if (waiting.length === 0) return null;
+  return (
+    <p className="text-sm leading-relaxed text-warning-text">
+      Deleting the old key now cuts off {inASentence(waiting)}, until they and another member are online at the same
+      time.
+    </p>
+  );
+}
+
+/** Invites' links are signed with the key in use when they were made. */
+function InvitesWarning() {
+  const invites = useLive(api.invites, (change) => change.kind === "invites");
+  const hasPending = invites?.some((invite) => invite.state === "open" || invite.state === "requested") ?? false;
+  if (!hasPending) return null;
+  return (
+    <p className="text-warning-text">
+      Deleting the old key also stops invites made before the change working. Make new ones afterwards.
+    </p>
+  );
+}
+
+/** A way back to the kit a key change made, for someone who closed it too soon. */
+function KitReminder() {
+  const [newKit, setNewKit] = useState<NewKit | null>(null);
+  const show = useFormAction(async () => setNewKit(await fetchNewKit()));
+  // Disabled while the kit is made, the button has lost focus by the time the dialog opens.
+  const opener = useRef<HTMLButtonElement>(null);
+  return (
+    <div className="flex flex-col items-start gap-1.5">
+      <p>Your recovery kit changed with the key. The old one stops working once you delete the old key.</p>
+      <Button
+        size="sm"
+        isLoading={show.isBusy}
+        onClick={(event) => {
+          opener.current = event.currentTarget;
+          void show.run();
+        }}
+      >
+        Show the new kit
+      </Button>
+      <NewKitDialog newKit={newKit} returnFocusTo={opener.current} onClose={() => setNewKit(null)} />
+    </div>
+  );
+}
+
+/** Proves the old keys deleted once the admin says so, which ends the change. */
+function OldKeyCheck({ rotation, otherAction }: { rotation: StorageRotation; otherAction?: ReactNode }) {
+  const count = rotation.old_keys.length;
+  const check = useFormAction(async () => {
+    const found = await api.checkOldKeyDeleted();
+    if (found !== "dead") return;
+    showToast(
+      count > 1
+        ? "The old keys are deleted. Nobody can use them any more."
+        : "The old key is deleted. Nobody can use it any more.",
+    );
+  });
+  return (
+    <>
+      <OldKeyFinding state={rotation.old_key} count={count} />
+      <FormError message={check.error} />
+      <div className="mt-2 flex gap-2">
+        <Button size="sm" isLoading={check.isBusy} disabled={count === 0} onClick={() => check.run()}>
+          {rotation.old_key !== "not_checked" ? "Check again" : count > 1 ? "I deleted them" : "I deleted the old key"}
+        </Button>
+        {otherAction}
+      </div>
+    </>
+  );
+}
+
+/** What the last check of the old keys found, while any is left. */
+function OldKeyFinding({ state, count }: { state: OldKeyState; count: number }) {
   if (state === "still_works") {
     return (
       <p role="alert" className="mt-1 text-danger-text">
-        The old key still works. Delete it at the provider, then check again.
+        {count > 1
+          ? "One of these still works. Delete them all at the provider, then check again."
+          : "The old key still works. Delete it at the provider, then check again."}
       </p>
     );
   }
@@ -195,37 +295,4 @@ function OldKeyFinding({ state }: { state: OldKeyState }) {
     return <p className="mt-1">Couldn't reach the bucket to check. The app tries again every 10 minutes.</p>;
   }
   return null;
-}
-
-function Step({
-  number,
-  isDone,
-  title,
-  children,
-}: {
-  number: number;
-  isDone: boolean;
-  title: string;
-  children: ReactNode;
-}) {
-  return (
-    <li className="flex gap-3">
-      <span
-        aria-hidden
-        className={cx(
-          "mt-px grid size-5 shrink-0 place-items-center rounded-full text-2xs font-semibold",
-          isDone ? "bg-success text-on-accent" : "bg-accent-soft text-accent-text",
-        )}
-      >
-        {isDone ? <Check size={12} /> : number}
-      </span>
-      <div className="flex min-w-0 flex-1 flex-col text-sm leading-relaxed text-muted">
-        <p className="font-medium text-ink">
-          {title}
-          {isDone && <span className="sr-only"> (done)</span>}
-        </p>
-        {children}
-      </div>
-    </li>
-  );
 }

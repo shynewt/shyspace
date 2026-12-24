@@ -20,16 +20,14 @@ import type {
   Member,
   MemberStatus,
   MessageCursor,
-  OldKeyCheck,
   Page,
   PageEditorSession,
   ProfileDetails,
   ProtectionCheck,
   SectionSort,
   Session,
+  StorageKey,
   StorageProtection,
-  StorageProvider,
-  StorageRotation,
   StorageSettings,
   WorkspaceBadge,
 } from "../../../src/lib/api";
@@ -61,11 +59,10 @@ import { FakeRemoval, NOT_REMOVAL } from "./removal";
 import { search } from "./search";
 import { FakeSections } from "./sections";
 import { sentMessages } from "./sent";
+import { FakeStorageKeys, NOT_STORAGE_KEYS, problemWithKey, problemWithKeys } from "./storageKeys";
 import type { LinkNames } from "./visibleText";
 import { FakeWorkspaces, NOT_WORKSPACES } from "./workspaces";
 
-/** The fake bucket refuses this secret, like a provider rejecting bad keys. */
-export const REJECTED_SECRET = "wrong-secret";
 /** What restore reads at most, as in the core. */
 const RECOVERY_SNAPSHOT_LIMIT = 32 * 1024 * 1024;
 /** A small workspace's snapshot, about what the core measures. */
@@ -214,7 +211,7 @@ export class FakeBackend {
     isMember: (id) => this.members.some((member) => member.id === id && member.active),
     onRemoved: () => {
       this.notify({ kind: "members" });
-      this.startStorageRotation();
+      this.onDeviceRemoved();
     },
   });
   readonly devices = new FakeDevices({
@@ -231,6 +228,25 @@ export class FakeBackend {
       return this.session;
     },
   });
+
+  readonly storageKeys = new FakeStorageKeys({
+    isAdmin: () => Boolean(this.session?.is_admin),
+    isOnR2: () => this.storage?.endpoint.endsWith(".r2.cloudflarestorage.com") ?? false,
+    keyInSettings: () => this.requireStorage().access_key_id,
+    otherDevices: () =>
+      this.otherMembers().flatMap(({ id }) => this.memberDevices.idsOf(id).map((device) => ({ device, member: id }))),
+    putInSettings: (keyId) => {
+      this.storage = { ...this.requireStorage(), access_key_id: keyId };
+      this.notify({ kind: "storage" });
+    },
+    onChange: () => this.notify({ kind: "key_rotation" }),
+  });
+
+  /** The workspace's bucket is at Cloudflare R2, and everyone shares its key. */
+  useR2(): void {
+    this.storage = { ...this.requireStorage(), endpoint: "https://0123abcd.r2.cloudflarestorage.com" };
+    this.notify({ kind: "storage" });
+  }
 
   /** This device's link ended without it being added: its reading workspace is wiped. */
   endLinking(message: string): void {
@@ -258,13 +274,14 @@ export class FakeBackend {
   /** Starts as the admin of a workspace with #general, as `create` would, who has already saved a recovery kit. */
   static withWorkspace(workspaceName: string, myName: string): FakeBackend {
     const backend = new FakeBackend();
-    backend.createWorkspace(workspaceName, myName, {
+    const bucket = {
       endpoint: "https://s3.example.com",
       region: "auto",
       bucket: "team",
       access_key_id: "AKIDEXAMPLE",
       secret_access_key: "secret",
-    });
+    };
+    backend.createWorkspace(workspaceName, myName, bucket, null);
     backend.newRecoveryKit();
     return backend;
   }
@@ -307,14 +324,8 @@ export class FakeBackend {
   private isAppearingOffline = false;
 
   private storageProtection: ProtectionCheck = { state: "unknown", checked_ms: null };
-  /** The bucket key change a removal starts, as the core keeps it on the admin's device. */
-  private rotation: StorageRotation | null = null;
-  /** The provider a removal's key change names; the core tells it from the endpoint. */
-  storageProvider: StorageProvider = "r2";
   /** Whether the window fills the screen, as macOS full screen would. */
   private isFullscreen = false;
-  /** What `check_old_key_deleted` finds next. */
-  oldKeyCheck: OldKeyCheck = "dead";
 
   private linkNames(): LinkNames {
     return {
@@ -582,6 +593,8 @@ export class FakeBackend {
     if (devicesAnswer !== NOT_DEVICES) return devicesAnswer;
     const memberDevicesAnswer = this.memberDevices.answer(command, args);
     if (memberDevicesAnswer !== NOT_MEMBER_DEVICES) return memberDevicesAnswer;
+    const storageKeysAnswer = this.storageKeys.answer(command, args);
+    if (storageKeysAnswer !== NOT_STORAGE_KEYS) return storageKeysAnswer;
     const cursorsAnswer = this.pageCursors.answer(command, args);
     if (cursorsAnswer !== NOT_PAGE_CURSORS) return cursorsAnswer;
     const huddlesAnswer = this.huddles.answer(command, args);
@@ -773,6 +786,7 @@ export class FakeBackend {
           requireString(args, "workspaceName"),
           requireString(args, "name"),
           argument(args, "bucket") as BucketConfig,
+          argument(args, "reading") as StorageKey | null,
         );
       case "join_workspace":
         if (/^shy[0-3]_/.test(requireString(args, "invite"))) {
@@ -810,11 +824,16 @@ export class FakeBackend {
         this.appIcon.is_tray_monochrome = argument(args, "isMonochrome") === true;
         return null;
       case "test_bucket":
-        return this.testBucket(argument(args, "bucket") as BucketConfig);
+        return this.testBucket(
+          argument(args, "bucket") as BucketConfig,
+          argument(args, "reading") as StorageKey | null,
+        );
       case "safety_code":
         return "8506 3956 2869 2874 2976";
       case "recovery_kit":
         return this.newRecoveryKit();
+      case "updated_recovery_kit":
+        return this.requireStorage().recovery_snapshot_bytes === null ? null : this.newRecoveryKit();
       case "storage_settings":
         return this.requireStorage();
       case "storage_protection":
@@ -823,17 +842,9 @@ export class FakeBackend {
         this.storageProtection = { ...this.storageProtection, checked_ms: Date.now() };
         this.notify({ kind: "storage_protection" });
         return this.storageProtection;
-      case "storage_rotation":
-        if (!this.session?.is_admin) throw new Error("only the admin can see the storage key change");
-        return this.rotation;
-      case "check_old_key_deleted":
-        return this.checkOldKeyDeleted();
-      case "cancel_storage_rotation":
-        this.rotation = null;
-        this.notify({ kind: "key_rotation" });
-        return null;
       case "update_storage":
-        return this.updateStorage(requireString(args, "region"), requireString(args, "accessKeyId"));
+        this.updateStorage(requireString(args, "region"), requireString(args, "accessKeyId"));
+        return null;
       case "show_alert": {
         const alert = alertArguments(argument(args, "alert"));
         // As in the core: a muted workspace, or the pause, holds it back.
@@ -909,7 +920,13 @@ export class FakeBackend {
 
   // ---- Workspace --------------------------------------------------------
 
-  private createWorkspace(workspaceName: string, name: string, bucket: BucketConfig): Session {
+  private createWorkspace(
+    workspaceName: string,
+    name: string,
+    bucket: BucketConfig,
+    reading: StorageKey | null,
+  ): Session {
+    if (reading) this.storageKeys.startOn(bucket.access_key_id);
     const me = randomHex(32);
     this.members = [
       {
@@ -930,7 +947,7 @@ export class FakeBackend {
       endpoint: bucket.endpoint,
       bucket: bucket.bucket,
       region: bucket.region,
-      access_key_id: bucket.access_key_id,
+      access_key_id: (reading ?? bucket).access_key_id,
       recovery_snapshot_bytes: null,
       recovery_snapshot_limit: RECOVERY_SNAPSHOT_LIMIT,
     };
@@ -1009,10 +1026,9 @@ export class FakeBackend {
     return this.session;
   }
 
-  private testBucket(bucket: BucketConfig): void {
-    if (bucket.secret_access_key === REJECTED_SECRET) {
-      throw "the bucket refused these keys: 403 Forbidden: The request signature we calculated does not match";
-    }
+  private testBucket(bucket: BucketConfig, reading: StorageKey | null): void {
+    const problem = reading ? problemWithKeys(bucket, reading) : problemWithKey(bucket);
+    if (problem) throw problem;
   }
 
   private requireStorage(): StorageSettings {
@@ -1020,15 +1036,9 @@ export class FakeBackend {
     return this.storage;
   }
 
-  /** As in the core, the new kit comes back only if the admin has made one before. */
-  private updateStorage(region: string, accessKeyId: string): string | null {
-    this.storage = { ...this.requireStorage(), region, access_key_id: accessKeyId };
-    this.notify({ kind: "storage" });
-    if (this.rotation) {
-      this.rotation = { ...this.rotation, has_new_key: true };
-      this.notify({ kind: "key_rotation" });
-    }
-    return this.requireStorage().recovery_snapshot_bytes === null ? null : this.newRecoveryKit();
+  private updateStorage(region: string, accessKeyId: string): void {
+    this.storage = { ...this.requireStorage(), region };
+    this.storageKeys.replaceKeyInSettings(accessKeyId);
   }
 
   /** Making a kit uploads a snapshot, as in the core. */
@@ -1099,41 +1109,15 @@ export class FakeBackend {
     if (!member) throw new Error(`fake backend: no member ${id}`);
     member.active = false;
     this.notify({ kind: "members" });
-    this.startStorageRotation();
+    this.onDeviceRemoved();
   }
 
-  /** As in the core: a removed device still holds the bucket key, so a new one is due. */
-  private startStorageRotation(): void {
-    this.rotation = {
-      provider: this.storageProvider,
-      has_new_key: false,
-      members: this.members
-        .filter((candidate) => candidate.active && candidate.id !== this.me())
-        .map((candidate) => ({ member: candidate.id, has_moved: false })),
-      old_key: "not_checked",
-    };
-    this.notify({ kind: "key_rotation" });
+  private onDeviceRemoved(): void {
+    this.storageKeys.exposeSharedKey();
   }
 
-  /** `name`'s device starts using the new key, as its head in the bucket would say. */
-  memberMovesToNewKey(name: string): void {
-    const id = this.memberNamed(name);
-    if (!this.rotation) throw new Error("fake backend: no key change under way");
-    this.rotation = {
-      ...this.rotation,
-      members: this.rotation.members.map((move) => (move.member === id ? { ...move, has_moved: true } : move)),
-    };
-    this.notify({ kind: "key_rotation" });
-  }
-
-  /** As in the core: a dead old key ends the change only once the key in use is a new one. */
-  private checkOldKeyDeleted(): OldKeyCheck {
-    if (!this.rotation) throw new Error("fake backend: no key change under way");
-    const found = this.oldKeyCheck;
-    if (found !== "dead") this.rotation = { ...this.rotation, old_key: found };
-    else if (this.rotation.has_new_key) this.rotation = null;
-    this.notify({ kind: "key_rotation" });
-    return found;
+  private otherMembers(): Member[] {
+    return this.members.filter((candidate) => candidate.active && candidate.id !== this.me());
   }
 
   private approveInvite(token: string): void {

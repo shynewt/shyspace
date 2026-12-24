@@ -6,8 +6,8 @@ async function fillBucket(page: Page, secret: string) {
   await page.getByLabel("Endpoint").fill("https://s3.example.com");
   await page.getByLabel("Bucket").fill("team");
   await page.getByLabel("Region").fill("auto");
-  await page.getByLabel("Access key").fill("AKIDEXAMPLE");
-  await page.getByLabel("Secret key").fill(secret);
+  await page.getByLabel("Access key ID").fill("AKIDEXAMPLE");
+  await page.getByLabel("Secret access key").fill(secret);
 }
 
 test.beforeEach(async ({ page }) => {
@@ -24,7 +24,7 @@ test("creating a workspace needs a bucket that passed the connection test", asyn
   await expect(page.getByText(/refused these keys/)).toBeVisible();
   await expect(create).toBeDisabled();
 
-  await page.getByLabel("Secret key").fill("right-secret");
+  await page.getByLabel("Secret access key").fill("right-secret");
   await page.getByRole("button", { name: "Test connection" }).click();
   await expect(page.getByText("The bucket works")).toBeVisible();
   await create.click();
@@ -43,11 +43,23 @@ test("changing the settings after a passed test asks for a new test", async ({ p
 });
 
 test("the workspace name and bucket settings stop at the lengths a link code's QR code allows", async ({ page }) => {
-  const limits = { Workspace: 80, Endpoint: 270, Bucket: 63, Region: 32, "Access key": 128 };
+  const limits = { Workspace: 80, Endpoint: 270, Bucket: 63, Region: 32, "Access key ID": 128 };
   for (const [label, limit] of Object.entries(limits)) {
     await page.getByLabel(label).fill("a".repeat(limit + 10));
     await expect(page.getByLabel(label)).toHaveValue("a".repeat(limit));
   }
+});
+
+test("a look at another way to start loses nothing typed", async ({ page }) => {
+  await page.getByLabel("Workspace", { exact: true }).fill("Acme");
+  await page.getByLabel("Endpoint").fill("https://0123abcd.r2.cloudflarestorage.com");
+  await page.getByRole("group", { name: "Members' key" }).getByLabel("Access key ID").fill("MEMBERS");
+  await page.getByRole("radio", { name: "Join" }).click();
+  await expect(page.getByLabel("Invite code")).toBeVisible();
+  await page.getByRole("radio", { name: "Create" }).click();
+
+  await expect(page.getByLabel("Workspace", { exact: true })).toHaveValue("Acme");
+  await expect(page.getByRole("group", { name: "Members' key" }).getByLabel("Access key ID")).toHaveValue("MEMBERS");
 });
 
 test("joining with an invite opens the workspace once approved", async ({ page }) => {
@@ -140,4 +152,41 @@ test("an address it doesn't know is left as typed", async ({ page }) => {
   await expect(page.getByLabel("Endpoint")).toHaveValue("https://minio.example.com");
   await expect(page.getByLabel("Region")).toHaveValue("us-east-1");
   await expect(page.getByText("Or paste your bucket's address")).toBeVisible();
+});
+
+test("on Cloudflare R2 a workspace starts with two keys, and one that can write is refused", async ({ page }) => {
+  await page.getByLabel("Workspace").fill("Acme");
+  await page.getByLabel("Your name").fill("Ada");
+  // The key first: recognising the address keeps it, as the main key.
+  await page.getByLabel("Access key ID").fill("MAIN");
+  await page.getByLabel("Secret access key").fill("main-secret");
+  await page.getByLabel("Endpoint").pressSequentially("https://0123abcd.eu.r2.cloudflarestorage.com/team");
+  await page.getByLabel("Region").focus();
+
+  await expect(page.getByLabel("Endpoint")).toHaveValue("https://0123abcd.eu.r2.cloudflarestorage.com");
+  await expect(page.getByLabel("Bucket")).toHaveValue("team");
+  await expect(page.getByLabel("Region")).toHaveValue("auto");
+  const mainKey = page.getByRole("group", { name: "Main key" });
+  await expect(mainKey).toHaveAccessibleDescription("Object Read & Write. Stays on your own devices.");
+  await expect(mainKey.getByLabel("Access key ID")).toHaveValue("MAIN");
+  await expect(mainKey.getByLabel("Secret access key")).toHaveValue("main-secret");
+
+  const test = page.getByRole("button", { name: "Test connection" });
+  await expect(test).toBeDisabled();
+  const membersKey = page.getByRole("group", { name: "Members' key" });
+  await membersKey.getByLabel("Access key ID").fill("MEMBERS");
+  await membersKey.getByLabel("Secret access key").fill("read-write-secret");
+  await test.click();
+  await expect(page.getByText("make one with “Object Read only” permission")).toBeVisible();
+  await membersKey.getByLabel("Secret access key").fill("members-secret");
+  await test.click();
+  await expect(page.getByText("The bucket works")).toBeVisible();
+  await page.getByRole("button", { name: "Create workspace" }).click();
+
+  await expect(page.getByLabel("Message #general")).toBeVisible();
+  await page.keyboard.press("Control+,");
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("tab", { name: /^Storage/ }).click();
+  await expect(settings).toContainText("Each device has its own access.");
+  await expect(settings.getByRole("list", { name: "Storage keys" })).toContainText("MEMBERS");
 });

@@ -1,11 +1,12 @@
 import { ChevronRight, RefreshCw, ShieldCheck, ShieldQuestion, TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
 import { api, type ProtectionCheck } from "../../lib/api";
+import { CLOUDFLARE_R2, parseStorageEndpoint } from "../../lib/storageEndpoint";
 import { useFormAction } from "../../lib/useFormAction";
 import { useLive } from "../../lib/useLive";
 import { useWorkspace } from "../../lib/workspace";
 import { Button, FormError, Notice, RelativeTime, Tooltip } from "../../ui";
-import { useStorageRotation } from "./KeyRotation";
+import { describeKeyTask, keyTask, useStoragePasses, useStorageRotation } from "./keyTask";
 import { useAdminName } from "./layout";
 
 /** Whether the bucket keeps deleted and overwritten data, as last checked. */
@@ -18,9 +19,12 @@ function useStorageAttention(): string | null {
   const { session } = useWorkspace();
   const isUnprotected = useStorageProtection()?.state === "unprotected";
   const rotation = useStorageRotation();
+  const passes = useStoragePasses();
   // Only the admin can fix either, so only the admin is asked to.
   if (!session.is_admin) return null;
-  if (rotation) return "Change the storage key";
+  const task = rotation && passes ? keyTask(rotation, passes) : null;
+  const toDo = task && rotation && describeKeyTask(task, rotation);
+  if (toDo) return toDo;
   return isUnprotected ? "Storage can lose data" : null;
 }
 
@@ -46,18 +50,23 @@ export function StorageAttentionSign() {
 
 /** How safe the workspace's data is in the bucket, how to fix it, and a way to check again. */
 export function StorageProtection() {
+  const { session } = useWorkspace();
   const protection = useStorageProtection();
-  if (!protection) return null;
+  const settings = useLive(api.storageSettings, (change) => change.kind === "storage");
+  if (!protection || !settings) return null;
+  // A device with its own access can't check, and only the admin can do anything about it.
+  if (protection.state === "unknown" && !session.is_admin) return null;
+  const provider = parseStorageEndpoint(settings.endpoint)?.provider ?? null;
   return (
     <section aria-label="Storage protection" className="flex flex-col gap-3">
-      <ProtectionNotice protection={protection} />
-      {protection.state !== "locked" && <ProviderSteps />}
+      <ProtectionNotice protection={protection} provider={provider} />
+      {protection.state !== "locked" && <ProviderSteps folder={`${settings.workspace_id}/`} provider={provider} />}
       <CheckAgain checkedMs={protection.checked_ms} />
     </section>
   );
 }
 
-function ProtectionNotice({ protection }: { protection: ProtectionCheck }) {
+function ProtectionNotice({ protection, provider }: { protection: ProtectionCheck; provider: string | null }) {
   switch (protection.state) {
     case "locked":
       return (
@@ -100,10 +109,17 @@ function ProtectionNotice({ protection }: { protection: ProtectionCheck }) {
     case "unprotected":
       return (
         <Notice tone="danger" title="Your storage can lose data">
-          <p>
-            Anyone with the bucket keys can delete or overwrite your workspace's data, and nothing could bring it back.
-            Turn on versioning, and give members a key that can't delete old versions, as below.
-          </p>
+          {provider === CLOUDFLARE_R2 ? (
+            <p>
+              Nothing stops your workspace's messages being deleted from the bucket, and R2 keeps no old versions to
+              bring them back. Add a lock rule at Cloudflare, as below.
+            </p>
+          ) : (
+            <p>
+              Anyone with the bucket keys can delete or overwrite your workspace's data, and nothing could bring it
+              back. Turn on versioning, and give members a key that can't delete old versions, as below.
+            </p>
+          )}
           <WhoFixesIt />
         </Notice>
       );
@@ -118,12 +134,22 @@ function WhoFixesIt() {
   return <p className="text-muted">Ask {adminName} to fix this: only the admin manages the bucket.</p>;
 }
 
-/** Steps per provider, naming the workspace's own folders (`prefix` ends in a slash). */
+/** Steps per provider, with the workspace's own folders (`prefix` ends in a slash). */
 function providerSteps(prefix: string): { provider: string; steps: ReactNode }[] {
   const folder = (name: string) => <code>{`${prefix}${name}`}</code>;
   return [
     {
-      provider: "Scaleway (recommended)",
+      provider: CLOUDFLARE_R2,
+      steps: (
+        <>
+          In the bucket's Settings › Bucket lock rules, add a rule for {folder("ops/")}. Don't lock {folder("mls/")}:
+          membership changes repair it by overwriting. R2 keeps no old versions, so back up {folder("files/")} another
+          way.
+        </>
+      ),
+    },
+    {
+      provider: "Scaleway",
       steps: (
         <>
           Turn on versioning. Give the members' key a bucket policy that allows <code>s3:GetObject</code>,{" "}
@@ -131,16 +157,6 @@ function providerSteps(prefix: string): { provider: string; steps: ReactNode }[]
           <code>s3:ListBucket</code>, but not <code>s3:DeleteObjectVersion</code>. Add lifecycle rules that delete old
           versions under {folder("files/")} and {folder("recovery/")} after 30 days, and none for {folder("ops/")} or{" "}
           {folder("mls/")}.
-        </>
-      ),
-    },
-    {
-      provider: "Cloudflare R2",
-      steps: (
-        <>
-          In the bucket's Settings › Bucket lock rules, add a rule for {folder("ops/")}. Don't lock {folder("mls/")}:
-          membership changes repair it by overwriting. R2 keeps no old versions, so back up {folder("files/")} another
-          way.
         </>
       ),
     },
@@ -167,10 +183,11 @@ function providerSteps(prefix: string): { provider: string; steps: ReactNode }[]
   ];
 }
 
-function ProviderSteps() {
-  const settings = useLive(api.storageSettings, (change) => change.kind === "storage");
-  if (!settings) return null;
-  const prefix = `${settings.workspace_id}/`;
+/** The steps for `provider`, or for every one this knows when the bucket is somewhere else. */
+function ProviderSteps({ folder, provider }: { folder: string; provider: string | null }) {
+  const everyProvider = providerSteps(folder);
+  const own = everyProvider.filter((candidate) => provider !== null && candidate.provider.startsWith(provider));
+  const shown = own.length > 0 ? own : everyProvider;
   return (
     <details className="group rounded-xl border border-line px-3.5 py-2.5">
       <summary className="flex cursor-default list-none items-center gap-1.5 rounded-md text-sm font-medium [&::-webkit-details-marker]:hidden">
@@ -178,10 +195,10 @@ function ProviderSteps() {
         How to protect your bucket
       </summary>
       <p className="mt-2.5 text-sm leading-relaxed text-muted">
-        This workspace keeps everything under <code>{prefix}</code> in the bucket; rules must name that folder.
+        This workspace keeps everything under <code>{folder}</code> in the bucket; rules must name that folder.
       </p>
       <dl className="mt-2.5 flex flex-col gap-2 text-sm leading-relaxed">
-        {providerSteps(prefix).map(({ provider, steps }) => (
+        {shown.map(({ provider, steps }) => (
           <div key={provider}>
             <dt className="font-medium">{provider}</dt>
             <dd className="text-muted">{steps}</dd>

@@ -31,7 +31,7 @@ type DialogProps = {
    * select what it wants (like a name without its extension).
    */
   initialFocus?: "first" | "dialog" | RefObject<HTMLElement | null>;
-  /** For a notice that appears unasked, where a click may have been meant for what it covers. */
+  /** For a notice that appears unasked, where a click may have been meant for what it covers, and for what a stray click would lose, like typed keys. */
   isKeptOnOutsideClick?: boolean;
   children: ReactNode;
 };
@@ -103,6 +103,7 @@ export function Dialog({
             }}
           >
             <motion.div
+              data-modal
               {...(isInstant ? {} : pop)}
               style={{ width }}
               className={cx(

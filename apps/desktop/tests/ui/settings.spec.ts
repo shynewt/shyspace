@@ -267,8 +267,8 @@ test("the admin can change the storage keys", async ({ page }) => {
   const settings = await openSettings(page);
   await settings.getByRole("tab", { name: "Storage" }).click();
   await expect(settings.getByText("https://s3.example.com")).toBeVisible();
-  await settings.getByLabel("Access key").fill("AKIDNEW");
-  await settings.getByLabel("Secret key").fill("new-secret");
+  await settings.getByLabel("Access key ID").fill("AKIDNEW");
+  await settings.getByLabel("Secret access key").fill("new-secret");
   await settings.getByRole("button", { name: "Save storage settings" }).click();
 
   await expect(page.getByRole("dialog", { name: "Save your updated recovery kit" })).toBeVisible();
@@ -280,7 +280,7 @@ test("the admin can change the storage keys", async ({ page }) => {
 test("the storage region and access key stop at their limits", async ({ page }) => {
   const settings = await openSettings(page);
   await settings.getByRole("tab", { name: "Storage" }).click();
-  for (const [label, limit] of Object.entries({ Region: 32, "Access key": 128 })) {
+  for (const [label, limit] of Object.entries({ Region: 32, "Access key ID": 128 })) {
     await settings.getByLabel(label).fill("a".repeat(limit + 10));
     await expect(settings.getByLabel(label)).toHaveValue("a".repeat(limit));
   }
@@ -290,13 +290,13 @@ test("a failed storage save keeps what you typed and says why", async ({ page })
   const settings = await openSettings(page);
   await settings.getByRole("tab", { name: "Storage" }).click();
   await failWith(page, "update_storage", "the bucket refused these keys");
-  await settings.getByLabel("Access key").fill("AKIDNEW");
-  await settings.getByLabel("Secret key").fill("wrong-secret");
+  await settings.getByLabel("Access key ID").fill("AKIDNEW");
+  await settings.getByLabel("Secret access key").fill("wrong-secret");
   await settings.getByRole("button", { name: "Save storage settings" }).click();
 
   await expect(settings.getByRole("alert")).toHaveText("the bucket refused these keys");
-  await expect(settings.getByLabel("Access key")).toHaveValue("AKIDNEW");
-  await expect(settings.getByLabel("Secret key")).toHaveValue("wrong-secret");
+  await expect(settings.getByLabel("Access key ID")).toHaveValue("AKIDNEW");
+  await expect(settings.getByLabel("Secret access key")).toHaveValue("wrong-secret");
 });
 
 /** Settings › Recovery, with the core reporting a recovery snapshot of `bytes`. */
@@ -446,7 +446,7 @@ test("a storage save that ends on another section still shows the new kit", asyn
           })
         : answer(command, args);
   });
-  await settings.getByLabel("Secret key").fill("new-secret");
+  await settings.getByLabel("Secret access key").fill("new-secret");
   await settings.getByRole("button", { name: "Save storage settings" }).click();
   await expect.poll(() => page.evaluate(() => typeof window.finishStorageSave)).toBe("function");
   await settings.getByRole("tab", { name: "Appearance" }).click();

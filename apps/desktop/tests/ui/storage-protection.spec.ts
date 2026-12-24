@@ -33,6 +33,18 @@ test("a locked bucket shows a quiet protected line", async ({ page }) => {
   await expect(storage.getByText("How to protect your bucket")).toHaveCount(0);
 });
 
+test("a member isn't told of a check their device can't make", async ({ page }) => {
+  await page.goto("?start=member");
+  await expect(page.getByLabel("Message #general")).toBeVisible();
+  await setProtection(page, "unknown");
+  await page.keyboard.press("Control+,");
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await expect(settings.getByRole("tab", { name: "Profile" })).toBeVisible();
+
+  await expect(settings.getByRole("tab", { name: /^Storage/ })).toHaveCount(0);
+  await expect(settings).not.toContainText("Couldn't check yet");
+});
+
 test("a versioned bucket shows a notice that can't be dismissed", async ({ page }) => {
   await setProtection(page, "versioned");
   const storage = await openStorage(page);
@@ -191,4 +203,16 @@ test("the protection steps name this workspace's own folders in the bucket", asy
   // An Object Lock default retention would freeze the whole bucket, files and recovery snapshot included.
   await expect(storage).not.toContainText("then set an Object Lock default retention");
   await expect(storage).toContainText("Don't set an Object Lock default retention");
+});
+
+test("on Cloudflare R2, only its own steps show, starting with the lock rule", async ({ page }) => {
+  await page.evaluate(() => window.fake.useR2());
+  await setProtection(page, "unprotected");
+  const storage = await openStorage(page);
+  const notice = storage.getByRole("region", { name: "Storage protection" });
+
+  await expect(notice).toContainText("Add a lock rule at Cloudflare, as below");
+  await expect(notice).not.toContainText("Turn on versioning");
+  await notice.getByText("How to protect your bucket").click();
+  await expect(notice.getByRole("term")).toHaveText(["Cloudflare R2"]);
 });

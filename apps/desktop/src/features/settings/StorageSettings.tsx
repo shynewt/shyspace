@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useState } from "react";
 import { api, type StorageSettings as Settings } from "../../lib/api";
 import { BUCKET_LIMITS } from "../../lib/limits";
 import { describeProvider, parseStorageEndpoint } from "../../lib/storageEndpoint";
@@ -6,65 +6,153 @@ import { showToast } from "../../lib/toast";
 import { useFormAction } from "../../lib/useFormAction";
 import { useLive } from "../../lib/useLive";
 import { useWorkspace } from "../../lib/workspace";
-import { Button, CopyField, Dialog, DialogActions, Field, FormError, Input } from "../../ui";
+import { Button, Field, FormError, Input } from "../../ui";
+import { DeviceAccess } from "./DeviceAccess";
+import { ACCESS_KEY_ID, SECRET_ACCESS_KEY } from "./KeyPairFields";
 import { KeyRotation } from "./KeyRotation";
+import { keyTask, useStoragePasses, useStorageRotation } from "./keyTask";
 import { ManagedByAdmin } from "./layout";
+import { fetchNewKit, type NewKit, NewKitDialog } from "./NewKitDialog";
+import { ReplaceKeyDialog } from "./ReplaceKeyDialog";
 import { StorageProtection } from "./StorageProtection";
 
 export function StorageSettings() {
   const { session } = useWorkspace();
   return (
     <div className="flex flex-col gap-6">
-      {session.is_admin && <KeyRotation />}
-      <StorageProtection />
       {session.is_admin ? (
-        <BucketSettings />
+        <AdminStorage />
       ) : (
-        <ManagedByAdmin>
-          Everything is stored encrypted in a bucket the admin chose. The bucket can't read any of it.
-        </ManagedByAdmin>
+        <>
+          <StorageProtection />
+          <ManagedByAdmin>
+            Everything is stored encrypted in a bucket the admin chose. The bucket can't read any of it.
+          </ManagedByAdmin>
+        </>
       )}
     </div>
   );
 }
 
-function BucketSettings() {
-  const loadSettings = useCallback(() => api.storageSettings(), []);
-  const settings = useLive(loadSettings, (change) => change.kind === "storage");
-  if (!settings) return null;
-  return <BucketForm settings={settings} />;
+/** What there is to do first, then how the bucket stands, then its settings. */
+function AdminStorage() {
+  const settings = useLive(api.storageSettings, (change) => change.kind === "storage");
+  const passes = useStoragePasses();
+  const rotation = useStorageRotation();
+  const [sharedKeyTitle, setSharedKeyTitle] = useState<HTMLHeadingElement | null>(null);
+  if (!settings) return <StorageProtection />;
+  const task = passes && rotation ? keyTask(rotation, passes) : null;
+  return (
+    <>
+      {task && rotation && passes && (
+        <KeyRotation
+          task={task}
+          rotation={rotation}
+          passes={passes}
+          settings={settings}
+          sharedKeyTitleRef={setSharedKeyTitle}
+        />
+      )}
+      {passes && rotation !== undefined && (
+        <DeviceAccess
+          passes={passes}
+          task={task}
+          isSharedKeyAtRisk={rotation?.has_new_key === false}
+          bucket={settings.bucket}
+        />
+      )}
+      <StorageProtection />
+      <section aria-label="Bucket" className="flex flex-col gap-3">
+        <BucketPlace settings={settings} />
+        {passes?.stage === "off" && <BucketForm settings={settings} nextStep={sharedKeyTitle} />}
+        {passes?.stage === "on" && <BucketKeys settings={settings} mainKeyId={passes.main_key_id} />}
+      </section>
+    </>
+  );
 }
 
-/** The admin's bucket settings: the region and keys can change; the endpoint and bucket can't. */
-function BucketForm({ settings }: { settings: Settings }) {
+function BucketPlace({ settings }: { settings: Settings }) {
+  const provider = parseStorageEndpoint(settings.endpoint);
+  return (
+    <>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 rounded-xl border border-line bg-bg px-3.5 py-2.5 text-sm">
+        <dt className="text-muted">Endpoint</dt>
+        <dd className="selectable truncate">
+          {settings.endpoint}
+          {provider && <span className="text-muted"> · {describeProvider(provider)}</span>}
+        </dd>
+        <dt className="text-muted">Bucket</dt>
+        <dd className="selectable truncate">{settings.bucket}</dd>
+      </dl>
+      <p className="text-xs leading-relaxed text-muted">
+        The endpoint and bucket stay fixed: the workspace's data lives there.
+      </p>
+    </>
+  );
+}
+
+/** The keys in use where each device has its own access. */
+function BucketKeys({ settings, mainKeyId }: { settings: Settings; mainKeyId: string | null }) {
+  const [replacing, setReplacing] = useState<"main" | "reading" | null>(null);
+  return (
+    <>
+      <ul aria-label="Storage keys" className="flex flex-col gap-2 text-sm">
+        <KeyRow label="Main key" where="On your own devices" id={mainKeyId} onReplace={() => setReplacing("main")} />
+        <KeyRow
+          label="Members' key"
+          where="Everyone has it; it can only read"
+          id={settings.access_key_id}
+          onReplace={() => setReplacing("reading")}
+        />
+      </ul>
+      {replacing && <ReplaceKeyDialog kind={replacing} region={settings.region} onClose={() => setReplacing(null)} />}
+    </>
+  );
+}
+
+function KeyRow({
+  label,
+  where,
+  id,
+  onReplace,
+}: {
+  label: string;
+  where: string;
+  id: string | null;
+  onReplace: () => void;
+}) {
+  return (
+    <li className="flex items-center gap-3">
+      <div className="min-w-0 flex-1">
+        <p>
+          <span className="font-medium">{label}</span> <span className="text-xs text-muted">{where}</span>
+        </p>
+        <p className="selectable truncate font-mono text-2xs text-muted">{id}</p>
+      </div>
+      <Button size="sm" aria-label={`Replace the ${label.toLowerCase()}`} onClick={onReplace}>
+        Replace…
+      </Button>
+    </li>
+  );
+}
+
+/** The region and the key everyone shares, which can change; the endpoint and bucket can't. */
+function BucketForm({ settings, nextStep }: { settings: Settings; nextStep: HTMLElement | null }) {
   const [region, setRegion] = useState(settings.region);
   const [accessKeyId, setAccessKeyId] = useState(settings.access_key_id);
   const [secretAccessKey, setSecretAccessKey] = useState("");
-  const [newKit, setNewKit] = useState<string | null>(null);
-  const provider = parseStorageEndpoint(settings.endpoint);
+  const [newKit, setNewKit] = useState<NewKit | null>(null);
   const isComplete = Boolean(region.trim() && accessKeyId.trim() && secretAccessKey.trim());
   const save = useFormAction(async () => {
-    const kit = await api.updateStorage(region, accessKeyId, secretAccessKey);
+    await api.updateStorage(region, accessKeyId, secretAccessKey);
     setSecretAccessKey("");
-    showToast("Storage settings saved. Keep the old key active until everyone has synced.");
-    setNewKit(kit);
+    showToast("Storage settings saved.");
+    setNewKit(await fetchNewKit());
   });
 
   return (
     <>
       <form onSubmit={save.run} className="flex flex-col gap-3">
-        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 rounded-xl border border-line bg-bg px-3.5 py-2.5 text-sm">
-          <dt className="text-muted">Endpoint</dt>
-          <dd className="selectable truncate">
-            {settings.endpoint}
-            {provider && <span className="text-muted"> · {describeProvider(provider)}</span>}
-          </dd>
-          <dt className="text-muted">Bucket</dt>
-          <dd className="selectable truncate">{settings.bucket}</dd>
-        </dl>
-        <p className="text-xs leading-relaxed text-muted">
-          The endpoint and bucket stay fixed: the workspace's data lives there. You can change the region and keys.
-        </p>
         <Field label="Region">
           {(id) => (
             <Input
@@ -75,7 +163,7 @@ function BucketForm({ settings }: { settings: Settings }) {
             />
           )}
         </Field>
-        <Field label="Access key">
+        <Field label={ACCESS_KEY_ID}>
           {(id) => (
             <Input
               id={id}
@@ -86,7 +174,7 @@ function BucketForm({ settings }: { settings: Settings }) {
           )}
         </Field>
         <Field
-          label="Secret key"
+          label={SECRET_ACCESS_KEY}
           hint="Needed to save any change. The keys are tested against the bucket first, then sent encrypted to every current member."
         >
           {(id) => (
@@ -103,19 +191,7 @@ function BucketForm({ settings }: { settings: Settings }) {
           Save storage settings
         </Button>
       </form>
-      <Dialog
-        open={newKit !== null}
-        onOpenChange={(open) => !open && setNewKit(null)}
-        title="Save your updated recovery kit"
-        description="Your recovery kit holds the storage keys. Replace it in your password manager: the old one stops working once you delete the old key."
-      >
-        {newKit && <CopyField value={newKit} label="Copy recovery kit" />}
-        <DialogActions>
-          <Button variant="primary" onClick={() => setNewKit(null)}>
-            I saved it
-          </Button>
-        </DialogActions>
-      </Dialog>
+      <NewKitDialog newKit={newKit} returnFocusTo={nextStep} onClose={() => setNewKit(null)} />
     </>
   );
 }

@@ -155,6 +155,7 @@ export class FakeRemoval {
       needs_update: false,
       needs_update_from: [],
       signed_as_this_device: false,
+      waiting_for_pass: false,
       is_only_this_device_removed: kept?.is_only_this_device ?? false,
       is_to_be_erased: this.beingErased.has(workspaceId),
     };

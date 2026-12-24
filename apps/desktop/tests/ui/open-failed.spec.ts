@@ -85,8 +85,8 @@ test("a workspace that keeps failing still leaves a way to set up another", asyn
   await page.getByLabel("Endpoint").fill("https://s3.example.com");
   await page.getByLabel("Bucket").fill("team");
   await page.getByLabel("Region").fill("auto");
-  await page.getByLabel("Access key").fill("AKIDEXAMPLE");
-  await page.getByLabel("Secret key").fill("right-secret");
+  await page.getByLabel("Access key ID").fill("AKIDEXAMPLE");
+  await page.getByLabel("Secret access key").fill("right-secret");
   await page.getByRole("button", { name: "Test connection" }).click();
   await expect(page.getByText("The bucket works")).toBeVisible();
   await page.getByRole("button", { name: "Create workspace" }).click();

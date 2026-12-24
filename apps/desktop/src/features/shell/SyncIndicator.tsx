@@ -73,11 +73,17 @@ function describeStatus(
 const SIGNED_AS_THIS_DEVICE =
   "Someone signed a change as this device that it never made. Messages you sent may not have arrived: check, and send again any that are missing. Membership and key changes are still safe.";
 
+const WAITING_FOR_ACCESS =
+  "What you write reaches people who are online now. Everyone else gets it once the workspace admin's app has been open.";
+
 export function SyncIndicator({ status }: { status: WorkspaceStatus | undefined }) {
   const described = describeStatus(status, useMembers());
   return (
     <>
       <StatusRow {...described} />
+      {status?.waiting_for_pass && (
+        <StatusRow tone="idle" label="Waiting for the admin's app" detail={WAITING_FOR_ACCESS} />
+      )}
       {status?.signed_as_this_device && (
         <StatusRow tone="error" label="Someone signed as this device" detail={SIGNED_AS_THIS_DEVICE} />
       )}

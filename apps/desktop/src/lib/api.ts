@@ -359,19 +359,38 @@ export type StorageProtection = "locked" | "versioned" | "unprotected" | "unknow
 export type ProtectionCheck = { state: StorageProtection; checked_ms: number | null };
 /** The storage provider, told from the bucket's endpoint. */
 export type StorageProvider = "scaleway" | "r2" | "b2" | "s3" | "other";
-/** A member other than the admin, and whether their device now uses the new key (a hint only). */
-export type MemberMove = { member: string; has_moved: boolean };
+/** A device other than the admin's, the person it belongs to, and whether it uses the newest keys yet (a hint only). */
+export type DeviceMove = { device: string; member: string; has_moved: boolean };
 /** What the last check of the old key found, while it isn't proved dead. */
 export type OldKeyState = "not_checked" | "still_works" | "unknown";
 /** What checking the old key found: `dead` once every replaced key is refused. */
 export type OldKeyCheck = "dead" | "still_works" | "unknown";
-/** A change of bucket key under way, after a member was removed. Admin only. */
+/**
+ * Which of a bucket's keys. "shared": the one key everyone reads and writes with. "main": gives each device its own
+ * access; only the admin's devices have it. "reading": only reads; everyone has it, beside their own access.
+ */
+export type StorageKeyKind = "shared" | "main" | "reading";
+/** A key that was replaced, named as the provider does. */
+export type OldStorageKey = { kind: StorageKeyKind; access_key_id: string };
+/** A change of bucket key under way, after a member was removed or a key replaced. Admin only. */
 export type StorageRotation = {
   provider: StorageProvider;
+  /** The key to change, or once that's done, the one still to delete. */
+  key: StorageKeyKind;
   /** The key in use is one no removed member had. */
   has_new_key: boolean;
-  members: MemberMove[];
+  /** The replaced keys still to delete at the provider, the oldest first. */
+  old_keys: OldStorageKey[];
   old_key: OldKeyState;
+};
+/** "off": everyone shares one key. "moving_over": the shared key still writes for devices without their own access yet. */
+export type PassStage = "off" | "moving_over" | "on";
+/** Whether each device has its own access to the bucket, for the admin. */
+export type StoragePasses = {
+  stage: PassStage;
+  /** The bucket is at a provider where shyspace can give each device its own access. */
+  is_possible: boolean;
+  main_key_id: string | null;
 };
 export type SyncStatus = {
   peers: number;
@@ -391,6 +410,8 @@ export type SyncStatus = {
   needs_update_from: string[];
   /** Someone signed a change as this device that it never made. It stays for good, beside the rest of the status. */
   signed_as_this_device: boolean;
+  /** This device has nothing to write to storage with yet: what it sends reaches only who is online, until the admin's app hands it access. */
+  waiting_for_pass: boolean;
 };
 /** A workspace's sync status, with what a removal this device followed means for its copy. */
 export type WorkspaceStatus = SyncStatus & {
@@ -413,6 +434,8 @@ export type BucketConfig = {
   access_key_id: string;
   secret_access_key: string;
 };
+/** A key made at the storage provider. */
+export type StorageKey = { access_key_id: string; secret_access_key: string };
 
 export type Change =
   | {
@@ -557,8 +580,9 @@ export type AudioDeviceChoice = { input: string | null; output: string | null };
 
 export const api = {
   session: () => invoke<Session | null>("session").then(rememberSelected),
-  createWorkspace: (workspaceName: string, name: string, bucket: BucketConfig) =>
-    invoke<Session>("create_workspace", { workspaceName, name, bucket }).then(rememberSelected),
+  /** With `reading`, the key in `bucket` is the main one and `reading` the one members get. */
+  createWorkspace: (workspaceName: string, name: string, bucket: BucketConfig, reading: StorageKey | null) =>
+    invoke<Session>("create_workspace", { workspaceName, name, bucket, reading }).then(rememberSelected),
   joinWorkspace: (invite: string, name: string) =>
     invoke<Session>("join_workspace", { invite, name }).then(rememberSelected),
   /** Stops a join still waiting for the admin; `joinWorkspace` then fails. */
@@ -598,7 +622,8 @@ export const api = {
   setInMenuBar: (isShown: boolean) => invoke<void>("set_in_menu_bar", { isShown }),
   setShowsUnreadCount: (isShown: boolean) => invoke<void>("set_shows_unread_count", { isShown }),
   setTrayMonochrome: (isMonochrome: boolean) => invoke<void>("set_tray_monochrome", { isMonochrome }),
-  testBucket: (bucket: BucketConfig) => invoke<void>("test_bucket", { bucket }),
+  /** With `reading`, the key in `bucket` is the main one and `reading` the one members get. */
+  testBucket: (bucket: BucketConfig, reading: StorageKey | null) => invoke<void>("test_bucket", { bucket, reading }),
   storageSettings: () => invoke<StorageSettings>("storage_settings"),
   /** The last check's result, without asking the bucket. */
   storageProtection: () => invoke<ProtectionCheck>("storage_protection"),
@@ -606,13 +631,23 @@ export const api = {
   checkStorageProtection: () => invoke<ProtectionCheck>("check_storage_protection"),
   /** Resolves to the admin's new recovery kit, if they have one. */
   updateStorage: (region: string, accessKeyId: string, secretAccessKey: string) =>
-    invoke<string | null>("update_storage", { region, accessKeyId, secretAccessKey }),
+    invoke<void>("update_storage", { region, accessKeyId, secretAccessKey }),
   /** The bucket key change under way, or null when none is due. Admin only. */
   storageRotation: () => invoke<StorageRotation | null>("storage_rotation"),
   /** Tries the old keys; `dead` ends the change unless the key in use is a removed member's too. */
   checkOldKeyDeleted: () => invoke<OldKeyCheck>("check_old_key_deleted"),
   /** Ends the change without proving the old key dead, and forgets which keys were compromised. */
   cancelStorageRotation: () => invoke<void>("cancel_storage_rotation"),
+  storagePasses: () => invoke<StoragePasses>("storage_passes"),
+  /** Who uses the newest keys. Admin only; asks the bucket about each device. */
+  storageMoves: () => invoke<DeviceMove[]>("storage_moves"),
+  /** Tries both keys, then hands every device its own access. */
+  startUsingPasses: (main: StorageKey, reading: StorageKey) => invoke<void>("start_using_passes", { main, reading }),
+  /** Doesn't wait for the devices that haven't moved. */
+  finishMovingToPasses: () => invoke<void>("finish_moving_to_passes"),
+  /** Goes back to the shared key. */
+  stopMovingToPasses: () => invoke<void>("stop_moving_to_passes"),
+  replaceMainKey: (key: StorageKey) => invoke<void>("replace_main_key", { key }),
   safetyCode: (invite: string) => invoke<string>("safety_code", { invite }),
   /** Makes the code a new device of yours links with; refuses with the reason when linking can't work now. */
   createLinkCode: () => invoke<string>("create_link_code"),
@@ -651,6 +686,8 @@ export const api = {
   clipboardText: () => invoke<string>("clipboard_text"),
   takeEndedDeviceLink: () => invoke<string | null>("take_ended_device_link"),
   recoveryKit: () => invoke<string>("recovery_kit"),
+  /** The admin's kit as it is after the storage keys it holds changed; null if they never made one. */
+  updatedRecoveryKit: () => invoke<string | null>("updated_recovery_kit"),
   channels: () => invoke<Channel[]>("channels"),
   createChannel: (name: string) => invoke<string>("create_channel", { name }),
   createPrivateChannel: (name: string, members: string[]) =>
