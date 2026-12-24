@@ -36,7 +36,7 @@ pub trait ChangeListener: Send + Sync {
 }
 
 /// What stands in the way of syncing, for a status line. Removal has its
-/// own calls, `is_removed` and `is_likely_removed`.
+/// own calls, `is_removed`, `is_likely_removed` and `is_locked`.
 #[derive(Debug, PartialEq, uniffi::Record)]
 pub struct SyncProblems {
     /// Why the last sync failed.
@@ -250,15 +250,31 @@ impl ShyWorkspace {
     }
 
     /// Whether this device followed its own removal from the workspace: it
-    /// keeps what it has, and syncs and changes nothing.
+    /// syncs and changes nothing.
     pub fn is_removed(&self) -> bool {
         self.inner.status().removed
+    }
+
+    /// Whether this device followed its own removal and its copy is due to
+    /// be deleted (`ShyApp::erase_removed`). One removed before versions did
+    /// that keeps what it has.
+    pub async fn is_to_be_erased(&self) -> Result<bool, ShyError> {
+        let workspace = self.inner.clone();
+        run_blocking(move || workspace.is_to_be_erased()).await
     }
 
     /// Whether the admin's device turned this one away: most likely it was
     /// removed while away. It stopped syncing until the workspace opens again.
     pub fn is_likely_removed(&self) -> bool {
         self.inner.status().likely_removed
+    }
+
+    /// Whether to show nothing of the workspace: this device was likely
+    /// removed, now or before a restart, and no sync has worked since.
+    /// Nothing is deleted, as a changed storage key can look the same. A
+    /// change of it comes with a `Change::Sync`.
+    pub fn is_locked(&self) -> bool {
+        self.inner.status().locked
     }
 
     /// Whether this device followed a removal that left its person in: only
@@ -385,6 +401,17 @@ impl ShyWorkspace {
     /// minutes apart, from the next pass on. For tests.
     pub fn sync_in_the_background(&self) {
         self.inner.set_cadence(shy_core::sync::Cadence::Background);
+    }
+
+    /// Leaves this device as following its own removal does. For tests.
+    pub fn rehearse_removal(&self) {
+        self.inner.rehearse_removal();
+    }
+
+    /// Leaves this device as being turned away by the bucket and the
+    /// admin's device does. For tests.
+    pub fn rehearse_likely_removal(&self) {
+        self.inner.rehearse_likely_removal();
     }
 }
 

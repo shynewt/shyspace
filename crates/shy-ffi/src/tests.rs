@@ -568,6 +568,77 @@ async fn a_workspace_made_here_is_neither_removed_nor_likely_removed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_followed_removal_deletes_the_workspace_and_its_key_leaving_a_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let keystore = Arc::new(AppKeystore::default());
+    let app = app_in(&dir, &keystore);
+    let acme = create_acme(&app).await;
+    let workspace_id = acme.workspace_id();
+    assert!(!acme.is_to_be_erased().await.unwrap());
+    assert!(!app.erase_removed().await.unwrap(), "nothing to delete yet");
+
+    acme.rehearse_removal();
+
+    assert!(acme.is_removed());
+    assert!(acme.is_to_be_erased().await.unwrap());
+    drop(acme);
+    assert!(app.erase_removed().await.unwrap());
+    assert!(app.workspaces().await.unwrap().is_empty());
+    assert!(keystore.secrets.lock().unwrap().is_empty());
+    let notes = app.removal_notes().await.unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(
+        (notes[0].workspace_id.as_str(), notes[0].name.as_str()),
+        (workspace_id.as_str(), "Acme")
+    );
+
+    let restarted = app_in(&dir, &keystore);
+    restarted.open_all().await.unwrap();
+    assert_eq!(restarted.removal_notes().await.unwrap(), notes);
+    restarted.dismiss_removal_note(workspace_id).await.unwrap();
+    assert!(restarted.removal_notes().await.unwrap().is_empty());
+}
+
+/// Opening and erasing at once would open the folder being deleted.
+#[tokio::test(flavor = "multi_thread")]
+async fn erasing_and_opening_take_turns() {
+    let dir = tempfile::tempdir().unwrap();
+    let keystore = Arc::new(AppKeystore::default());
+    let app = app_in(&dir, &keystore);
+
+    for _ in 0..8 {
+        create_acme(&app).await.rehearse_removal();
+
+        let (erased, opened) = tokio::join!(app.erase_removed(), app.open_all());
+
+        erased.unwrap();
+        assert_eq!(opened.unwrap().len(), 0);
+        assert!(app.workspaces().await.unwrap().is_empty());
+        assert!(keystore.secrets.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_likely_removed_workspace_is_locked_until_it_reopens_and_a_sync_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_in(&dir, &Arc::new(AppKeystore::default()));
+    let acme = create_acme(&app).await;
+    let workspace_id = acme.workspace_id();
+    assert!(!acme.is_locked());
+
+    acme.rehearse_likely_removal();
+
+    assert!(acme.is_locked() && acme.is_likely_removed());
+    assert!(!acme.is_to_be_erased().await.unwrap());
+    drop(acme);
+    assert!(app.reopen(workspace_id.clone()).await.unwrap().is_empty());
+    let acme = app.workspace(workspace_id).unwrap();
+    assert!(acme.is_locked() && !acme.is_likely_removed());
+    assert!(acme.sync_once(20_000).await.unwrap());
+    assert!(!acme.is_locked());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_workspace_made_here_has_no_sync_problems() {
     let dir = tempfile::tempdir().unwrap();
     let app = app_in(&dir, &Arc::new(AppKeystore::default()));

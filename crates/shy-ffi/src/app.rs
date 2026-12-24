@@ -5,9 +5,9 @@ use std::sync::Arc;
 use shy_core::{
     BucketConfig, Networking, Profile,
     membership::link::Platform,
-    views::WorkspaceItem,
+    views::{RemovalNote, WorkspaceItem},
     workspace::{CheckAfterRestart, CheckOnNewDevice},
-    workspaces::{DeviceKeys, LinkStop, ResumedLinkStep, Workspaces},
+    workspaces::{DeviceKeys, LinkStop, Opened, ResumedLinkStep, Workspaces},
 };
 
 use crate::{
@@ -59,6 +59,17 @@ pub struct OpenFailure {
     pub reason: String,
 }
 
+fn failures(opened: Opened) -> Vec<OpenFailure> {
+    opened
+        .failed
+        .into_iter()
+        .map(|(workspace_id, error)| OpenFailure {
+            workspace_id,
+            reason: format!("{error:#}"),
+        })
+        .collect()
+}
+
 #[uniffi::export]
 impl BucketSettings {
     #[uniffi::constructor]
@@ -100,17 +111,52 @@ impl ShyApp {
             (self.workspaces.clone(), self.networking, self.opening.clone());
         run(async move {
             let _turn = opening.lock().await;
-            let opened = workspaces.open_all(|| networking.into()).await?;
-            Ok(opened
-                .failed
-                .into_iter()
-                .map(|(workspace_id, error)| OpenFailure {
-                    workspace_id,
-                    reason: format!("{error:#}"),
-                })
-                .collect())
+            Ok(failures(workspaces.open_all(|| networking.into()).await?))
         })
         .await
+    }
+
+    /// Closes an open workspace and opens it again, since one that looks
+    /// removed (`ShyWorkspace::is_likely_removed`) tries again only when it
+    /// opens. Close every handle on it first: this fails while one is held,
+    /// and `open_all` opens it once it's let go. Returns what failed to
+    /// open, as `open_all` does.
+    pub async fn reopen(&self, workspace_id: String) -> Result<Vec<OpenFailure>, ShyError> {
+        let (workspaces, networking, opening) =
+            (self.workspaces.clone(), self.networking, self.opening.clone());
+        run(async move {
+            let _turn = opening.lock().await;
+            Ok(failures(
+                workspaces.reopen(&workspace_id, || networking.into()).await?,
+            ))
+        })
+        .await
+    }
+
+    /// Deletes every open workspace the admin removed this device from
+    /// (`ShyWorkspace::is_to_be_erased`): its folder, then its device key,
+    /// leaving a note. Says whether there was one. Call it at each
+    /// `Change::Removed`, once the screens let go of the workspace;
+    /// `open_all` finishes one cut short.
+    pub async fn erase_removed(&self) -> Result<bool, ShyError> {
+        let (workspaces, opening) = (self.workspaces.clone(), self.opening.clone());
+        run(async move {
+            let _turn = opening.lock().await;
+            workspaces.erase_removed().await
+        })
+        .await
+    }
+
+    /// The workspaces deleted here after a removal, to say so until each
+    /// note is dismissed.
+    pub async fn removal_notes(&self) -> Result<Vec<RemovalNote>, ShyError> {
+        let workspaces = self.workspaces.clone();
+        run_blocking(move || workspaces.removal_notes()).await
+    }
+
+    pub async fn dismiss_removal_note(&self, workspace_id: String) -> Result<(), ShyError> {
+        let workspaces = self.workspaces.clone();
+        run_blocking(move || workspaces.dismiss_removal_note(&workspace_id)).await
     }
 
     /// Brings every open workspace online, and each one opened from now
