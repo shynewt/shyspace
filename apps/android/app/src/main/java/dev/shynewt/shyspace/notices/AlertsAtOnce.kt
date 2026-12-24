@@ -16,6 +16,8 @@ import uniffi.shy_ffi.ShyWorkspace
 /**
  * Shows a workspace's saved alerts as soon as the core raises one, rather than at the next
  * background check: while the app runs, workspaces are online and messages arrive within seconds.
+ * A removal, or a sync that may have hidden the workspace or shown it again, is acted on the same
+ * way ([updateRemovals]), whether or not a screen shows the workspace.
  * Following a workspace starts with one check, for the alerts saved before; alerts that come
  * during a check make one more. It holds no workspace open, so removing one still works; one that
  * closes and opens again is followed anew.
@@ -23,6 +25,7 @@ import uniffi.shy_ffi.ShyWorkspace
 class AlertsAtOnce(
     private val core: ShyCore,
     private val showSavedAlerts: suspend (workspaceId: String) -> Unit,
+    private val updateRemovals: suspend () -> Unit,
     private val scope: CoroutineScope,
     private val onFailure: (String) -> Unit,
     private val subscribe: (ShyWorkspace, ChangeListener) -> AutoCloseable = ShyWorkspace::subscribe,
@@ -66,7 +69,7 @@ class AlertsAtOnce(
         val alerts = Channel<Unit>(Channel.CONFLATED)
         val subscription = workspace.use { opened -> subscribe(opened, InstanceListener(workspaceId, alerts)) }
         alerts.trySend(Unit)
-        scope.launch { for (alert in alerts) check(workspaceId) }.invokeOnCompletion { subscription.close() }
+        scope.launch { for (alert in alerts) reportingFailures { showSavedAlerts(workspaceId) } }.invokeOnCompletion { subscription.close() }
         followers[workspaceId] = alerts
     }
 
@@ -76,6 +79,7 @@ class AlertsAtOnce(
             when (change) {
                 is Change.Alert, is Change.PageAlert -> alerts.trySend(Unit)
                 Change.ReadingClosed -> scope.launch { coreCall(onFailure) { followAgain(workspaceId) } }
+                Change.Removed, Change.Sync -> scope.launch { reportingFailures { updateRemovals() } }
                 else -> Unit
             }
         }
@@ -85,10 +89,10 @@ class AlertsAtOnce(
         }
     }
 
-    /** Reports a check's failure, from the core or not: one escaping here would end the app. */
-    private suspend fun check(workspaceId: String) {
+    /** Reports a failure of [work], from the core or not: one escaping here would end the app. */
+    private suspend fun reportingFailures(work: suspend () -> Unit) {
         try {
-            coreCall(onFailure) { showSavedAlerts(workspaceId) }
+            coreCall(onFailure, work)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {

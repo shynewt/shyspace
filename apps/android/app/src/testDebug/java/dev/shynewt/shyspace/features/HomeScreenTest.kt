@@ -284,8 +284,7 @@ class HomeScreenTest {
     private fun showRemoved(removal: Removal, onRemove: (String) -> Unit = {}) {
         showHomeWith(listOf(sampleChannel("general")), emptyList(), onRemove)
         compose.onNodeWithText("Delete from this phone").assertDoesNotExist()
-        val access = if (removal == Removal.LIKELY_REMOVED) PrivateAccess.READY else PrivateAccess.REMOVED
-        shown = (shown as HomeState.Ready).copy(privateAccess = access, removal = removal)
+        shown = (shown as HomeState.Ready).copy(privateAccess = PrivateAccess.REMOVED, removal = removal)
     }
 
     @Test
@@ -355,13 +354,6 @@ class HomeScreenTest {
                 wayBack = "To come back, delete Acme from this phone, then join with a new invite. Only this phone's copy is deleted.",
                 card = "You were removed from Acme. This phone keeps what it had.",
             ),
-            Removal.LIKELY_REMOVED to RemovalCopy(
-                title = "This phone may have been removed",
-                detail = "The admin's device no longer accepts this phone, so it stopped syncing. It keeps what it had.",
-                wayBack = "To use Acme here again, delete it from this phone, then link the phone again or join with a new invite. " +
-                    "Only this phone's copy is deleted.",
-                card = "This phone may have been removed from Acme, so it stopped syncing.",
-            ),
         )
 
         for ((removal, copy) in copies) {
@@ -376,12 +368,12 @@ class HomeScreenTest {
 
     @Test
     fun keepReadingIsKeptForThatWorkspaceAndRemoval() {
-        showRemoved(Removal.LIKELY_REMOVED)
+        showRemoved(Removal.PHONE_REMOVED)
 
         compose.onNodeWithText("Keep reading").performClick()
 
-        assertEquals(listOf("w1" to Removal.LIKELY_REMOVED), keptReadingChanges)
-        compose.onNodeWithText("This phone may have been removed").assertDoesNotExist()
+        assertEquals(listOf("w1" to Removal.PHONE_REMOVED), keptReadingChanges)
+        compose.onNodeWithText("This phone was removed").assertDoesNotExist()
     }
 
     @Test
@@ -397,23 +389,10 @@ class HomeScreenTest {
 
     @Test
     fun aRemovalOtherThanTheOneKeptIsAsked() {
-        keptReading = mapOf("w1" to Removal.LIKELY_REMOVED, "w2" to Removal.PHONE_REMOVED)
+        keptReading = mapOf("w1" to Removal.YOU_REMOVED, "w2" to Removal.PHONE_REMOVED)
         showRemoved(Removal.PHONE_REMOVED)
 
         compose.onNode(inDialog("This phone was removed")).assertIsDisplayed()
-    }
-
-    @Test
-    fun aLikelyRemovalKeptStaysKeptThroughAStartThatHasntBeenTurnedAwayYet() {
-        keptReading = mapOf("w1" to Removal.LIKELY_REMOVED)
-        showHomeWith(listOf(sampleChannel("general")), emptyList())
-        compose.waitForIdle()
-
-        shown = (shown as HomeState.Ready).copy(removal = Removal.LIKELY_REMOVED)
-
-        compose.onNode(inDialog("This phone may have been removed")).assertDoesNotExist()
-        compose.onNodeWithText("Delete from this phone").assertIsDisplayed()
-        assertEquals(emptyList<Pair<String, Removal?>>(), keptReadingChanges)
     }
 
     @Test
@@ -449,15 +428,15 @@ class HomeScreenTest {
 
     @Test
     fun theRemovalQuestionShowsOnceForEachRemoval() {
-        showRemoved(Removal.LIKELY_REMOVED)
+        showRemoved(Removal.PHONE_REMOVED)
         compose.onNodeWithText("Keep reading").performClick()
 
         shown = (shown as HomeState.Ready).copy(channels = listOf(sampleChannel("general"), sampleChannel("design")))
         compose.onNodeWithText("design").assertIsDisplayed()
-        compose.onNodeWithText("This phone may have been removed").assertDoesNotExist()
+        compose.onNodeWithText("This phone was removed").assertDoesNotExist()
 
-        shown = (shown as HomeState.Ready).copy(privateAccess = PrivateAccess.REMOVED, removal = Removal.PHONE_REMOVED)
-        compose.onNode(inDialog("This phone was removed")).assertIsDisplayed()
+        shown = (shown as HomeState.Ready).copy(removal = Removal.YOU_REMOVED)
+        compose.onNode(inDialog("You were removed from Acme")).assertIsDisplayed()
     }
 
     private val announcedPolitely = SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)

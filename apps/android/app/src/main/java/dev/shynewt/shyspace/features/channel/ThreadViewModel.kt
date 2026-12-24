@@ -99,7 +99,7 @@ class ThreadViewModel(
     private suspend fun follow() {
         followed.changes().collect { change ->
             syncRetry.follow(change)
-            if ((change is Change.Messages && change.channel == channelId) || change is Change.Channels || change is Change.Members || change is Change.Sync || change is Change.Removed) {
+            if ((change is Change.Messages && change.channel == channelId) || change is Change.Channels || change is Change.Members || change is Change.Sync) {
                 followed.withWorkspace { workspace -> reload(workspace) }
             }
         }

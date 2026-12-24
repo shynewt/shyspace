@@ -25,6 +25,7 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation3.runtime.entryProvider
+import dev.shynewt.shyspace.core.Removals
 import dev.shynewt.shyspace.core.ShyCore
 import dev.shynewt.shyspace.features.activity.ActivityScreen
 import dev.shynewt.shyspace.features.activity.ActivityViewModel
@@ -35,6 +36,7 @@ import dev.shynewt.shyspace.features.channel.ThreadViewModel
 import dev.shynewt.shyspace.features.home.HomeScreen
 import dev.shynewt.shyspace.features.home.HomeState
 import dev.shynewt.shyspace.features.home.HomeViewModel
+import dev.shynewt.shyspace.features.home.RemovalNotice
 import dev.shynewt.shyspace.features.home.channelTitle
 import dev.shynewt.shyspace.features.home.workspaceCreator
 import dev.shynewt.shyspace.features.onboarding.WelcomeScreen
@@ -52,18 +54,21 @@ import androidx.navigation3.ui.NavDisplay.predictivePopTransitionSpec
 import androidx.navigation3.ui.NavDisplay.transitionSpec
 
 sealed interface Route {
+    /** The workspace whose content the screen shows; null for one that shows whichever Home does, or none. */
+    val workspaceId: String? get() = null
+
     data object Home : Route
 
-    data class Channel(val workspaceId: String, val channelId: String, val title: String) : Route
+    data class Channel(override val workspaceId: String, val channelId: String, val title: String) : Route
 
-    data class Thread(val workspaceId: String, val channelId: String, val rootId: String, val channelTitle: String) : Route
+    data class Thread(override val workspaceId: String, val channelId: String, val rootId: String, val channelTitle: String) : Route
 
     /** The Activity and You tabs sit on Home, so Back returns there, as Android's tabs do. */
     data object Activity : Route
 
     data object You : Route
 
-    data class Devices(val workspaceId: String) : Route
+    data class Devices(override val workspaceId: String) : Route
 
     /** Linking this phone; [isResuming] picks up a link a restart interrupted. */
     data class Link(val isResuming: Boolean = false) : Route
@@ -102,12 +107,12 @@ private val backStackSaver = listSaver<SnapshotStateList<Route>, List<String>>(
 private fun List<Route>.toMutableStateList() = mutableStateListOf<Route>().also { it.addAll(this) }
 
 @Composable
-fun ShyspaceNavigation(core: ShyCore, settings: AppSettings, linkKeeper: LinkKeeper, notices: NoticeScreens) {
+fun ShyspaceNavigation(core: ShyCore, removals: Removals, settings: AppSettings, linkKeeper: LinkKeeper, notices: NoticeScreens) {
     val lastInput = remember { LastInput() }
     val backStack = rememberSaveable(saver = backStackSaver) { mutableStateListOf<Route>(Route.Home) }
     val tabs = Tabs(backStack)
     // Kept for the whole app, so Activity follows the workspace Home shows, on any tab.
-    val home = viewModel { HomeViewModel(core) }
+    val home = viewModel { HomeViewModel(core, removals) }
     val homeState by home.state.collectAsStateWithLifecycle()
     val ready = homeState as? HomeState.Ready
     val activity = viewModel { ActivityViewModel(core) }
@@ -127,18 +132,30 @@ fun ShyspaceNavigation(core: ShyCore, settings: AppSettings, linkKeeper: LinkKee
         onReading = home::retry,
     )
     val noWorkspace = stringResource(R.string.no_workspace)
+    val hiddenWorkspace = (homeState as? HomeState.Locked)?.let { stringResource(R.string.workspace_hidden, it.workspaceName) }.orEmpty()
     LaunchedEffect(homeState) {
         when (val state = homeState) {
             is HomeState.Ready -> activity.follow(state.workspaceId)
-            is HomeState.NoWorkspace -> activity.showUnavailable(noWorkspace)
+            is HomeState.NoWorkspace -> {
+                activity.showUnavailable(noWorkspace)
+                tabs.leaveForWelcome()
+            }
+            is HomeState.Locked -> activity.showUnavailable(hiddenWorkspace)
             is HomeState.Failed -> activity.showUnavailable(state.reason)
             HomeState.Loading -> Unit
         }
     }
+    val hidden by removals.hidden.collectAsStateWithLifecycle()
+    LaunchedEffect(hidden) { tabs.leave(hidden) }
     val opening by notices.opening.collectAsStateWithLifecycle()
     LaunchedEffect(opening) {
         val conversation = opening ?: return@LaunchedEffect
-        backStack.add(Route.Channel(conversation.workspaceId, conversation.channelId, title = ""))
+        // Home says why a hidden workspace doesn't open.
+        if (conversation.workspaceId in hidden) {
+            tabs.select(MainTab.HOME)
+        } else {
+            backStack.add(Route.Channel(conversation.workspaceId, conversation.channelId, title = ""))
+        }
         notices.onOpeningHandled()
     }
     val pushStatus by notices.status.collectAsStateWithLifecycle()
@@ -177,6 +194,8 @@ fun ShyspaceNavigation(core: ShyCore, settings: AppSettings, linkKeeper: LinkKee
                         },
                         keptReading = keptReading,
                         onKeptReadingChange = settings::setKeptReading,
+                        onCheckAgain = { home.checkAgain(onReopened = notices.onWorkspacesChanged) },
+                        onOpenWorkspace = home::openWorkspace,
                         noWorkspaceContent = { noWorkspace ->
                             WelcomeScreen(
                                 onLinkThisPhone = {
@@ -322,6 +341,8 @@ fun ShyspaceNavigation(core: ShyCore, settings: AppSettings, linkKeeper: LinkKee
             },
         )
     }
+    val removalNotes by removals.notes.collectAsStateWithLifecycle()
+    removalNotes.firstOrNull()?.let { note -> RemovalNotice(note, onDismiss = { home.dismissRemoval(note.workspaceId) }) }
 }
 
 /** Where an Activity item opens: its thread when it's in one, mentions in a thread too. */
@@ -349,5 +370,15 @@ internal class Tabs(private val backStack: SnapshotStateList<Route>) {
 
     fun back() {
         backStack.removeLastOrNull()
+    }
+
+    /** Leaves the screens that show something of [workspaces]. */
+    fun leave(workspaces: Set<String>) {
+        backStack.removeAll { it.workspaceId in workspaces }
+    }
+
+    /** With no workspace left there are no tabs, only the welcome screen. */
+    fun leaveForWelcome() {
+        backStack.removeAll { it == Route.Activity || it == Route.You }
     }
 }

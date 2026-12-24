@@ -83,11 +83,16 @@ fun HomeScreen(
     /** By workspace id, the removal Keep reading was chosen under, so Home doesn't ask about it again. */
     keptReading: Map<String, Removal> = emptyMap(),
     onKeptReadingChange: (workspaceId: String, removal: Removal?) -> Unit = { _, _ -> },
+    /** Asks a locked workspace again whether this phone is still in it. */
+    onCheckAgain: () -> Unit = {},
+    /** Shows another workspace instead of a locked one. */
+    onOpenWorkspace: (workspaceId: String) -> Unit = {},
 ) {
     when (state) {
         HomeState.Loading -> Centered { CircularProgressIndicator() }
         is HomeState.NoWorkspace -> noWorkspaceContent(state)
         is HomeState.Failed -> OpenFailed(state, onRetry, onRemoveFromDevice)
+        is HomeState.Locked -> LockedWorkspace(state, onCheckAgain, onOpenWorkspace, onDelete = onRemoveFromDevice, bottomBar)
         is HomeState.Ready -> ChannelList(state, onOpenChannel, onTryAgain, onRemoveFromDevice, bottomBar, notice, keptReading, onKeptReadingChange)
     }
 }
@@ -313,19 +318,14 @@ private fun OpenFailed(state: HomeState.Failed, onRetry: () -> Unit, onRemove: (
         }
     }
     confirming?.let { workspace ->
-        ConfirmDialog(
-            title = stringResource(R.string.delete_from_phone_title, workspace.name),
-            confirmLabel = stringResource(R.string.delete_from_phone),
-            onConfirm = {
+        DeleteFromPhoneDialog(
+            workspace.name,
+            onDelete = {
                 confirming = null
                 onRemove(workspace.workspaceId)
             },
-            cancelLabel = stringResource(R.string.cancel),
             onCancel = { confirming = null },
-            tone = ConfirmTone.DANGER,
-        ) {
-            Text(stringResource(R.string.delete_from_phone_detail))
-        }
+        )
     }
 }
 
@@ -346,16 +346,10 @@ private fun removalCopy(removal: Removal, workspaceName: String): RemovalCopy = 
         wayBack = stringResource(R.string.removed_you_way_back, workspaceName),
         card = stringResource(R.string.removed_you_card, workspaceName),
     )
-    Removal.LIKELY_REMOVED -> RemovalCopy(
-        title = stringResource(R.string.likely_removed_title),
-        detail = stringResource(R.string.likely_removed_reason),
-        wayBack = stringResource(R.string.likely_removed_way_back, workspaceName),
-        card = stringResource(R.string.likely_removed_card, workspaceName),
-    )
 }
 
 /**
- * Says this phone was, or most likely was, removed, and offers to delete the workspace from it at once, the way back
+ * Says this phone was removed, and offers to delete the workspace from it at once, the way back
  * to linking again or joining with a new invite. The dialog says what deleting does, so no second one follows.
  */
 @Composable

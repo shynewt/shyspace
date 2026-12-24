@@ -24,6 +24,8 @@ import dev.shynewt.shyspace.features.channel.ThreadScreen
 import dev.shynewt.shyspace.features.channel.ThreadState
 import dev.shynewt.shyspace.features.home.HomeScreen
 import dev.shynewt.shyspace.features.home.HomeState
+import dev.shynewt.shyspace.features.home.LockCheck
+import dev.shynewt.shyspace.features.home.RemovalNotice
 import dev.shynewt.shyspace.features.home.Removable
 import dev.shynewt.shyspace.features.home.DevelopmentWorkspaceTools
 import dev.shynewt.shyspace.MainTab
@@ -45,6 +47,7 @@ import dev.shynewt.shyspace.ui.NoticeAction
 import dev.shynewt.shyspace.ui.NoticeIconAction
 import dev.shynewt.shyspace.ui.OtherChoice
 import dev.shynewt.shyspace.ui.NoticeCard
+import dev.shynewt.shyspace.ui.NoticeDialogContent
 import dev.shynewt.shyspace.ui.NoticeTone
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -86,6 +89,8 @@ import dev.shynewt.shyspace.features.channel.WriteGate
 import dev.shynewt.shyspace.features.sync.SyncLine
 import uniffi.shy_core.Management
 import uniffi.shy_core.PrivateMembers
+import uniffi.shy_core.RemovalNote
+import uniffi.shy_core.WorkspaceItem
 import dev.shynewt.shyspace.features.channel.ChannelMembers
 import dev.shynewt.shyspace.features.channel.PrivateMembersContent
 
@@ -478,6 +483,20 @@ class ScreenImages {
         }
     }
 
+    /** The notice dialog's panel. */
+    @Test
+    fun galleryNoticeDialog() = capture("gallery-notice-dialog") {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize().background(LocalShyColors.current.palette.bg).padding(vertical = 16.dp),
+        ) {
+            SectionLabel("NoticeDialog", Modifier.padding(horizontal = 16.dp))
+            NoticeDialogContent(title = "You were removed from Acme", doneLabel = "OK", onDone = {}, modifier = Modifier.padding(horizontal = 24.dp)) {
+                Text("shyspace deleted the workspace from this phone.")
+            }
+        }
+    }
+
     /** The confirm dialog in its window, with another choice. */
     @Test
     fun galleryDialogWindow() = capture("gallery-dialog-window") {
@@ -490,7 +509,7 @@ class ScreenImages {
             tone = ConfirmTone.DANGER,
             other = OtherChoice("Also remove the devices it linked") {},
         ) {
-            Text("Once your workspace confirms, it stops getting messages and can't send as you.")
+            Text("Once your workspace confirms, it can't send as you or get anything new.")
         }
     }
 
@@ -577,7 +596,32 @@ class ScreenImages {
     fun removalDialogYou() = capture("removal-dialog-you") { RemovedHome(Removal.YOU_REMOVED) }
 
     @Test
-    fun homeLikelyRemoved() = capture("home-likely-removed") { RemovedHome(Removal.LIKELY_REMOVED) }
+    fun removalNoticeYou() = capture("removal-notice-you") {
+        WelcomeScreen(onLinkThisPhone = {}, developerTools = null, createError = null)
+        RemovalNotice(RemovalNote("w1", "Acme", isOnlyThisDevice = false), onDismiss = {})
+    }
+
+    @Test
+    fun removalNoticePhone() = capture("removal-notice-phone") {
+        WelcomeScreen(onLinkThisPhone = {}, developerTools = null, createError = null)
+        RemovalNotice(RemovalNote("w1", "Acme", isOnlyThisDevice = true), onDismiss = {})
+    }
+
+    @Test
+    fun homeLocked() = capture("home-locked") { LockedHome(LockCheck.NotAsked) }
+
+    @Test
+    fun homeLockedChecking() = capture("home-locked-checking") { LockedHome(LockCheck.Running) }
+
+    @Test
+    fun homeLockedStillRefused() = capture("home-locked-still-refused") {
+        LockedHome(LockCheck.StillRefused, others = listOf(WorkspaceItem("w2", "Beta", icon = null, isLive = true, isMuted = false, isReading = false)))
+    }
+
+    @Test
+    fun homeLockedCheckFailed() = capture("home-locked-check-failed") {
+        LockedHome(LockCheck.Failed("couldn't read the bucket: error sending request for url (https://storage.example.com/acme)"))
+    }
 
     @Test
     fun channelMissingKey() = capture("channel-missing-key") {
@@ -653,6 +697,20 @@ class ScreenImages {
     }
 }
 
+/** Home on a workspace this phone may have been removed from, after [check]. */
+@Composable
+private fun LockedHome(check: LockCheck, others: List<WorkspaceItem> = emptyList()) {
+    HomeScreen(
+        state = HomeState.Locked("w1", "Acme", check, others),
+        onOpenChannel = { _, _ -> },
+        onRetry = {},
+        onTryAgain = {},
+        onRemoveFromDevice = {},
+        bottomBar = { MainTabBar(MainTab.HOME, activityCount = 0, onSelect = {}) },
+        noWorkspaceContent = {},
+    )
+}
+
 /** Home after [removal], asking about it first. */
 @Composable
 internal fun RemovedHome(removal: Removal) {
@@ -662,7 +720,7 @@ internal fun RemovedHome(removal: Removal) {
             workspaceName = "Acme",
             channels = listOf(sampleChannel("general"), sampleChannel("design")),
             openFailures = emptyList(),
-            privateAccess = if (removal == Removal.LIKELY_REMOVED) PrivateAccess.READY else PrivateAccess.REMOVED,
+            privateAccess = PrivateAccess.REMOVED,
             removal = removal,
         ),
         onOpenChannel = { _, _ -> },

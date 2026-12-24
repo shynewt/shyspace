@@ -23,8 +23,6 @@ enum class WriteGate {
     PHONE_REMOVED,
     /** You were removed from the workspace, with all your devices: nothing can be written anywhere in it. */
     YOU_REMOVED,
-    /** The admin's device turned this phone away: most likely removed, it stopped syncing. */
-    LIKELY_REMOVED,
     /** You left or were removed; what was said while you were in it stays readable. */
     NOT_A_MEMBER,
     /** A direct message whose others all left the workspace. */
@@ -41,7 +39,6 @@ internal fun writeGate(channel: Channel?, members: List<Member>, removal: Remova
     when (removal) {
         Removal.PHONE_REMOVED -> return WriteGate.PHONE_REMOVED
         Removal.YOU_REMOVED -> return WriteGate.YOU_REMOVED
-        Removal.LIKELY_REMOVED -> return WriteGate.LIKELY_REMOVED
         null -> Unit
     }
     if (channel == null) return WriteGate.OPEN
@@ -55,7 +52,7 @@ internal fun writeGate(channel: Channel?, members: List<Member>, removal: Remova
 
 /** Whether nothing can be written anywhere in the workspace, so no message offers reactions, edits or deletes. */
 internal val WriteGate.isWorkspaceClosed: Boolean
-    get() = this == WriteGate.PHONE_REMOVED || this == WriteGate.YOU_REMOVED || this == WriteGate.LIKELY_REMOVED
+    get() = this == WriteGate.PHONE_REMOVED || this == WriteGate.YOU_REMOVED
 
 /**
  * The message box where you can still write, else why not. A phone that only reads until it's
@@ -76,7 +73,6 @@ internal fun GatedComposer(gate: WriteGate, isReadingOnly: Boolean, title: Strin
         }
         WriteGate.PHONE_REMOVED -> GateNotice(stringResource(R.string.removed_cant_post))
         WriteGate.YOU_REMOVED -> GateNotice(stringResource(R.string.you_removed_cant_post))
-        WriteGate.LIKELY_REMOVED -> GateNotice(stringResource(R.string.likely_removed_cant_post))
         WriteGate.NOT_A_MEMBER -> GateNotice(stringResource(R.string.no_longer_member))
         WriteGate.OTHERS_LEFT -> GateNotice(stringResource(R.string.others_left_workspace, title))
     }

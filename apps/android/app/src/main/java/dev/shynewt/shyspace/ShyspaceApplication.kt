@@ -9,6 +9,8 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.work.WorkManager
 import dev.shynewt.shyspace.core.KeystoreSealer
 import dev.shynewt.shyspace.core.PlatformTls
+import dev.shynewt.shyspace.core.RemovalEffects
+import dev.shynewt.shyspace.core.Removals
 import dev.shynewt.shyspace.core.ShyCore
 import dev.shynewt.shyspace.core.coreCall
 import dev.shynewt.shyspace.features.settings.AppSettings
@@ -30,6 +32,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import uniffi.shy_core.Networking
+import uniffi.shy_core.RemovalNote
 import uniffi.shy_ffi.ShyApp
 
 class ShyspaceApplication : Application() {
@@ -72,11 +75,39 @@ class ShyspaceApplication : Application() {
     val conversationOnScreen = ConversationOnScreen()
 
     val noticeHandling: NoticeHandling by lazy {
-        NoticeHandling(core, noticeInbox, notifications, noticeWork, conversationOnScreen, log = { note -> Log.i(NOTICES_LOG_TAG, note) })
+        NoticeHandling(
+            core,
+            noticeInbox,
+            notifications,
+            noticeWork,
+            conversationOnScreen,
+            updateRemovals = { removals.update() },
+            log = { note -> Log.i(NOTICES_LOG_TAG, note) },
+        )
     }
 
     private val alertsAtOnce by lazy {
-        AlertsAtOnce(core, noticeHandling::showSavedAlerts, background, onFailure = { reason -> Log.w(NOTICES_LOG_TAG, "showing alerts at once failed: $reason") })
+        AlertsAtOnce(
+            core,
+            noticeHandling::showSavedAlerts,
+            removals::update,
+            background,
+            onFailure = { reason -> Log.w(NOTICES_LOG_TAG, "following the workspaces' changes failed: $reason") },
+        )
+    }
+
+    /** What a removal hides or deletes on this phone, for every screen and background check. */
+    val removals: Removals by lazy {
+        val effects = object : RemovalEffects {
+            override suspend fun clearNotifications(workspaceId: String) = noticeHandling.forgetWorkspace(workspaceId)
+
+            override suspend fun notify(note: RemovalNote) = notifications.showRemoval(note)
+
+            override fun stopNotifying(workspaceId: String) = notifications.clearRemoval(workspaceId)
+
+            override suspend fun forgetErased() = pushSetup.refresh()
+        }
+        Removals(core, effects, onFailure = { reason -> Log.e(LOG_TAG, "acting on a removal failed: $reason") })
     }
 
     val pushSetup: PushSetup by lazy {

@@ -14,6 +14,8 @@ import androidx.core.app.NotificationCompat
 import androidx.work.ForegroundInfo
 import dev.shynewt.shyspace.MainActivity
 import dev.shynewt.shyspace.R
+import dev.shynewt.shyspace.core.detail
+import dev.shynewt.shyspace.core.title
 import dev.shynewt.shyspace.ui.displayName
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.filter
@@ -21,6 +23,7 @@ import uniffi.shy_core.AlertSubject
 import uniffi.shy_core.MessageReceipt
 import uniffi.shy_core.NotificationsAfterSync
 import uniffi.shy_core.PendingAlert
+import uniffi.shy_core.RemovalNote
 import uniffi.shy_core.Shown
 import uniffi.shy_core.ShownCheck
 import uniffi.shy_core.ShownFrom
@@ -158,6 +161,29 @@ class ShyNotifications(
         clear { extras -> extras.getString(EXTRA_WORKSPACE) == workspaceId }
         manager.deleteNotificationChannel(MESSAGES_CHANNEL_PREFIX + workspaceId)
     }
+
+    /**
+     * Says that a workspace was deleted here after a removal, until it's tapped, swiped away or taken back by
+     * [clearRemoval]. The lock screen shows none of it.
+     */
+    suspend fun showRemoval(note: RemovalNote) {
+        ensureChannel(REMOVALS_CHANNEL, context.getString(R.string.removals_channel), NotificationManager.IMPORTANCE_DEFAULT)
+        val text = context.getString(note.detail)
+        val opening = Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val notification = NotificationCompat.Builder(context, REMOVALS_CHANNEL)
+            .setSmallIcon(R.drawable.ic_status_bar_logo)
+            .setContentTitle(context.getString(note.title, note.name))
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setAutoCancel(true)
+            .setContentIntent(PendingIntent.getActivity(context, REMOVAL_ID, opening, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+            .build()
+        notify(note.workspaceId, REMOVAL_ID, notification)
+    }
+
+    fun clearRemoval(workspaceId: String) = cancel(workspaceId, REMOVAL_ID)
 
     /** What a check shows while it runs, on Android versions that need a notification for it. */
     fun checkingInBackground(): ForegroundInfo {
@@ -360,6 +386,7 @@ class ShyNotifications(
         private const val CHILD_ID = 1
         private const val CHECKING_ID = 2
         private const val SUMMARY_ID = 3
+        private const val REMOVAL_ID = 4
 
         /** Android's limit of 50 notifications, less one for a check's own and one to spare. */
         private const val ROOM = 48
@@ -368,6 +395,7 @@ class ShyNotifications(
         private const val POST_GAP_MS = 250L
         private const val MESSAGES_CHANNEL_PREFIX = "messages-"
         private const val CHECKS_CHANNEL = "checks"
+        private const val REMOVALS_CHANNEL = "removals"
         private const val EXTRA_WORKSPACE = "dev.shynewt.shyspace.workspace"
         private const val EXTRA_CHANNEL = "dev.shynewt.shyspace.channel"
         private const val EXTRA_CONVERSATION = "dev.shynewt.shyspace.conversation"

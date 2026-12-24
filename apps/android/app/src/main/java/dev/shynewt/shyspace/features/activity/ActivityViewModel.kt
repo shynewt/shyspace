@@ -44,7 +44,8 @@ class ActivityViewModel(private val core: ShyCore) : ViewModel() {
         if (mutableState.value.workspaceId == workspaceId && following?.isActive == true) return
         stopFollowing()
         mutableState.value = ActivityState(workspaceId = workspaceId)
-        val handle = WorkspaceHandle(core, workspaceId, ::showError)
+        // It closed for good, or the phone was removed: Home finds out what shows next, and says so here.
+        val handle = WorkspaceHandle(core, workspaceId, ::showError, onClosed = { mutableState.value = ActivityState() })
         followed = handle
         following = viewModelScope.launch {
             handle.changes().collect { change ->

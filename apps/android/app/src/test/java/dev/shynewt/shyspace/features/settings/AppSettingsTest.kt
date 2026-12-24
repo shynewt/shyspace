@@ -63,8 +63,8 @@ class AppSettingsTest {
     fun theRemovalYouKeptReadingUnderIsKeptForEachWorkspaceAfterARestart() {
         withSettings { settings ->
             assertEquals(emptyMap<String, Removal>(), settings.keptReading.value)
-            settings.setKeptReading("acme", Removal.LIKELY_REMOVED)
-            withTimeout(5_000) { settings.keptReading.first { it["acme"] == Removal.LIKELY_REMOVED } }
+            settings.setKeptReading("acme", Removal.YOU_REMOVED)
+            withTimeout(5_000) { settings.keptReading.first { it["acme"] == Removal.YOU_REMOVED } }
             settings.setKeptReading("team", Removal.YOU_REMOVED)
             withTimeout(5_000) { settings.keptReading.first { it.size == 2 } }
             settings.setKeptReading("acme", Removal.PHONE_REMOVED)

@@ -670,14 +670,6 @@ class ChannelScreenTest {
     }
 
     @Test
-    fun aPhoneThatMayHaveBeenRemovedSaysSoInsteadOfTheMessageBox() {
-        showGated(WriteGate.LIKELY_REMOVED)
-
-        compose.onNodeWithText("This phone may have been removed from the workspace, so it can't post here.").assertExists()
-        compose.onNodeWithContentDescription("Message #plans").assertDoesNotExist()
-    }
-
-    @Test
     fun aRemovedPhoneOffersNoReactionsEditsOrDeletes() {
         val thumbs = Reaction(emoji = "👍", count = 2u, mine = true)
         showAsking(mine("1", "lunch?").copy(reactions = listOf(thumbs)))

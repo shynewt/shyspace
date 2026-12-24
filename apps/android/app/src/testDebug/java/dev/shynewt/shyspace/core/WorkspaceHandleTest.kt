@@ -8,6 +8,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -96,5 +97,41 @@ class WorkspaceHandleTest {
         assertEquals(listOf<Change>(Change.Sync), seen)
         assertEquals(1, closings)
         assertNull(handle.withWorkspace { it })
+    }
+
+    @Test
+    fun oneThisPhoneWasRemovedFromIsLetGoSoItCanBeDeleted() = runBlocking {
+        val core = testCore(folder.root)
+        val acme = core.createAcme()
+        var closings = 0
+        val handle = WorkspaceHandle(core, acme.workspaceId(), onFailure = { error(it) }, onClosed = { closings++ })
+        val held = checkNotNull(handle.withWorkspace { it })
+        val isListening = CompletableDeferred<Unit>()
+        val changes = async(Dispatchers.Default) { handle.changes().onEach { isListening.complete(Unit) }.toList() }
+        withTimeout(5_000) { isListening.await() }
+
+        acme.rehearseRemoval()
+
+        withTimeout(5_000) { changes.await() }
+        assertEquals(1, closings)
+        assertThrows(IllegalStateException::class.java) { runBlocking { held.channels() } }
+        assertNull(handle.withWorkspace { it })
+    }
+
+    @Test
+    fun aLockedWorkspaceIsntOpenedForAScreenUnlessItMayShowIt() = runBlocking {
+        val core = testCore(folder.root)
+        val acme = core.createAcme()
+        acme.rehearseLikelyRemoval()
+        val failures = mutableListOf<String>()
+
+        val screen = WorkspaceHandle(core, acme.workspaceId(), onFailure = { failures += it })
+        assertEquals(emptyList<Change>(), withTimeout(5_000) { screen.changes().toList() })
+        assertNull(screen.withWorkspace { it })
+        assertEquals(listOf("This workspace is hidden on this phone. Home shows why."), failures)
+
+        val home = WorkspaceHandle(core, acme.workspaceId(), onFailure = { error(it) }, mayShow = { true })
+        assertEquals("Acme", home.withWorkspace { it.name() })
+        home.close()
     }
 }

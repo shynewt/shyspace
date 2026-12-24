@@ -29,6 +29,30 @@ class TabsTest {
     }
 
     @Test
+    fun theScreensOfAWorkspaceThatIsHiddenOrGoneAreLeft() {
+        backStack += listOf(
+            Route.Activity,
+            Route.Channel("w1", "c1", "#general"),
+            Route.Channel("w2", "c1", "#general"),
+            Route.Thread("w1", "c1", "m1", "#general"),
+            Route.Devices("w1"),
+        )
+
+        tabs.leave(setOf("w1"))
+
+        assertEquals(listOf(Route.Home, Route.Activity, Route.Channel("w2", "c1", "#general")), backStack.toList())
+    }
+
+    @Test
+    fun withNoWorkspaceLeftTheTabsGiveWayToTheWelcomeScreen() {
+        tabs.select(MainTab.ACTIVITY)
+
+        tabs.leaveForWelcome()
+
+        assertEquals(listOf(Route.Home), backStack.toList())
+    }
+
+    @Test
     fun backFromTheActivityTabReturnsHome() {
         tabs.select(MainTab.ACTIVITY)
         assertEquals(listOf(Route.Home, Route.Activity), backStack.toList())

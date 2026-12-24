@@ -42,6 +42,7 @@ import uniffi.shy_core.MessageReceipt
 import uniffi.shy_core.NotificationsAfterSync
 import uniffi.shy_core.PendingAlert
 import uniffi.shy_core.PendingAlerts
+import uniffi.shy_core.RemovalNote
 import uniffi.shy_core.Shown
 import uniffi.shy_core.ShownCheck
 import uniffi.shy_core.ShownFrom
@@ -679,5 +680,28 @@ class NotificationsTest {
 
         assertEquals(listOf("${acme.id}/message:m2"), children().map { it.tag })
         assertGroupsWhole()
+    }
+
+    @Test
+    fun aRemovalSaysWhichWorkspaceIsGoneUntilItsReadAndNothingOnTheLockScreen() = runTest {
+        notifications.showRemoval(RemovalNote(acme.id, "Acme", isOnlyThisDevice = false))
+        notifications.showRemoval(RemovalNote("beta-id", "Beta", isOnlyThisDevice = true))
+
+        val removed = shown(acme.id)
+        assertEquals("You were removed from Acme", removed.title())
+        assertEquals("shyspace deleted the workspace from this phone.", removed.text())
+        assertEquals(Notification.VISIBILITY_PRIVATE, removed.visibility)
+        assertNull("it opens the app, not a conversation", ShyNotifications.openedBy(shadowOf(removed.contentIntent).savedIntent))
+        val phoneRemoved = shown("beta-id")
+        assertEquals("This phone was removed from Beta", phoneRemoved.title())
+        assertEquals("shyspace deleted the workspace from this phone. Your other devices still have it.", phoneRemoved.text())
+
+        // Letting go of the deleted workspace's messages leaves the news of it.
+        notifications.clearWorkspace(acme.id)
+        assertEquals(2, active().size)
+        notifications.clearRemoval(acme.id)
+
+        assertEquals(listOf("beta-id"), active().map { it.tag })
+        assertEquals(emptySet<String>(), notifications.workspaces())
     }
 }

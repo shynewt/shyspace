@@ -2,6 +2,7 @@ package dev.shynewt.shyspace.notices
 
 import dev.shynewt.shyspace.core.ShyCore
 import dev.shynewt.shyspace.core.coreCall
+import dev.shynewt.shyspace.core.isHidden
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import uniffi.shy_core.MessageReceipt
@@ -60,6 +61,8 @@ class NoticeHandling(
     private val notifications: NoticeNotifications,
     private val queue: NoticeQueue,
     private val onScreen: ConversationOnScreen,
+    /** Acts on a removal a sync may have brought. */
+    private val updateRemovals: suspend () -> Unit,
     private val log: (String) -> Unit,
     private val openWorkspace: suspend (workspaceId: String, onFailure: (String) -> Unit) -> ShyWorkspace? = core::openWorkspace,
 ) {
@@ -83,7 +86,8 @@ class NoticeHandling(
         val workspaceId = workspace.workspaceId()
         var isSyncWanted = false
         for (notice in arrived) {
-            val outcome = workspace.receiveNotice(notice.wire)
+            // Nothing of a hidden workspace shows, but a sync may show this phone is still in it.
+            val outcome = if (workspace.isHidden()) NoticeOutcome.Sync else workspace.receiveNotice(notice.wire)
             when (outcome) {
                 is NoticeOutcome.Show -> notifications.showNotice(labelOf(workspace), outcome.notice)
                 NoticeOutcome.Sync -> inbox.addWaiting(workspaceId, notice.wire)
@@ -98,16 +102,16 @@ class NoticeHandling(
     /**
      * Syncs for at most [deadlineMs], then does what the core says with the notices that waited,
      * the notifications showing and the saved alerts, and confirms the alerts it showed and the
-     * messages its notifications show as stored.
+     * messages its notifications show as stored. If the sync brought this phone's removal, the
+     * workspace is deleted instead.
      */
     suspend fun syncAndCheck(workspaceId: String, deadlineMs: Long) {
-        openOnPhone(workspaceId)?.use { workspace ->
-            workspace.syncOnce(deadlineMs.toULong())
-            turn.withLock { check(workspace) }
-        }
+        openOnPhone(workspaceId)?.use { workspace -> workspace.syncOnce(deadlineMs.toULong()) }
+        updateRemovals()
+        showSavedAlerts(workspaceId)
     }
 
-    /** Shows the saved alerts waiting in [workspaceId] now, without a sync: one already brought them. */
+    /** Shows the saved alerts waiting in [workspaceId] now, without a sync: one already brought them. A hidden one shows none. */
     suspend fun showSavedAlerts(workspaceId: String) {
         openOnPhone(workspaceId)?.use { workspace -> turn.withLock { check(workspace) } }
     }
@@ -133,14 +137,17 @@ class NoticeHandling(
     /** Lets go of the notices kept for [workspaceId], whose registration was withdrawn: none could open now. */
     suspend fun forgetNotices(workspaceId: String) = turn.withLock { inbox.clear(workspaceId) }
 
-    /** Lets go of everything kept and shown for [workspaceId], which left the phone. */
-    suspend fun forgetWorkspace(workspaceId: String) = turn.withLock {
+    /** Lets go of everything kept and shown for [workspaceId], which left the phone or is hidden on it. */
+    suspend fun forgetWorkspace(workspaceId: String) = turn.withLock { clear(workspaceId) }
+
+    private fun clear(workspaceId: String) {
         inbox.clear(workspaceId)
         notifications.clearWorkspace(workspaceId)
     }
 
     private suspend fun check(workspace: ShyWorkspace) {
         val workspaceId = workspace.workspaceId()
+        if (workspace.isHidden()) return clear(workspaceId)
         val waiting = inbox.waiting(workspaceId)
         val shown = notifications.shownIn(workspaceId)
         val after = workspace.notificationsAfterSync(waiting.map { it.wire }, shown.map { it.shown }, onScreen.shownIn(workspaceId))

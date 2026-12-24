@@ -77,7 +77,32 @@ fun ConfirmDialogContent(
     body: @Composable ColumnScope.() -> Unit,
 ) {
     val palette = LocalShyColors.current.palette
-    val accent = LocalShyColors.current.accent
+    DialogPanel(title, modifier, body) {
+        PrimaryButton(confirmLabel, tone, onConfirm)
+        other?.let { choice ->
+            OutlinedButton(onClick = choice.onClick, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Text(
+                    choice.label,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (tone == ConfirmTone.DANGER) palette.dangerText else palette.text,
+                )
+            }
+        }
+        TextButton(
+            onClick = onCancel,
+            colors = ButtonDefaults.textButtonColors(contentColor = palette.text),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        ) {
+            Text(cancelLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+/** A dialog's panel: a title, its [body], then its [buttons], stacked. */
+@Composable
+internal fun DialogPanel(title: String, modifier: Modifier, body: @Composable ColumnScope.() -> Unit, buttons: @Composable ColumnScope.() -> Unit) {
+    val palette = LocalShyColors.current.palette
     Surface(shape = MaterialTheme.shapes.large, color = palette.surface, modifier = modifier.widthIn(max = 400.dp)) {
         Column(Modifier.padding(start = 24.dp, top = 24.dp, end = 24.dp, bottom = 16.dp)) {
             Text(
@@ -93,33 +118,21 @@ fun ConfirmDialogContent(
                     LocalContentColor provides palette.textMuted,
                 ) { body() }
             }
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 24.dp)) {
-                val confirmColors = when (tone) {
-                    ConfirmTone.PLAIN -> ButtonDefaults.buttonColors(containerColor = accent.accent, contentColor = accent.onAccent)
-                    ConfirmTone.DANGER -> ButtonDefaults.buttonColors(containerColor = palette.danger, contentColor = Color.White)
-                }
-                Button(onClick = onConfirm, colors = confirmColors, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                    Text(confirmLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                }
-                other?.let { choice ->
-                    OutlinedButton(onClick = choice.onClick, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                        Text(
-                            choice.label,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (tone == ConfirmTone.DANGER) palette.dangerText else palette.text,
-                        )
-                    }
-                }
-                TextButton(
-                    onClick = onCancel,
-                    colors = ButtonDefaults.textButtonColors(contentColor = palette.text),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                ) {
-                    Text(cancelLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                }
-            }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 24.dp), content = buttons)
         }
+    }
+}
+
+@Composable
+internal fun PrimaryButton(label: String, tone: ConfirmTone, onClick: () -> Unit) {
+    val palette = LocalShyColors.current.palette
+    val accent = LocalShyColors.current.accent
+    val colors = when (tone) {
+        ConfirmTone.PLAIN -> ButtonDefaults.buttonColors(containerColor = accent.accent, contentColor = accent.onAccent)
+        ConfirmTone.DANGER -> ButtonDefaults.buttonColors(containerColor = palette.danger, contentColor = Color.White)
+    }
+    Button(onClick = onClick, colors = colors, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+        Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -127,7 +140,7 @@ fun ConfirmDialogContent(
  * Keeps the panel 24 dp from each side of the window yet sized to the panel alone: a dialog counts a tap as outside
  * only beyond its content's bounds, so padding there would turn the margins into dead space.
  */
-private fun Modifier.withinSideMargins() = layout { measurable, constraints ->
+internal fun Modifier.withinSideMargins() = layout { measurable, constraints ->
     val margins = (SIDE_MARGIN * 2).roundToPx()
     val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = (constraints.maxWidth - margins).coerceAtLeast(0)))
     layout(placeable.width, placeable.height) { placeable.place(0, 0) }

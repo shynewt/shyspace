@@ -63,12 +63,13 @@ class AlertsAtOnceTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, error -> synchronized(uncaught) { uncaught += error } })
     private val subscriptions = FakeSubscriptions()
     private val checked = Channel<String>(Channel.UNLIMITED)
+    private val removalUpdates = Channel<Unit>(Channel.UNLIMITED)
     private val failures = mutableListOf<String>()
 
     private val alert = Change.Alert("general", "general", "m1", "grace", "Grace", "lunch?")
 
     private fun alertsAtOnce(core: ShyCore, showSavedAlerts: suspend (String) -> Unit = { checked.send(it) }) =
-        AlertsAtOnce(core, showSavedAlerts, scope, onFailure = { synchronized(failures) { failures += it } }, subscribe = subscriptions::subscribe)
+        AlertsAtOnce(core, showSavedAlerts, { removalUpdates.send(Unit) }, scope, onFailure = { synchronized(failures) { failures += it } }, subscribe = subscriptions::subscribe)
 
     private suspend fun nextCheck() = withTimeout(5_000) { checked.receive() }
 
@@ -109,6 +110,22 @@ class AlertsAtOnceTest {
         subscriptions.raise(acme, Change.Channels)
 
         noCheckFollows()
+    }
+
+    @Test
+    fun aRemovalAndASyncThatMayHaveHiddenAWorkspaceAreActedOnWithNoScreenShowingIt() = runBlocking {
+        val core = testCore(folder.newFolder())
+        val acme = core.createAcme().use { it.workspaceId() }
+        following(core, acme)
+
+        for (change in listOf(Change.Removed, Change.Sync)) {
+            subscriptions.raise(acme, change)
+            withTimeout(5_000) { removalUpdates.receive() }
+        }
+        subscriptions.raise(acme, Change.Channels)
+
+        noCheckFollows()
+        assertTrue(removalUpdates.tryReceive().isFailure)
     }
 
     @Test
@@ -238,7 +255,7 @@ class AlertsAtOnceTest {
     fun theCoreSayingAWorkspaceClosedLetsItBeFollowedAgainOnceOpen() = runBlocking {
         val core = testCore(folder.newFolder())
         val acme = core.createAcme().use { it.workspaceId() }
-        val alertsAtOnce = AlertsAtOnce(core, { checked.send(it) }, scope, onFailure = { synchronized(failures) { failures += it } })
+        val alertsAtOnce = AlertsAtOnce(core, { checked.send(it) }, {}, scope, onFailure = { synchronized(failures) { failures += it } })
         alertsAtOnce.follow()
         assertEquals(acme, nextCheck())
 
@@ -260,7 +277,7 @@ class AlertsAtOnceTest {
         busy.execute { release.await() }
         try {
             val stopping = CoroutineScope(SupervisorJob() + busy.asCoroutineDispatcher())
-            AlertsAtOnce(core, { checked.send(it) }, stopping, onFailure = {}, subscribe = subscriptions::subscribe).follow()
+            AlertsAtOnce(core, { checked.send(it) }, {}, stopping, onFailure = {}, subscribe = subscriptions::subscribe).follow()
 
             stopping.cancel()
             release.countDown()
@@ -335,6 +352,7 @@ class AlertsAtOnceTest {
         val opens = Channel<Unit>(Channel.UNLIMITED)
         val handling = NoticeHandling(
             core, NoticeInbox(folder.newFolder()), FakeNotifications(), FakeQueue(), ConversationOnScreen(),
+            updateRemovals = {},
             log = { synchronized(notes) { notes += it } },
             openWorkspace = { workspaceId, onFailure ->
                 opens.send(Unit)
@@ -369,7 +387,7 @@ class AlertsAtOnceTest {
     fun aFollowedWorkspaceCanStillBeRemoved() = runBlocking {
         val core = testCore(folder.newFolder())
         val acme = core.createAcme().use { it.workspaceId() }
-        AlertsAtOnce(core, { checked.send(it) }, scope, onFailure = {}).follow()
+        AlertsAtOnce(core, { checked.send(it) }, {}, scope, onFailure = {}).follow()
 
         withTimeout(10_000) { core.app.leave(acme) }
 

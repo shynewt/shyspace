@@ -2,6 +2,7 @@ package dev.shynewt.shyspace.features
 
 import dev.shynewt.shyspace.MainThreadRule
 import dev.shynewt.shyspace.createAcme
+import dev.shynewt.shyspace.features.activity.ActivityState
 import dev.shynewt.shyspace.features.activity.ActivityViewModel
 import dev.shynewt.shyspace.features.activity.activityStateOf
 import dev.shynewt.shyspace.sampleMessage
@@ -107,5 +108,18 @@ class ActivityViewModelTest {
 
         assertEquals("No workspaces on this phone yet.", activity.state.value.error)
         assertFalse(activity.state.value.isLoading)
+    }
+
+    @Test
+    fun activityForgetsAWorkspaceThisPhoneWasRemovedFrom() = runBlocking {
+        val core = testCore(folder.root)
+        val acme = core.createAcme()
+        val activity = mainThread.viewModel { ActivityViewModel(core) }
+        activity.follow(acme.workspaceId())
+        withTimeout(5_000) { activity.state.first { !it.isLoading } }
+
+        acme.rehearseRemoval()
+
+        assertEquals(ActivityState(), withTimeout(5_000) { activity.state.first { it.workspaceId == null } })
     }
 }

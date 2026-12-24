@@ -2,6 +2,7 @@ package dev.shynewt.shyspace.notices
 
 import dev.shynewt.shyspace.MemoryKeyStore
 import dev.shynewt.shyspace.core.coreCall
+import dev.shynewt.shyspace.core.testRemovals
 import dev.shynewt.shyspace.createAcme
 import dev.shynewt.shyspace.testCore
 import dev.shynewt.shyspace.unusedBucket
@@ -122,7 +123,7 @@ class NoticeHandlingTest {
         inbox.addArrived(acme.workspaceId(), ByteArray(NOTICE_BYTES) { 1 })
         val notifications = FakeNotifications()
 
-        NoticeHandling(core, inbox, notifications, queue, ConversationOnScreen(), log = {}).judgeArrived(acme.workspaceId())
+        NoticeHandling(core, inbox, notifications, queue, ConversationOnScreen(), updateRemovals = {}, log = {}).judgeArrived(acme.workspaceId())
 
         assertTrue(notifications.notices.isEmpty())
         assertTrue(inbox.arrived(acme.workspaceId()).isEmpty())
@@ -135,7 +136,7 @@ class NoticeHandlingTest {
         val acme = core.createAcme()
         val notifications = FakeNotifications()
 
-        NoticeHandling(core, inbox, notifications, queue, ConversationOnScreen(), log = {}).showSavedAlerts(acme.workspaceId())
+        NoticeHandling(core, inbox, notifications, queue, ConversationOnScreen(), updateRemovals = {}, log = {}).showSavedAlerts(acme.workspaceId())
 
         assertEquals(listOf(acme.workspaceId()), notifications.appliedIn)
     }
@@ -154,7 +155,7 @@ class NoticeHandlingTest {
         acme.beginNoticeRegistration()
         inbox.addWaiting(acme.workspaceId(), ByteArray(NOTICE_BYTES) { 1 })
 
-        NoticeHandling(core, inbox, notifications, queue, ConversationOnScreen(), log = {}).syncAndCheck(acme.workspaceId(), 5_000)
+        NoticeHandling(core, inbox, notifications, queue, ConversationOnScreen(), updateRemovals = {}, log = {}).syncAndCheck(acme.workspaceId(), 5_000)
 
         val (checked, after) = notifications.applied.single()
         assertEquals(shown, checked)
@@ -170,7 +171,7 @@ class NoticeHandlingTest {
         val acme = core.createAcme()
         val general = acme.channels().single()
         val stored = acme.sendMessage(general.id, "lunch?", null)
-        val handling = NoticeHandling(core, inbox, FakeNotifications(), queue, ConversationOnScreen(), log = {})
+        val handling = NoticeHandling(core, inbox, FakeNotifications(), queue, ConversationOnScreen(), updateRemovals = {}, log = {})
         inbox.addArrived("ffff000011112222", ByteArray(NOTICE_BYTES))
 
         handling.swiped(SwipedMessage(acme.workspaceId(), MessageReceipt(general.id, stored)))
@@ -193,7 +194,7 @@ class NoticeHandlingTest {
         before.app.close()
         // Without its device key, the workspace can't open.
         keys.secrets.clear()
-        val handling = NoticeHandling(testCore(phone, keys), inbox, FakeNotifications(), queue, ConversationOnScreen(), log = {})
+        val handling = NoticeHandling(testCore(phone, keys), inbox, FakeNotifications(), queue, ConversationOnScreen(), updateRemovals = {}, log = {})
         val failures = mutableListOf<String>()
 
         coreCall({ failures += it }) { handling.swiped(SwipedMessage(workspaceId, MessageReceipt(general.id, stored))) }
@@ -212,7 +213,7 @@ class NoticeHandlingTest {
             applying.complete(Unit)
             runBlocking { finishApplying.await() }
         })
-        val handling = NoticeHandling(core, inbox, notifications, queue, ConversationOnScreen(), log = {})
+        val handling = NoticeHandling(core, inbox, notifications, queue, ConversationOnScreen(), updateRemovals = {}, log = {})
         val checking = launch(Dispatchers.IO) { handling.syncAndCheck(acme.workspaceId(), 5_000) }
         withTimeout(10_000) { applying.await() }
 
@@ -233,7 +234,7 @@ class NoticeHandlingTest {
         val core = testCore(folder.newFolder())
         val gone = "0f1e2d3c4b5a6978"
         inbox.addArrived(gone, ByteArray(NOTICE_BYTES))
-        val handling = NoticeHandling(core, inbox, FakeNotifications(), queue, ConversationOnScreen(), log = {})
+        val handling = NoticeHandling(core, inbox, FakeNotifications(), queue, ConversationOnScreen(), updateRemovals = {}, log = {})
 
         handling.judgeArrived(gone)
         inbox.addWaiting(gone, ByteArray(NOTICE_BYTES))
@@ -254,9 +255,60 @@ class NoticeHandlingTest {
         val notifications = FakeNotifications()
         val failures = mutableListOf<String>()
 
-        NoticeHandling(core, inbox, notifications, queue, ConversationOnScreen(), log = {}).checkAll(5_000) { failures += it }
+        NoticeHandling(core, inbox, notifications, queue, ConversationOnScreen(), updateRemovals = {}, log = {}).checkAll(5_000) { failures += it }
 
         assertEquals(1, failures.size)
         assertEquals(listOf(second), notifications.appliedIn)
+    }
+
+    @Test
+    fun aRemovalASyncBroughtDeletesTheWorkspaceInsteadOfShowingItsAlerts() = runBlocking {
+        val core = testCore(folder.newFolder())
+        val acme = core.createAcme().use { workspace ->
+            workspace.rehearseRemoval()
+            workspace.workspaceId()
+        }
+        val notifications = FakeNotifications()
+        val removals = testRemovals(core)
+        val handling = NoticeHandling(core, inbox, notifications, queue, ConversationOnScreen(), updateRemovals = removals::update, log = {})
+
+        handling.syncAndCheck(acme, 5_000)
+
+        assertEquals(emptyList<String>(), core.app.workspaces().map { it.workspaceId })
+        assertEquals(listOf("Acme"), removals.notes.value.map { it.name })
+        assertEquals(emptyList<String>(), notifications.appliedIn)
+    }
+
+    @Test
+    fun aRemovedWorkspaceStillToBeDeletedShowsNoAlertAndWhatItShowedGoes() = runBlocking {
+        val core = testCore(folder.newFolder())
+        val acme = core.createAcme()
+        acme.rehearseRemoval()
+        val notifications = FakeNotifications()
+
+        NoticeHandling(core, inbox, notifications, queue, ConversationOnScreen(), updateRemovals = {}, log = {}).showSavedAlerts(acme.workspaceId())
+
+        assertEquals(emptyList<String>(), notifications.appliedIn)
+        assertEquals(listOf(acme.workspaceId()), notifications.cleared)
+    }
+
+    @Test
+    fun aLockedWorkspaceShowsNoNoticeOrAlertAndWhatItShowedGoes() = runBlocking {
+        val core = testCore(folder.newFolder())
+        val acme = core.createAcme()
+        acme.beginNoticeRegistration()
+        acme.rehearseLikelyRemoval()
+        val notifications = FakeNotifications()
+        val handling = NoticeHandling(core, inbox, notifications, queue, ConversationOnScreen(), updateRemovals = {}, log = {})
+        inbox.addArrived(acme.workspaceId(), ByteArray(NOTICE_BYTES) { 1 })
+
+        handling.judgeArrived(acme.workspaceId())
+        assertEquals("a sync may show it's still in", listOf(acme.workspaceId()), queue.synced)
+        handling.syncAndCheck(acme.workspaceId(), 5_000)
+
+        assertTrue(notifications.notices.isEmpty())
+        assertEquals(emptyList<String>(), notifications.appliedIn)
+        assertEquals(listOf(acme.workspaceId()), notifications.cleared)
+        assertTrue(inbox.workspaces().isEmpty())
     }
 }

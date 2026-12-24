@@ -3,10 +3,12 @@ package dev.shynewt.shyspace.features.home
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.shynewt.shyspace.core.Removal
+import dev.shynewt.shyspace.core.Removals
 import dev.shynewt.shyspace.core.ShyCore
 import dev.shynewt.shyspace.core.removal
 import dev.shynewt.shyspace.core.WorkspaceHandle
 import dev.shynewt.shyspace.core.coreCall
+import dev.shynewt.shyspace.core.isHidden
 import dev.shynewt.shyspace.features.sync.SyncLine
 import dev.shynewt.shyspace.features.sync.SyncRetry
 import dev.shynewt.shyspace.features.sync.syncLine
@@ -41,9 +43,20 @@ sealed interface HomeState {
         val openFailures: List<OpenFailure>,
         /** Whether this phone has its private channels and direct messages yet. */
         val privateAccess: PrivateAccess = PrivateAccess.READY,
-        /** Whether this phone was, or most likely was, removed from the workspace. */
+        /** Set when this phone was removed by a version that kept its copy. */
         val removal: Removal? = null,
         val syncLine: SyncLine? = null,
+    ) : HomeState
+
+    /**
+     * This phone may have been removed from the workspace, so nothing of it shows until a sync works. [others] are the
+     * workspaces that can be opened instead.
+     */
+    data class Locked(
+        val workspaceId: String,
+        val workspaceName: String,
+        val check: LockCheck = LockCheck.NotAsked,
+        val others: List<WorkspaceItem> = emptyList(),
     ) : HomeState
 
     /**
@@ -57,11 +70,24 @@ sealed interface HomeState {
     ) : HomeState
 }
 
+/** How asking a locked workspace again whether this phone is still in it went. */
+sealed interface LockCheck {
+    data object NotAsked : LockCheck
+
+    data object Running : LockCheck
+
+    /** The workspace turned this phone away again. */
+    data object StillRefused : LockCheck
+
+    /** No answer, for [reason]. */
+    data class Failed(val reason: String) : LockCheck
+}
+
 /** A workspace on this phone that couldn't open. */
 data class Removable(val workspaceId: String, val name: String)
 
-/** The device's first workspace and its channels, kept current. */
-class HomeViewModel(private val core: ShyCore) : ViewModel() {
+/** One workspace of the device and its channels, kept current: the first, until another is chosen. */
+class HomeViewModel(private val core: ShyCore, private val removals: Removals) : ViewModel() {
     private val mutableState = MutableStateFlow<HomeState>(HomeState.Loading)
     val state: StateFlow<HomeState> = mutableState.asStateFlow()
     /** The handle on the workspace shown, released when another replaces it or Home ends. */
@@ -69,6 +95,10 @@ class HomeViewModel(private val core: ShyCore) : ViewModel() {
     /** Keeps the shown workspace current; stopped before its handle is released. */
     private var showing: Job? = null
     private val syncRetry = SyncRetry()
+    /** The workspace opened from a locked one's screen, by id. */
+    private var chosen: String? = null
+    /** How the last check of the locked workspace shown went. */
+    private var lockCheck: LockCheck = LockCheck.NotAsked
 
     init {
         viewModelScope.launch { open() }
@@ -104,8 +134,54 @@ class HomeViewModel(private val core: ShyCore) : ViewModel() {
         viewModelScope.launch { open() }
     }
 
+    /** Shows [workspaceId] instead of the locked one. */
+    fun openWorkspace(workspaceId: String) {
+        chosen = workspaceId
+        lockCheck = LockCheck.NotAsked
+        viewModelScope.launch { open() }
+    }
+
     /**
-     * Deletes a workspace that couldn't open from this phone (its folder and device key), then opens
+     * Asks the locked workspace again whether this phone is still in it: opens it anew and syncs it once. If that
+     * works, it shows again. [onReopened] runs after, as what followed the workspace follows its old instance.
+     */
+    fun checkAgain(onReopened: () -> Unit) {
+        val locked = mutableState.value as? HomeState.Locked ?: return
+        if (locked.check == LockCheck.Running) return
+        // The core opens anew only a workspace nothing holds open.
+        stopShowing()
+        mutableState.value = locked.copy(check = LockCheck.Running)
+        viewModelScope.launch {
+            lockCheck = askAgain(locked.workspaceId)
+            open()
+            onReopened()
+        }
+    }
+
+    private suspend fun askAgain(workspaceId: String): LockCheck {
+        var failure: LockCheck = LockCheck.NotAsked
+        val answer = coreCall({ reason -> failure = LockCheck.Failed(reason) }) {
+            core.app.reopen(workspaceId)
+            core.app.workspace(workspaceId)?.use { workspace ->
+                workspace.syncOnce(LOCK_CHECK_MS)
+                when {
+                    !workspace.isLocked() -> LockCheck.NotAsked
+                    workspace.isLikelyRemoved() -> LockCheck.StillRefused
+                    else -> LockCheck.Failed(workspace.syncProblems().error ?: CHECK_TOOK_TOO_LONG)
+                }
+            }
+        }
+        // One that no longer opens has no answer: opening the workspaces next says why.
+        return answer ?: failure
+    }
+
+    /** The person read that the workspace was deleted from this phone. */
+    fun dismissRemoval(workspaceId: String) {
+        viewModelScope.launch { removals.dismiss(workspaceId) }
+    }
+
+    /**
+     * Deletes a workspace that couldn't open or is locked from this phone (its folder and device key), then opens
      * again. Everyone else keeps it. [onRemoved] runs once it's gone.
      */
     fun removeFromDevice(workspaceId: String, onRemoved: () -> Unit) {
@@ -127,8 +203,10 @@ class HomeViewModel(private val core: ShyCore) : ViewModel() {
 
     private suspend fun open() {
         val failures = coreCall(::fail) { core.app.openAll() } ?: return
-        val listed = coreCall(::fail) { core.app.workspaces() } ?: return
-        val toShow = workspaceToShow(listed, failures)
+        removals.update()
+        // One whose deletion failed stays out of sight until the next start finishes it.
+        val listed = coreCall(::fail) { core.app.workspaces().filterNot { isToBeErased(it.workspaceId) } } ?: return
+        val toShow = workspaceToShow(listed, failures, chosen)
         if (toShow == null) {
             mutableState.value = if (failures.isEmpty()) {
                 HomeState.NoWorkspace()
@@ -143,22 +221,41 @@ class HomeViewModel(private val core: ShyCore) : ViewModel() {
 
     private fun show(workspaceId: String, failures: List<OpenFailure>) {
         stopShowing()
-        // A link that ended takes the reading workspace away with nothing joined: load again, and
-        // the welcome screen shows the core's reason.
-        val handle = WorkspaceHandle(core, workspaceId, onFailure = ::fail, onClosed = ::retry)
+        // A removal, or a link that ended with nothing joined, takes the workspace away: load
+        // again, and show what's left.
+        val handle = WorkspaceHandle(core, workspaceId, onFailure = ::fail, onClosed = ::retry, mayShow = { true })
         shown = handle
         showing = viewModelScope.launch {
             handle.changes().collect { change ->
                 syncRetry.follow(change)
-                if (change is Change.Channels || change is Change.Messages || change is Change.Members || change is Change.Sync || change is Change.Removed) {
-                    handle.withWorkspace { workspace -> showReady(workspace, failures) }
+                if (change is Change.Channels || change is Change.Messages || change is Change.Members || change is Change.Sync) {
+                    handle.withWorkspace { workspace -> showLatest(workspace, failures) }
                 }
             }
         }
     }
 
-    private suspend fun showReady(workspace: ShyWorkspace, failures: List<OpenFailure>) {
-        mutableState.value = coreCall(::fail) { readyState(workspace, failures) } ?: return
+    private suspend fun isToBeErased(workspaceId: String) = core.app.workspace(workspaceId)?.use { it.isToBeErased() } ?: false
+
+    private suspend fun showLatest(workspace: ShyWorkspace, failures: List<OpenFailure>) {
+        val isLocked = workspace.isLocked()
+        if (!isLocked) lockCheck = LockCheck.NotAsked
+        mutableState.value = coreCall(::fail) {
+            when {
+                isLocked -> lockedState(workspace)
+                // Its removal is the next change to arrive, and takes it off the screen.
+                workspace.isToBeErased() -> null
+                else -> readyState(workspace, failures)
+            }
+        } ?: return
+    }
+
+    private suspend fun lockedState(workspace: ShyWorkspace): HomeState.Locked {
+        val workspaceId = workspace.workspaceId()
+        val others = core.app.workspaces().filter { other ->
+            other.workspaceId != workspaceId && core.app.workspace(other.workspaceId)?.use { !it.isHidden() } ?: false
+        }
+        return HomeState.Locked(workspaceId, workspace.name(), lockCheck, others)
     }
 
     private suspend fun readyState(workspace: ShyWorkspace, failures: List<OpenFailure>): HomeState.Ready {
@@ -191,11 +288,16 @@ class HomeViewModel(private val core: ShyCore) : ViewModel() {
     private fun List<OpenFailure>.describe() = joinToString("\n") { "${it.workspaceId}: ${it.reason}" }
 }
 
+/** How long Check again waits for an answer. */
+private val LOCK_CHECK_MS = 20_000uL
+
+private const val CHECK_TOOK_TOO_LONG = "it took too long. Make sure this phone is online, then try again."
+
 /**
  * The workspace Home opens on: one this phone is still reading, as a link just opened it, or else
- * the first listed. Null when that one failed to open, or there's none.
+ * the [chosen] one, or the first listed. Null when that one failed to open, or there's none.
  */
-internal fun workspaceToShow(listed: List<WorkspaceItem>, failures: List<OpenFailure>): String? {
-    val chosen = listed.firstOrNull { it.isReading } ?: listed.firstOrNull() ?: return null
-    return chosen.workspaceId.takeIf { id -> failures.none { it.workspaceId == id } }
+internal fun workspaceToShow(listed: List<WorkspaceItem>, failures: List<OpenFailure>, chosen: String?): String? {
+    val toShow = listed.firstOrNull { it.isReading } ?: listed.firstOrNull { it.workspaceId == chosen } ?: listed.firstOrNull() ?: return null
+    return toShow.workspaceId.takeIf { id -> failures.none { it.workspaceId == id } }
 }

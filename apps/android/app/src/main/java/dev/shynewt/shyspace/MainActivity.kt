@@ -60,7 +60,7 @@ class MainActivity : ComponentActivity() {
             val hidesScreenContent by app.settings.hidesScreenContent.collectAsStateWithLifecycle()
             HideScreenContent(hidesScreenContent)
             ShyTheme {
-                ShyspaceNavigation(core = app.core, settings = app.settings, linkKeeper = app.linkKeeper, notices = notices)
+                ShyspaceNavigation(core = app.core, removals = app.removals, settings = app.settings, linkKeeper = app.linkKeeper, notices = notices)
             }
         }
         askToNotifyOnceThereIsAWorkspace()
