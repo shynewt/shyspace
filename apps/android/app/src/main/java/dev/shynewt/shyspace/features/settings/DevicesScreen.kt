@@ -171,7 +171,14 @@ private fun RemoveDeviceDialog(
         tone = ConfirmTone.DANGER,
         other = if (linkedNames.isEmpty()) null else OtherChoice(stringResource(R.string.remove_with_its_links), onRemoveWithItsLinks),
     ) {
-        Text(stringResource(if (device.isLinking) R.string.remove_linking_device_detail else R.string.remove_device_detail))
+        when {
+            device.isLinking -> Text(stringResource(R.string.remove_linking_device_detail))
+            device.isThisDevice -> Text(stringResource(R.string.remove_this_phone_detail))
+            else -> {
+                Text(stringResource(R.string.remove_device_detail))
+                Text(stringResource(R.string.remove_device_limit))
+            }
+        }
         if (device.hasNoActivitySeen) Text(stringResource(R.string.device_not_seen))
         if (linkedNames.isNotEmpty()) Text(stringResource(R.string.device_linked_these, linkedNames.joinToString(", ")))
     }

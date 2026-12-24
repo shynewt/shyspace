@@ -207,7 +207,9 @@
     <string name="remove_this_phone">Remove this phone</string>
     <string name="remove_device_title">Remove “%1$s”?</string>
     <string name="remove_this_phone_title">Remove this phone?</string>
-    <string name="remove_device_detail">Once your workspace confirms, it stops getting messages and can\'t send as you.</string>
+    <string name="remove_device_detail">Once your workspace confirms, it can\'t send as you or get anything new. When shyspace is next online there, it deletes the workspace with its drafts, saved items and direct messages.</string>
+    <string name="remove_device_limit">A device that never comes online keeps what it had.</string>
+    <string name="remove_this_phone_detail">Once your workspace confirms, shyspace deletes the workspace from this phone, with its drafts, saved items and direct messages. Your other devices keep it.</string>
     <string name="remove_linking_device_detail">It isn\'t added yet. Removing it stops the link.</string>
     <string name="device_not_seen">It hasn\'t been seen yet.</string>
     <string name="device_linked_these">It linked: %1$s</string>

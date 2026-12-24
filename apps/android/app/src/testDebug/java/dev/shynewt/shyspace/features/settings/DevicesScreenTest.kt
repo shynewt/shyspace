@@ -64,6 +64,32 @@ class DevicesScreenTest {
     }
 
     @Test
+    fun theQuestionSaysTheDeviceDeletesTheWorkspaceOnceOnlineAndKeepsItUntilThen() {
+        show(DevicesState(devices = listOf(thisPhone, tablet), isLoading = false))
+
+        compose.onNodeWithContentDescription("Remove Android", substring = true).performClick()
+
+        compose.onNodeWithText(
+            "Once your workspace confirms, it can't send as you or get anything new. When shyspace is next online there, it deletes " +
+                "the workspace with its drafts, saved items and direct messages.",
+        ).assertExists()
+        compose.onNodeWithText("A device that never comes online keeps what it had.").assertExists()
+    }
+
+    @Test
+    fun removingThisPhoneSaysTheWorkspaceGoesFromItAndStaysOnTheOthers() {
+        show(DevicesState(devices = listOf(thisPhone.copy(mayRemove = true, whyNotRemovable = null), laptop), isLoading = false))
+
+        compose.onNodeWithContentDescription("Remove this phone").performClick()
+
+        compose.onNodeWithText(
+            "Once your workspace confirms, shyspace deletes the workspace from this phone, with its drafts, saved items and direct " +
+                "messages. Your other devices keep it.",
+        ).assertExists()
+        compose.onNodeWithText("A device that never comes online", substring = true).assertDoesNotExist()
+    }
+
+    @Test
     fun theRemoveQuestionIsADialogThatBackAndATapBesideItClose() {
         show(DevicesState(devices = listOf(thisPhone, tablet), isLoading = false))
 
