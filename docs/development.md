@@ -103,6 +103,8 @@ cargo test --workspace
 python3 scripts/e2e_mcp.py
 ```
 
+With the settings of a Cloudflare R2 bucket and its read-only key in the environment (`SHY_S3_*` and `SHY_S3_READING_*`, above), the same test runs with write passes. It leaves its workspace's folder in the bucket, so use one you can empty.
+
 ## Capacity probes
 
 `crates/shy-core/src/tests/capacity/` builds large workspaces (years of messages, a newcomer catching up, hours of typing in pages next to chat, many members and the time to merge a commit among them, many files and one at the size limit, a long private channel with junk keys rebuilding, a chain of 2,000 owner ops received and rebuilt, and 2,000 kept behind a key the member lacks, and 2,000 honest rotations, and the size of the admin's commits at 100 and 500 members) and prints how time, disk and bucket requests grow. The bucket is in memory, counts every request and can add a delay to each, as a bucket over the internet would. The probes are slow, so `cargo test` skips them; run one at a time, with temporary files on disk rather than in `/tmp` (RAM on many machines):

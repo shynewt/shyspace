@@ -9,10 +9,13 @@ in the bucket named so the S3 client can't read it.
 Needs a running S3-compatible bucket (see docs/development.md) and a built CLI
 (`cargo build -p shy-cli`). Settings come from the environment:
   SHY_S3_ENDPOINT, SHY_S3_BUCKET, SHY_S3_ACCESS_KEY_ID, SHY_S3_SECRET_ACCESS_KEY
+  SHY_S3_READING_ACCESS_KEY_ID, SHY_S3_READING_SECRET_ACCESS_KEY
+            on Cloudflare R2, a key that only reads: runs with write passes
   SHY_BIN   path to the shy binary (default: target/debug/shy)
   E2E_DIR   working directory (default: .local/e2e, wiped on each run)
 """
 
+import base64
 import datetime
 import hashlib
 import hmac
@@ -38,6 +41,11 @@ LOCAL_BUCKET = {
     "SHY_S3_ACCESS_KEY_ID": "shyadmin",
     "SHY_S3_SECRET_ACCESS_KEY": "shysecret123",
 }
+BUCKET_SECRETS = [secret.encode() for name, secret in {**LOCAL_BUCKET, **os.environ}.items()
+                  if name in ("SHY_S3_SECRET_ACCESS_KEY", "SHY_S3_READING_SECRET_ACCESS_KEY")]
+HAS_PASSES = "SHY_S3_READING_ACCESS_KEY_ID" in os.environ
+INVITE_PREFIX = "shy6_" if HAS_PASSES else "shy5_"
+LINK_PREFIX = "shyl4_" if HAS_PASSES else "shyl3_"
 GOSSIP_SETTLE_SECONDS = 6
 DELIVERY_TIMEOUT_SECONDS = 30
 
@@ -179,6 +187,14 @@ def run_shy(*arguments: str, timeout: int = 120, stdin: str | None = None) -> st
     return finished.stdout
 
 
+def carries_no_bucket_secret(code: str) -> bool:
+    payload = code.split("_", 1)[1]
+    content = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
+    # Readable, so a secret in it would be found.
+    check(b"X-Amz-Signature=" in content, "the code holds links to the bucket")
+    return not any(secret in content for secret in BUCKET_SECRETS)
+
+
 def wait_for_request() -> str:
     """Polls the admin's invite list until the agent's request shows up."""
     deadline = time.time() + DELIVERY_TIMEOUT_SECONDS
@@ -210,7 +226,7 @@ def start_link(environment: dict, voucher_name: str = "admin",
     voucher = subprocess.Popen([SHY, *member_args(voucher_name), "link"], env=environment, stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     code = voucher.stdout.readline().strip()
-    check(code.startswith("shyl3_") and "shysecret123" not in code,
+    check(code.startswith(LINK_PREFIX) and carries_no_bucket_secret(code),
           f"{voucher_name}'s device shows a link code that carries no bucket credentials")
     laptop = subprocess.Popen([SHY, *member_args(new_name), "link-join"], env=environment,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -344,7 +360,7 @@ def main() -> int:
 
     run_shy(*member_args("admin"), "create", "--workspace", "E2E", "--name", "Ada")
     invite = run_shy(*member_args("admin"), "invite", "create", "--label", "e2e agent").strip()
-    check(invite.startswith("shy5_") and "shysecret123" not in invite,
+    check(invite.startswith(INVITE_PREFIX) and carries_no_bucket_secret(invite),
           "admin created a single-use invite that carries no bucket credentials")
 
     members: list[McpMember] = []
