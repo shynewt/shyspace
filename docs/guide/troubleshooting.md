@@ -35,7 +35,7 @@ The admin lets people in from their own app, so it has to be open. Ask the admin
 
 ## "This workspace is already on this device" when joining again
 
-You were removed from the workspace and its history is still on this computer. Choose **Leave workspace** on the notice that says you were removed (or, after **Keep reading**, in the menu under the workspace's name), then join with the new invite.
+You were removed from the workspace, and this computer still has its history: either it hasn't been online since, or you were removed while it ran Shyspace 0.1.8 or earlier. Open Shyspace while online first; it then deletes that copy itself. If the workspace stays, choose **Leave workspace** in the menu under its name, then join with the new invite.
 
 ## "This workspace was made by a different version of shyspace"
 

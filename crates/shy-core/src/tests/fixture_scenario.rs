@@ -70,6 +70,9 @@ pub async fn make_fixture(folder: &Path) -> Result<()> {
         "Bob's background check didn't finish"
     );
 
+    // Last, as a pass that works would unlock it.
+    phone.lock_as_likely_removed()?;
+
     let kit = ada.recovery_kit().await?;
     std::fs::write(folder.join("recovery-kit"), kit.as_bytes())?;
     begin_restoring(&folder.join("ada-restoring"), &kit, &bucket).await?;

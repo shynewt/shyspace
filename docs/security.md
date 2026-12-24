@@ -10,10 +10,10 @@ What shyspace protects, how, and where it falls short. Update this whenever a ch
 | Anyone with the bucket credentials (every member) | delete data, disrupt sync | read or forge content, join without the admin |
 | Anyone holding an invite code | ask to join once, before it expires | get in without the admin's approval, touch anything else in the bucket |
 | Anyone holding a link code | ask to link a device once, before it expires | get anything unless the person taps, on their other device, the number the new device shows; touch anything else in the bucket |
-| A removed member | read what they already had | read anything written after removal |
+| A removed member | read what they already had, if they kept a copy outside the app or never opened it again (the app deletes its copy) | read anything written after removal |
 | A current member | write as themselves | write as someone else, take over others' messages, change membership |
 | A person's linked device | write as that person, from the change that added it on; open the person's private channels and DMs once the person's secrets arrive from another of their devices | write as another person, write before it was added |
-| A removed device (lost or stolen) | read what it already had, and write as its person until the admin commits the removal | read or write anything after that commit, have its late ops count, or come back in with an invite |
+| A removed device (lost or stolen) | read what it already had until it goes online and deletes its copy, and write as its person until the admin commits the removal | read or write anything after that commit, have its late ops count, or come back in with an invite |
 | Someone who copies a member's data directory | nothing, without the device key | read messages, keys or credentials |
 | The relay and discovery servers devices connect through (n0's public ones, `presets::N0` in `transport/gossip.rs`) | see a device's IP address, when it's online, and which members' devices it talks to (by their public ids, which are their identity keys) and how much | read or forge content |
 
@@ -136,6 +136,8 @@ What shyspace protects, how, and where it falls short. Update this whenever a ch
 - A dishonest admin can stall members by committing with a wrong device-map digest, as it can by not committing at all, or by leaving the key out of a commit, after which that member must join again.
 - Someone with the bucket keys can keep a new device waiting to finish its link by emptying its commit slot, as they can deny service in other ways; members put the commit back, and the device's folder stays as it was until it finishes or the link is started again.
 - A removed member's hybrid count is what the admin's device saw. Someone who can forge Ed25519 and write the bucket could keep one of the member's hybrid ops from the admin's device until the removal, behind a forged Ed25519 version of it; the count is then too low, and that op and the member's later hybrid ops count for nothing anywhere.
+- A removed device deletes its copy only once it goes online and follows the admin's commit. A changed app, a copy of the folder with its key, or a device kept offline keeps what it had.
+- Whoever holds the admin's keys can delete every member's copy by removing them, and with it what only that device held (drafts, saved items).
 - A removed device keeps working as its person until the admin's app commits the removal. Ops it wrote that the admin hadn't pulled by then are undone everywhere, even those that reached members live.
 - Members see how many devices a person has and which device wrote each op, and, from device changes, when one was linked or removed: every envelope names its device, and each message carries it, though no screen shows it.
 - A changed admin app can still let a newcomer into a split-off copy of the group by committing twice from one epoch: the members follow one commit, and the newcomer joins through the other, with whatever earlier history the admin chose. That newcomer can't read anything the members write after it joins and can't follow the next commit, so it stalls where people can see it (see *Devices*).

@@ -36,7 +36,9 @@ If your only device is lost, the admin removes you from the workspace and invite
 
 ## What a removed device keeps
 
-A removed device gets nothing new: no new messages, pages or files, and nothing it writes counts any more. It keeps what it had already downloaded, so whoever has it can still read that.
+Nothing in the app. A removed device gets no new messages, pages or files, and nothing it writes counts any more. The next time it's online, Shyspace deletes the workspace from it and says why.
+
+If a lost or stolen device never goes online again, it keeps what it had already downloaded, protected only by the device's own lock. Files saved outside Shyspace stay too.
 
 ## The admin's devices
 

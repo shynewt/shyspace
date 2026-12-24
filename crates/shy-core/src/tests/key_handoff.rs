@@ -348,6 +348,64 @@ async fn a_device_refused_by_the_bucket_and_the_admin_is_likely_removed() {
     assert!(!carol.status().likely_removed, "it tries again once it opens");
 }
 
+/// The bucket and the admin's device refusing it isn't proof, so nothing is
+/// deleted: the workspace is hidden, past restarts, until a pass works.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_likely_removed_device_hides_its_workspace_until_a_pass_works() {
+    let provider = Provider::new();
+    let (root, admin, bob, carol) = carol_removed_while_away(&provider).await;
+    assert!(!carol.status().locked);
+    carol
+        .recover_storage_key(&Peers::new(&carol, &[&admin, &bob]))
+        .await
+        .unwrap();
+    assert!(carol.status().locked);
+    assert!(!carol.is_to_be_erased().unwrap());
+    drop(carol);
+    let open = async || {
+        Workspace::open_with(
+            &data_dir(&root.path().join("carol")),
+            provider.connector(),
+            Networking::Offline,
+        )
+        .await
+        .unwrap()
+    };
+
+    let carol = open().await;
+    assert!(carol.status().locked, "hidden at the next start too");
+    carol.sync().await;
+    assert!(carol.status().locked, "the key is still refused");
+    drop(carol);
+
+    provider.allow_key(FIRST_KEY);
+    let carol = open().await;
+    carol.sync().await;
+    assert!(carol.status().removed, "it reads its removal now");
+    assert!(carol.is_to_be_erased().unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_hidden_by_mistake_sees_its_workspace_again_once_a_pass_works() {
+    let provider = Provider::new();
+    let (root, _admin, _bob, carol) = admin_bob_carol(&provider).await;
+    carol.mark_likely_removed();
+    drop(carol);
+
+    let carol = Workspace::open_with(
+        &data_dir(&root.path().join("carol")),
+        provider.connector(),
+        Networking::Offline,
+    )
+    .await
+    .unwrap();
+    assert!(carol.status().locked);
+    carol.sync().await;
+
+    assert!(!carol.status().locked, "{:?}", carol.status());
+    assert!(!carol.status().removed);
+}
+
 /// A device that never followed its removal can't tell whether it went
 /// alone or with its person, so it never says it went alone.
 #[tokio::test(flavor = "multi_thread")]

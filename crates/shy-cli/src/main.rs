@@ -1,6 +1,7 @@
 mod agents;
 mod devices;
 mod mcp;
+mod removal;
 mod skill;
 
 use std::{io::IsTerminal, path::PathBuf};
@@ -223,7 +224,7 @@ async fn main() -> Result<()> {
             );
         }
         Command::Link => {
-            let workspace = Workspace::open(&data, Networking::Offline).await?;
+            let workspace = removal::open(&data, Networking::Offline).await?;
             devices::link(&workspace).await?;
         }
         Command::LinkJoin { cancel: true, .. } => devices::cancel_link_join(data).await?,
@@ -235,19 +236,19 @@ async fn main() -> Result<()> {
             .await?;
         }
         Command::Devices { command } => {
-            let workspace = Workspace::open(&data, Networking::Offline).await?;
+            let workspace = removal::open(&data, Networking::Offline).await?;
             devices::run(&workspace, command).await?;
         }
         Command::Invite(command) => {
-            let workspace = Workspace::open(&data, Networking::Offline).await?;
+            let workspace = removal::open(&data, Networking::Offline).await?;
             run_invite_command(&workspace, command).await?;
         }
         Command::Storage(command) => {
-            let workspace = Workspace::open(&data, Networking::Offline).await?;
+            let workspace = removal::open(&data, Networking::Offline).await?;
             run_storage_command(&workspace, command).await?;
         }
         Command::RecoveryKit => {
-            let workspace = Workspace::open(&data, Networking::Offline).await?;
+            let workspace = removal::open(&data, Networking::Offline).await?;
             println!("{}", workspace.recovery_kit().await?.as_str());
             eprintln!("Keep this secret: it restores the admin role and holds the bucket credentials.");
         }
@@ -279,8 +280,14 @@ async fn main() -> Result<()> {
             if !Workspace::exists(&data.path) {
                 bail!("no workspace in {}; run `shy join` first", data.path.display());
             }
-            let workspace = Workspace::open(&data, Networking::Online).await?;
-            mcp::serve(workspace).await?;
+            let workspace = removal::open(&data, Networking::Online).await?;
+            mcp::serve(workspace.clone()).await?;
+            if let Err(removed) = removal::ensure_still_in(&data, workspace).await {
+                eprintln!("Error: {removed:#}");
+                // A read of standard input still waiting for the agent would
+                // keep the runtime from ending.
+                std::process::exit(1);
+            }
         }
     }
     Ok(())

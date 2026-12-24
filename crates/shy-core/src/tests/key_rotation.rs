@@ -66,6 +66,12 @@ impl Provider {
         self.rules.lock().unwrap().refused.insert(key.to_owned());
     }
 
+    /// Undoes [`Self::delete_key`], as if the refusals had been the
+    /// provider's mistake.
+    pub fn allow_key(&self, key: &str) {
+        self.rules.lock().unwrap().refused.remove(key);
+    }
+
     pub fn cut_off(&self, key: &str) {
         self.rules.lock().unwrap().unreachable.insert(key.to_owned());
     }

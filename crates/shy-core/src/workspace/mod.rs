@@ -5,6 +5,7 @@ mod alert_actions;
 pub(crate) mod device_linking;
 mod drafts;
 mod enrollment;
+mod erasing;
 mod files;
 mod huddle_ring;
 mod huddles;

@@ -36,6 +36,7 @@ const MIGRATIONS: &[&str] = &[
     FILES_IN_MESSAGE_ORDER,
     NOTICE_SEEN,
     SHOWN_ALERTS,
+    ERASED_ON_REMOVAL,
 ];
 
 /// The schema each release shipped: its version, how many steps it had,
@@ -48,6 +49,11 @@ pub(crate) const RELEASED_SCHEMAS: &[(&str, usize, &str)] = &[(
     16,
     "4c7d0ff2aeec3c21319c73fc30bf752c0624da9ecd02d97efac64a169025bb9f",
 )];
+
+/// Two meta values, no table: whether a removal deletes this copy, and
+/// whether it's hidden as likely removed. An older version would show a
+/// hidden workspace, so it refuses the store.
+const ERASED_ON_REMOVAL: &str = "";
 
 /// Each message's files in log order, so a reader ranks only that
 /// message's first few. Files outside a message stay out, so a page's are

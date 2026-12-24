@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 use anyhow::{Context, Result};
 use rmcp::{
@@ -566,10 +566,27 @@ fn profile_summary(details: &ProfileDetails) -> String {
     }
 }
 
+/// Serves until the agent disconnects, or the admin removes this member.
 pub async fn serve(workspace: Workspace) -> Result<()> {
-    let service = ShyTools::new(workspace.clone()).serve(stdio()).await?;
-    service.waiting().await?;
+    let changes = workspace.subscribe();
+    let serving = async {
+        let service = ShyTools::new(workspace.clone()).serve(stdio()).await?;
+        service.waiting().await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {
+        served = serving => served?,
+        () = until_removed(&workspace, changes) => {}
+    }
     workspace.shutdown().await
+}
+
+async fn until_removed(workspace: &Workspace, mut changes: Receiver<Change>) {
+    while !workspace.status().removed {
+        if let Err(RecvError::Closed) = changes.recv().await {
+            return;
+        }
+    }
 }
 
 #[cfg(test)]

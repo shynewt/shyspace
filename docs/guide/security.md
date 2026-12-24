@@ -21,7 +21,7 @@ Your computer keeps its copy encrypted too. The key is in your system's keychain
 | The storage provider | Who writes, how much and when, and the name someone types when asking to join ([#276](https://github.com/shynewt/shyspace/issues/276)) | What anyone writes |
 | Anyone with the bucket's keys (every member) | The same as the provider | What anyone writes, though they can delete data the bucket doesn't keep |
 | Someone who saw an invite code | Nothing. They can only ask to join, and the admin decides | Anything in the workspace |
-| A removed member | What they had already synced | Anything written after they left |
+| A removed member | What they saved outside the app, or have on a device that never goes online again | Anything written after they left |
 | The relay and discovery servers devices connect through (run by n0, the makers of iroh) | A device's IP address, when it's online, and which members' devices it talks to (by their public IDs) and how much | Anything you write |
 | GitHub, where updates are published | When the app checks for an update, and from which IP address | Anything in your workspace |
 

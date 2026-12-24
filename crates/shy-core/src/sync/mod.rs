@@ -113,6 +113,9 @@ pub struct SyncStatus {
     /// it as not a member: most likely it was removed while away.
     /// It stopped syncing until the workspace opens again.
     pub likely_removed: bool,
+    /// The workspace is hidden here since this device was `likely_removed`,
+    /// also after a restart, until a pass works again.
+    pub locked: bool,
     /// A teammate's newer version sent a change this one can't read, and
     /// their later changes wait for it until this app is updated; or the
     /// admin's newer version made a commit this one can't follow.
@@ -399,7 +402,7 @@ impl Workspace {
         status
     }
 
-    fn status_lock(&self) -> std::sync::MutexGuard<'_, SyncStatus> {
+    pub(crate) fn status_lock(&self) -> std::sync::MutexGuard<'_, SyncStatus> {
         self.inner
             .status
             .lock()
@@ -493,6 +496,9 @@ impl Workspace {
             let mut status = self.status_lock();
             status.likely_removed = true;
             status.error = Some(KEY_REFUSED_BY_ADMIN.to_owned());
+        }
+        if let Err(error) = self.lock_as_likely_removed() {
+            warn!("the workspace won't stay hidden after a restart: {error:#}");
         }
         self.close_net();
     }
@@ -710,6 +716,11 @@ impl Workspace {
                 Ok(KeyState::LikelyRemoved) => errors.insert(0, anyhow::anyhow!(KEY_REFUSED_BY_ADMIN)),
                 Err(error) => errors.push(error),
             }
+        }
+        if errors.is_empty()
+            && let Err(error) = self.unlock()
+        {
+            errors.push(error);
         }
         if errors.is_empty() {
             match now_ms() {

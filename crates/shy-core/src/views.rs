@@ -446,6 +446,17 @@ pub struct WorkspaceItem {
     pub is_reading: bool,
 }
 
+/// What stays of a workspace deleted from this device because the admin
+/// removed it, until the person dismisses it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct RemovalNote {
+    pub workspace_id: String,
+    pub name: String,
+    /// The person is still in on their other devices.
+    pub is_only_this_device: bool,
+}
+
 /// The theme and accent the admin chose for everyone; `None` is the app's
 /// default. Names are checked, not interpreted: an app shows a name it
 /// doesn't know as its default.

@@ -314,6 +314,25 @@ def link_a_device() -> None:
     run_shy(*member_args("admin"), "devices", "remove", laptop_id)
     run_shy(*member_args("admin"), "devices")
     check(laptop_id not in run_shy(*member_args("admin"), "devices"), "the admin removed the laptop")
+    a_removed_device_keeps_nothing(environment)
+
+
+def a_removed_device_keeps_nothing(environment: dict[str, str]) -> None:
+    """The laptop, away while the admin removed it, comes back as an agent's
+    server: it follows the removal, stops serving and deletes its copy."""
+    serving = subprocess.Popen([SHY, *member_args("laptop"), "mcp"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.PIPE, text=True, env=environment)
+    try:
+        serving.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "shyspace-e2e", "version": "1"}}}) + "\n")
+        serving.stdin.flush()
+        ended = serving.wait(timeout=DELIVERY_TIMEOUT_SECONDS)
+        check(ended != 0 and "the admin removed this member" in serving.stderr.read(), "the removed laptop says it was removed")
+    finally:
+        if serving.poll() is None:
+            serving.kill()
+    check(not (WORK_DIR / "laptop").exists() and not (WORK_DIR / "laptop.key").exists(),
+          "the removed laptop's copy and its key are gone")
 
 
 def main() -> int:

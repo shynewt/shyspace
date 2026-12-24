@@ -11,6 +11,7 @@
 //! (`sync::Cadence`), so idle workspaces cost few requests.
 
 mod linking;
+mod removal;
 
 pub use linking::{LinkPutAside, LinkStop, ResumedLinkStep};
 
@@ -395,6 +396,23 @@ impl Workspaces {
             stored_id.as_deref() == Some(workspace_id),
             "no such workspace here"
         );
+        self.close(workspace_id).await;
+        {
+            // While the folder is locked, nothing can open it; without its
+            // workspace.json, nothing will after.
+            let _lock = self.wait_until_closed(&data).await?;
+            self.update_settings(|settings| settings.leaving.push(workspace_id.to_owned()))?;
+            data.delete_marker()?;
+        }
+        if stop_after == LeaveStep::MarkerDeleted {
+            return Ok(());
+        }
+        self.finish_leaving().await
+    }
+
+    /// Closes one workspace, without waiting long for its last upload. It
+    /// stays on this device: `open_all` opens it again.
+    pub async fn close(&self, workspace_id: &str) {
         let closing = {
             let mut open = self.open_lock();
             let index = open
@@ -403,27 +421,14 @@ impl Workspaces {
             index.map(|index| open.remove(index))
         };
         if let Some(workspace) = closing {
-            // Leaving drops what wasn't uploaded anyway, so it doesn't wait long.
             match tokio::time::timeout(CLOSING_WAIT, workspace.shutdown()).await {
                 Ok(Ok(())) => {}
-                Ok(Err(error)) => tracing::warn!("leaving a workspace with changes not uploaded: {error:#}"),
-                Err(_) => tracing::warn!("leaving a workspace whose upload didn't finish in time"),
+                Ok(Err(error)) => tracing::warn!("closing a workspace with changes not uploaded: {error:#}"),
+                Err(_) => tracing::warn!("closing a workspace whose upload didn't finish in time"),
             }
             workspace.stop_background();
         }
         self.pace();
-        {
-            // While the folder is locked, nothing can open it; without its
-            // workspace.json, nothing will after.
-            let _lock = self.wait_until_closed(&data).await?;
-            self.update_settings(|settings| settings.leaving.push(workspace_id.to_owned()))?;
-            let marker = data.path.join(crate::config::CONFIG_FILE);
-            std::fs::remove_file(&marker).with_context(|| format!("deleting {}", marker.display()))?;
-        }
-        if stop_after == LeaveStep::MarkerDeleted {
-            return Ok(());
-        }
-        self.finish_leaving().await
     }
 
     /// Finishes every leave that started deleting: the folder, then the
@@ -438,7 +443,7 @@ impl Workspaces {
                 WorkspaceConfig::peek(&data.path)?.is_some_and(|(stored_id, _)| stored_id != workspace_id);
             let finished = match is_someone_elses {
                 true => Ok(()),
-                false => self.delete_folder_and_key(&data).await,
+                false => data.delete().await,
             };
             match finished {
                 Ok(()) => self.update_settings(|settings| {
@@ -541,20 +546,6 @@ impl Workspaces {
         Ok(Some(workspace_id))
     }
 
-    /// Deletes a folder (off the async threads: it may be large), then the
-    /// device key it was locked with.
-    async fn delete_folder_and_key(&self, data: &DataDir) -> Result<()> {
-        let path = data.path.clone();
-        let deleted = tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(&path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(anyhow::Error::new(error).context(format!("deleting {}", path.display()))),
-        })
-        .await?;
-        deleted?;
-        data.keys.forget(&data.path).await
-    }
-
     /// A folder for a new workspace, refused if this device already has it,
     /// or is still deleting it.
     fn prepare_folder(&self, workspace_id: &str) -> Result<DataDir> {
@@ -621,6 +612,12 @@ impl Workspaces {
                 Err(error) => opened.failed.push((workspace_id, error)),
             }
         }
+        if self.erase_removed().await? {
+            opened
+                .workspaces
+                .retain(|workspace| self.find(workspace.workspace_id()).is_some());
+        }
+        self.forget_notes_of_open_workspaces()?;
         self.pace();
         Ok(opened)
     }

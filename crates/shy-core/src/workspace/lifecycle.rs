@@ -634,6 +634,10 @@ impl Workspace {
         state.recover_staged_commit()?;
         state.record_epoch(&config)?;
         let is_removed = mode == WorkspaceMode::Member && !state.mls.has_this_device()?;
+        if mode == WorkspaceMode::Member && !is_removed {
+            super::erasing::note_it_erases_on_removal(&state.store)?;
+        }
+        let is_locked = super::erasing::is_locked(&state.store)?;
         let (incoming_sender, incoming) = mpsc::channel(INCOMING_QUEUE);
         let options: WorkspaceOptions = options.into();
         // A linking device has no endpoint: it may talk to nobody yet, and a
@@ -699,6 +703,7 @@ impl Workspace {
                 recovery_lock: tokio::sync::Mutex::new(()),
                 status: Mutex::new(SyncStatus {
                     removed: is_removed,
+                    locked: is_locked,
                     ..SyncStatus::default()
                 }),
                 refetched_gaps: Mutex::new(std::collections::HashSet::new()),

@@ -8,7 +8,7 @@ use std::{path::PathBuf, sync::Mutex};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::huddle::media::DeviceChoice;
+use crate::{huddle::media::DeviceChoice, views::RemovalNote};
 
 /// This device's choices about its workspaces.
 #[derive(Default, Serialize, Deserialize)]
@@ -27,6 +27,10 @@ pub(crate) struct DeviceSettings {
     /// finished from here.
     #[serde(default)]
     pub(crate) leaving: Vec<String>,
+    /// The workspaces deleted here because the admin removed this device,
+    /// until the person has read so.
+    #[serde(default)]
+    pub(crate) removal_notes: Vec<RemovalNote>,
     /// The single folder of earlier versions was moved (or there was none),
     /// so start-up needn't look for it again.
     #[serde(default)]
