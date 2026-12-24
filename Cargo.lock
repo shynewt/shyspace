@@ -9555,6 +9555,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shy-core",
+ "tempfile",
  "tokio",
  "tracing-subscriber",
 ]

@@ -22,7 +22,7 @@ impl Workspaces {
         let mut has_erased = false;
         for workspace in self.open_workspaces() {
             if workspace.is_to_be_erased()? {
-                self.erase(workspace, stop_after).await?;
+                self.erase(workspace).await?;
                 has_erased = true;
             }
         }
@@ -34,7 +34,7 @@ impl Workspaces {
 
     /// Recorded before anything is deleted, so a crash at any point after
     /// can't bring the workspace back.
-    async fn erase(&self, workspace: Workspace, stop_after: LeaveStep) -> Result<()> {
+    async fn erase(&self, workspace: Workspace) -> Result<()> {
         let workspace_id = workspace.workspace_id().to_owned();
         let note = RemovalNote {
             workspace_id: workspace_id.clone(),
@@ -52,19 +52,7 @@ impl Workspaces {
             }
         })?;
         self.close(&workspace_id).await;
-        let data = self.folder(&workspace_id)?;
-        data.delete_marker()?;
-        if stop_after == LeaveStep::MarkerDeleted {
-            return Ok(());
-        }
-        // A screen that still holds it doesn't keep it here: where files in
-        // use can't be deleted (Windows), the next start finishes.
-        if let Err(error) = self.wait_until_closed(&data).await {
-            tracing::warn!(
-                "deleting a workspace the admin removed this device from, still in use: {error:#}"
-            );
-        }
-        Ok(())
+        self.folder(&workspace_id)?.delete_marker()
     }
 
     /// Closes one workspace as `close` does, then waits until nothing holds
@@ -72,7 +60,7 @@ impl Workspaces {
     pub async fn close_to_reopen(&self, workspace_id: &str) -> Result<()> {
         let data = self.folder(workspace_id)?;
         self.close(workspace_id).await;
-        self.wait_until_closed(&data).await.map(drop)
+        data.lock_once_closed().await.map(drop)
     }
 
     /// Closes an open workspace and opens it again, since one that looks

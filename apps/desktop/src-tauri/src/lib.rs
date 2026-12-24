@@ -292,6 +292,7 @@ async fn leave_workspace(
         let _opening = state.opening.lock().await;
         state.workspaces.leave(&workspace_id).await
     };
+    alerts::forget_pictures(&app);
     if let Err(error) = left {
         // It may have closed before failing, so the shown one may differ.
         emit_workspaces_changed(&app);
@@ -1183,6 +1184,7 @@ pub fn run() {
             });
             window::create_main_window(app.handle())?;
             alerts::follow_clicks(app.handle())?;
+            alerts::forget_pictures(app.handle());
             app.manage(tray::HasTray::default());
             app.manage(tray::Attention::default());
             tray::install_at_start(app.handle());

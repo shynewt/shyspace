@@ -6,6 +6,7 @@
 
 use std::{
     collections::VecDeque,
+    path::{Path, PathBuf},
     sync::{
         Mutex, PoisonError,
         atomic::{AtomicI32, Ordering},
@@ -220,17 +221,38 @@ const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 /// member in the app's cache folder. Returns its path.
 fn save_picture(app: &AppHandle, picture: &AlertPicture) -> Result<String, String> {
     let file_name = picture_file_name(picture)?;
-    let folder = app
-        .path()
-        .app_cache_dir()
-        .map_err(|error| format!("finding the cache folder: {error}"))?
-        .join("alert-pictures");
+    let folder = pictures_folder(app)?;
     std::fs::create_dir_all(&folder).map_err(|error| format!("making {}: {error}", folder.display()))?;
     let path = folder.join(file_name);
     std::fs::write(&path, &picture.png).map_err(|error| format!("writing {}: {error}", path.display()))?;
     path.into_os_string()
         .into_string()
         .map_err(|_| "the cache folder's path isn't valid text".into())
+}
+
+fn pictures_folder(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_cache_dir()
+        .map(|cache| cache.join("alert-pictures"))
+        .map_err(|error| format!("finding the cache folder: {error}"))
+}
+
+/// Deletes the pictures alerts showed: they outlive the workspaces they came
+/// from. The next alert saves its own again.
+pub(crate) fn forget_pictures(app: &AppHandle) {
+    let forgotten = pictures_folder(app).and_then(|folder| {
+        delete_folder(&folder).map_err(|error| format!("deleting {}: {error}", folder.display()))
+    });
+    if let Err(error) = forgotten {
+        tracing::warn!("couldn't delete the pictures alerts showed: {error}");
+    }
+}
+
+fn delete_folder(folder: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(folder) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
 }
 
 /// The file `picture` is saved as, once it checks out: a small PNG named for
@@ -265,6 +287,18 @@ mod tests {
             r#"&lt;a href="https://evil.example"&gt;click&lt;/a&gt; &amp; &lt;b&gt;more&lt;/b&gt;"#
         );
         assert_eq!(escaped_for_markup("plain words"), "plain words");
+    }
+
+    #[test]
+    fn pictures_go_and_there_may_be_none() {
+        let folder = std::env::temp_dir().join(format!("shyspace-pictures-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("ab.png"), PNG_SIGNATURE).unwrap();
+
+        delete_folder(&folder).unwrap();
+
+        assert!(!folder.exists());
+        delete_folder(&folder).unwrap();
     }
 
     #[test]

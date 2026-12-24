@@ -35,10 +35,10 @@ pub use device_linking::{CheckAfterRestart, CheckOnNewDevice, DeviceLinking, Lin
 pub use enrollment::{DeviceEnrollment, DeviceLink, DeviceRequest};
 pub use files::{FileSource, NewFile};
 pub use huddles::Via;
+pub(crate) use lifecycle::{CLOSING_WAIT, MLS_FILE, STORE_FILE};
 #[cfg(test)]
 pub(crate) use lifecycle::{CUT_SHORT_CLEARINGS, CUT_SHORT_CREATES, CUT_SHORT_JOINS};
 pub use lifecycle::{DataDir, JoinCancel};
-pub(crate) use lifecycle::{MLS_FILE, STORE_FILE};
 pub use linking::{LinkCheckShown, LinkCodeRanOut, LinkKeptUnfinished, NewDeviceRefused};
 pub use presence::Heartbeat;
 #[cfg(test)]

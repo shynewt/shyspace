@@ -49,6 +49,11 @@ const SIGNER_META: &str = "mls_signer_public";
 /// the next start rather than being undone.
 const PENDING_PROFILE_META: &str = "pending_profile";
 const LOCK_FILE: &str = "shyspace.lock";
+/// How long to wait for a closed workspace's tasks to let go of it.
+#[cfg(not(test))]
+pub(crate) const CLOSING_WAIT: Duration = Duration::from_secs(10);
+#[cfg(test)]
+pub(crate) const CLOSING_WAIT: Duration = Duration::from_millis(500);
 const ANSWER_POLL: Duration = Duration::from_secs(2);
 /// What the network hands the workspace, waiting to be taken in.
 pub(super) const INCOMING_QUEUE: usize = 1024;
@@ -141,19 +146,20 @@ impl DataDir {
         self.keys.forget(&self.path).await?;
         // Last, so whoever cleared still held it until here.
         remove_if_there(&self.path.join(LOCK_FILE))?;
-        match std::fs::remove_dir(&self.path) {
-            // Someone keeps other files there, which stay.
-            Err(error)
-                if !matches!(
-                    error.kind(),
-                    std::io::ErrorKind::DirectoryNotEmpty | std::io::ErrorKind::NotFound
-                ) =>
-            {
-                return Err(anyhow::Error::new(error).context(format!("deleting {}", self.path.display())));
-            }
-            _ => {}
-        }
+        self.remove_if_empty();
         Ok(())
+    }
+
+    /// Deletes the folder, unless someone keeps other files there. It may
+    /// not be one to delete, as a mount point or a link to one isn't: then
+    /// it stays, and it holds nothing of ours by now.
+    pub(super) fn remove_if_empty(&self) {
+        use std::io::ErrorKind::{DirectoryNotEmpty, NotFound};
+        if let Err(error) = std::fs::remove_dir(&self.path)
+            && !matches!(error.kind(), DirectoryNotEmpty | NotFound)
+        {
+            warn!("leaving the empty folder {}: {error}", self.path.display());
+        }
     }
 
     /// Deletes a store a linking device read from, settings first, so a
@@ -232,7 +238,7 @@ impl DataDir {
         cleared
     }
 
-    fn is_marked(&self) -> Result<bool> {
+    pub(super) fn is_marked(&self) -> Result<bool> {
         self.path
             .join(crate::config::CONFIG_FILE)
             .try_exists()
@@ -248,6 +254,7 @@ impl DataDir {
     }
 
     pub(super) async fn open_local(&self) -> Result<Local> {
+        self.ensure_not_half_deleted()?;
         let lock = self.lock()?;
         // A new key for a folder that already has its database would make
         // that data unreadable for good, so only a new folder gets one.
@@ -291,6 +298,20 @@ impl DataDir {
             }
             Err(std::fs::TryLockError::Error(error)) => {
                 Err(error).with_context(|| format!("locking {}", path.display()))
+            }
+        }
+    }
+
+    /// The folder's lock, once a closing workspace's tasks let go of it.
+    pub(crate) async fn lock_once_closed(&self) -> Result<std::fs::File> {
+        let started = tokio::time::Instant::now();
+        loop {
+            match self.lock() {
+                Ok(lock) => return Ok(lock),
+                Err(error) if started.elapsed() >= CLOSING_WAIT => {
+                    return Err(error.context("the workspace is still open; close it first"));
+                }
+                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
             }
         }
     }
@@ -1082,7 +1103,7 @@ pub(super) struct PendingProfile {
     is_bot: bool,
 }
 
-fn remove_if_there(path: &Path) -> Result<()> {
+pub(super) fn remove_if_there(path: &Path) -> Result<()> {
     match std::fs::remove_file(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
             Err(anyhow::Error::new(error).context(format!("deleting {}", path.display())))

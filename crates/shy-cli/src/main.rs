@@ -168,6 +168,8 @@ async fn main() -> Result<()> {
         None => KeyStorage::Keychain,
     };
     let data = DataDir::new(path, keys);
+    // A removal's delete that was cut short.
+    data.finish_deleting().await?;
     match cli.command {
         Command::Create {
             workspace,
@@ -281,9 +283,9 @@ async fn main() -> Result<()> {
                 bail!("no workspace in {}; run `shy join` first", data.path.display());
             }
             let workspace = removal::open(&data, Networking::Online).await?;
-            mcp::serve(workspace.clone()).await?;
-            if let Err(removed) = removal::ensure_still_in(&data, workspace).await {
-                eprintln!("Error: {removed:#}");
+            let ended = mcp::serve(workspace.clone()).await;
+            if let Err(error) = removal::after_serving(&data, workspace, ended).await {
+                eprintln!("Error: {error:#}");
                 // A read of standard input still waiting for the agent would
                 // keep the runtime from ending.
                 std::process::exit(1);

@@ -5,8 +5,9 @@ use std::path::PathBuf;
 
 use super::support::*;
 use crate::{
-    Networking, Profile, Workspace,
+    DataDir, Networking, Profile, Workspace,
     transport::bucket::Bucket,
+    workspace::{FileSource, NewFile},
     workspaces::{DeviceKeys, LeaveStep, Workspaces},
 };
 
@@ -134,6 +135,137 @@ async fn an_erase_cut_short_keeps_its_note_and_finishes_at_the_next_start() {
 
     assert!(bobs.is_erased());
     assert_eq!(app.removal_notes().unwrap().len(), 1);
+}
+
+/// Bob's data, which the first `delete` can't finish as a folder in it is
+/// closed to it.
+#[cfg(unix)]
+async fn half_delete(data: &DataDir) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let stuck = data.path.join("file-cache");
+    std::fs::create_dir_all(stuck.join("inside")).unwrap();
+    std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(data.delete().await.is_err());
+    assert!(data.finish_deleting().await.is_err());
+    std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o755)).unwrap();
+    stuck
+}
+
+/// The command line has no list of what it is leaving, so the folder itself
+/// says it is being deleted, until nothing else is left.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn a_folder_half_deleted_says_so_until_it_is_gone() {
+    let (root, _bucket, _admin, bob) = admin_and_bob().await;
+    drop(bob);
+    let data = data_dir(&root.path().join("bob"));
+    let key = data.path.with_extension("key");
+    assert!(key.exists());
+    assert!(!data.finish_deleting().await.unwrap(), "nothing to finish");
+    assert!(Workspace::exists(&data.path) && key.exists());
+    half_delete(&data).await;
+    assert!(!Workspace::exists(&data.path));
+
+    let too_early = data.safety_code().await.unwrap_err();
+    assert!(
+        format!("{too_early:#}").contains("still being deleted"),
+        "a key made now would be deleted with the rest: {too_early:#}"
+    );
+    let another_shy = data.lock().unwrap();
+    assert!(data.finish_deleting().await.is_err(), "it is finishing it");
+    drop(another_shy);
+    assert!(data.finish_deleting().await.unwrap());
+    assert!(!data.path.exists() && !key.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn a_workspace_made_since_isnt_deleted_for_the_note_of_the_last_one() {
+    let (root, _bucket, _admin, bob) = admin_and_bob().await;
+    drop(bob);
+    let data = data_dir(&root.path().join("bob"));
+    let marker = std::fs::read(data.path.join("workspace.json")).unwrap();
+    let left = half_delete(&data).await;
+
+    std::fs::write(data.path.join("workspace.json"), marker).unwrap();
+
+    assert!(!data.finish_deleting().await.unwrap());
+    assert!(Workspace::exists(&data.path) && left.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_says_something_is_being_deleted_deletes_nothing() {
+    let (root, _bucket, _admin, bob) = admin_and_bob().await;
+    drop(bob);
+    let data = data_dir(&root.path().join("bob"));
+    std::fs::write(data.path.join("deleting"), "my list").unwrap();
+
+    assert!(!data.finish_deleting().await.unwrap());
+
+    assert!(Workspace::exists(&data.path));
+}
+
+/// A mount point or a link to a folder can't be removed like one, which
+/// mustn't leave it half deleted for good.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn a_folder_that_cant_be_removed_itself_is_free_to_use_again() {
+    let (root, _bucket, _admin, bob) = admin_and_bob().await;
+    drop(bob);
+    let folder = data_dir(&root.path().join("bob"));
+    let link = root.path().join("link");
+    std::os::unix::fs::symlink(&folder.path, &link).unwrap();
+    let data = DataDir::new(link, folder.keys);
+
+    data.delete().await.unwrap();
+
+    assert_eq!(std::fs::read_dir(&data.path).unwrap().count(), 0);
+    assert!(!data.finish_deleting().await.unwrap());
+    data.safety_code().await.unwrap();
+}
+
+/// The app's own folder goes with whatever the system left in it: a restore
+/// needs an empty one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_erased_leaves_no_folder_in_the_app() {
+    let bobs = BobsApp::new().await;
+    let app = bobs.start().await;
+    std::fs::write(bobs.folder().join(".DS_Store"), "icons").unwrap();
+    bobs.remove_bob().await;
+    app.selected().unwrap().sync().await;
+
+    assert!(app.erase_removed().await.unwrap());
+
+    assert!(bobs.is_erased());
+}
+
+/// `shy --dir` takes any folder, which may hold someone's own files too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_deleted_leaves_only_what_isnt_its_own() {
+    let (root, _bucket, _admin, bob) = admin_and_bob().await;
+    let general = channel_id(&bob, "general");
+    let plan = NewFile {
+        name: "plan.txt".into(),
+        media_type: "text/plain".into(),
+        source: FileSource::Bytes(b"the plan".to_vec()),
+    };
+    bob.send_files(&general, "", None, vec![plan]).await.unwrap();
+    bob.set_profile_picture(Some(b"\x89PNG\r\n\x1a\n".to_vec()))
+        .await
+        .unwrap();
+    drop(bob);
+    let data = data_dir(&root.path().join("bob"));
+    std::fs::write(data.path.join("notes.txt"), "mine").unwrap();
+
+    data.delete().await.unwrap();
+
+    let left: Vec<_> = std::fs::read_dir(&data.path)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["notes.txt"]);
+    assert!(!data.path.with_extension("key").exists());
 }
 
 /// One that looks removed asks again only when it opens.

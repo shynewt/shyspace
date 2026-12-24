@@ -26,6 +26,8 @@ use crate::{
     views::{Change, FileInfo, member_id},
 };
 
+pub(super) const FILE_CACHE: &str = "file-cache";
+pub(super) const PICTURE_CACHE: &str = "picture-cache";
 const FILE_CACHE_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 const UPLOAD_ATTEMPTS: u32 = 3;
 /// Files opened whole in memory (to show them) stay at most this large.
@@ -72,14 +74,14 @@ impl FileSource {
 impl Workspace {
     fn file_cache(&self) -> BlobCache {
         BlobCache::limited(
-            self.inner.data.path.join("file-cache"),
+            self.inner.data.path.join(FILE_CACHE),
             FILE_CACHE_LIMIT,
             self.inner.file_cache_size.clone(),
         )
     }
 
     fn picture_cache(&self) -> BlobCache {
-        BlobCache::new(self.inner.data.path.join("picture-cache"))
+        BlobCache::new(self.inner.data.path.join(PICTURE_CACHE))
     }
 
     /// Uploads each file, then sends one message carrying them, with `text`

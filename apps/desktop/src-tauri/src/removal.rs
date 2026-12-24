@@ -114,6 +114,9 @@ pub(crate) async fn erase_removed(app: &AppHandle) {
         let _opening = state.opening.lock().await;
         state.workspaces.erase_removed().await
     };
+    if !matches!(erased, Ok(false)) {
+        crate::alerts::forget_pictures(app);
+    }
     match erased {
         Ok(false) => return,
         Ok(true) => {}

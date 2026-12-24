@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use tokio::sync::broadcast::{Receiver, error::RecvError};
+use tokio::sync::broadcast::error::RecvError;
 
 use anyhow::{Context, Result};
 use rmcp::{
@@ -20,6 +20,8 @@ use shy_core::{
     profile::ProfileDetails,
     views::{Change, Channel, ChannelKind, Message, NotifyLevel, PresenceState},
 };
+
+use crate::removal;
 
 type ToolResult = Result<String, String>;
 
@@ -566,7 +568,7 @@ fn profile_summary(details: &ProfileDetails) -> String {
     }
 }
 
-/// Serves until the agent disconnects, or the admin removes this member.
+/// Serves until the agent disconnects, or this member is out of the workspace.
 pub async fn serve(workspace: Workspace) -> Result<()> {
     let changes = workspace.subscribe();
     let serving = async {
@@ -576,17 +578,9 @@ pub async fn serve(workspace: Workspace) -> Result<()> {
     };
     tokio::select! {
         served = serving => served?,
-        () = until_removed(&workspace, changes) => {}
+        () = removal::until_removed(&workspace, changes) => {}
     }
     workspace.shutdown().await
-}
-
-async fn until_removed(workspace: &Workspace, mut changes: Receiver<Change>) {
-    while !workspace.status().removed {
-        if let Err(RecvError::Closed) = changes.recv().await {
-            return;
-        }
-    }
 }
 
 #[cfg(test)]

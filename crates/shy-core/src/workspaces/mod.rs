@@ -21,7 +21,6 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -36,6 +35,7 @@ use crate::{
     sync::Cadence,
     transport::bucket::{Connector, s3_connector},
     views::{DueReminder, WorkspaceHuddle, WorkspaceItem, WorkspaceRing},
+    workspace::CLOSING_WAIT,
 };
 
 const FOLDERS: &str = "workspaces";
@@ -43,11 +43,6 @@ const SETTINGS_FILE: &str = "workspaces.json";
 const MAX_ID_LENGTH: usize = 64;
 /// How many of the most recently used workspaces check the bucket at full pace.
 pub const LIVE_WORKSPACES: usize = 5;
-/// How long leaving waits for a closed workspace's tasks to let go of it.
-#[cfg(not(test))]
-const CLOSING_WAIT: Duration = Duration::from_secs(10);
-#[cfg(test)]
-const CLOSING_WAIT: Duration = Duration::from_millis(500);
 
 /// Where device keys live.
 #[derive(Clone)]
@@ -400,7 +395,7 @@ impl Workspaces {
         {
             // While the folder is locked, nothing can open it; without its
             // workspace.json, nothing will after.
-            let _lock = self.wait_until_closed(&data).await?;
+            let _lock = data.lock_once_closed().await?;
             self.update_settings(|settings| settings.leaving.push(workspace_id.to_owned()))?;
             data.delete_marker()?;
         }
@@ -443,7 +438,7 @@ impl Workspaces {
                 WorkspaceConfig::peek(&data.path)?.is_some_and(|(stored_id, _)| stored_id != workspace_id);
             let finished = match is_someone_elses {
                 true => Ok(()),
-                false => data.delete().await,
+                false => self.delete_copy(&data).await,
             };
             match finished {
                 Ok(()) => self.update_settings(|settings| {
@@ -464,17 +459,18 @@ impl Workspaces {
         first_failure.map_or(Ok(()), Err)
     }
 
-    /// The folder's lock, once a closing workspace's tasks let go of it.
-    async fn wait_until_closed(&self, data: &DataDir) -> Result<std::fs::File> {
-        let started = tokio::time::Instant::now();
-        loop {
-            match data.lock() {
-                Ok(lock) => return Ok(lock),
-                Err(error) if started.elapsed() >= CLOSING_WAIT => {
-                    return Err(error.context("the workspace is still open; close it first"));
-                }
-                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+    /// The app's own folder goes whole, with whatever the system left in it;
+    /// one somebody picked keeps their files.
+    async fn delete_copy(&self, data: &DataDir) -> Result<()> {
+        data.delete().await?;
+        if let Layout::OneFolder(_) = self.layout {
+            return Ok(());
+        }
+        match std::fs::remove_dir_all(&data.path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                Err(error).with_context(|| format!("deleting {}", data.path.display()))
             }
+            _ => Ok(()),
         }
     }
 
