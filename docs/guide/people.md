@@ -37,7 +37,7 @@ They can't read anything written after: new messages and pages use keys they nev
 
 Shyspace can only delete its own copy. Files they saved elsewhere, screenshots, and a device that never goes online again keep what they have.
 
-A removed person still holds the bucket's keys, so Shyspace then asks you to make new ones. Follow [Change the storage key](storage/change-the-key.md).
+On Cloudflare R2 with separate keys, there's nothing more to do. With any other provider, a removed person still holds the bucket's key, so Shyspace then asks you to make a new one. Follow [Change the storage key](storage/change-the-key.md). If you're on R2 with one shared key, choose **Set up** when it asks, and you won't have to change keys after a removal again.
 
 ## Leave a workspace
 

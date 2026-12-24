@@ -47,7 +47,7 @@ In Shyspace, create the workspace as in [Get started](../get-started.md#3-create
 - **Endpoint:** `https://` followed by the bucket's endpoint, for example `https://s3.eu-central-003.backblazeb2.com`
 - **Bucket:** the bucket's name
 - **Region:** the middle of the endpoint, for example `eu-central-003`
-- **Access key:** the key's ID, and **Secret key:** its secret
+- **Access key ID:** the key's ID, and **Secret access key:** its secret
 
 ## 4. Test the connection first
 

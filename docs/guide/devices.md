@@ -30,7 +30,7 @@ Two limits:
 
 Remove it from another of your devices, as above. If it's your first device, ask the admin: they can remove any one of your devices, your first included, from the devices button next to your name in **Workspace settings › Members**. You carry on with the devices you still have.
 
-After any removal the admin is asked to [change the storage key](storage/change-the-key.md). Until then, the removed device still holds the keys to the bucket.
+If everyone shares one storage key, the admin is then asked to [change it](storage/change-the-key.md), since the removed device still holds it. If each device has its own access, the admin only has to when the removed device was one of theirs.
 
 If your only device is lost, the admin removes you from the workspace and invites you again. See [Recovery kit](recovery-kit.md#if-a-member-loses-a-device).
 

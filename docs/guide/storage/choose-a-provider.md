@@ -5,21 +5,23 @@ summary: Where to keep your workspace's encrypted copy, what each provider prote
 
 Shyspace keeps an encrypted copy of your workspace in one storage bucket, so members who were offline can catch up. The provider stores only sealed data: it sees who writes, how much and when, but not what.
 
-Any provider that speaks S3 will work. Where they differ is in protecting your history from the bucket's own keys. Every member's app holds those keys, so with the wrong setup any member could delete the workspace's history for good.
+Any provider that speaks S3 will work. Where they differ is in how much damage the bucket's keys can do. On Cloudflare R2, each device can write only its own files. Everywhere else, every member's app holds one shared key, so with the wrong setup any member could delete the workspace's history for good.
 
 ## Our recommendation
 
-Use Scaleway. It's a French company with data centres only in the EU, it charges nothing for requests, and it can keep old versions of your data with a key that can't delete them.
+Use Cloudflare R2. It's the only one where a member can't touch anyone else's files, and where removing someone takes their access away without you making a new key. It's also the quickest to set up.
+
+If your data has to stay with a European company, use Scaleway. You'll share one key, and change it after each removal.
 
 ## Compared
 
-| Provider | Company | Your history | 100 GB a month |
-|---|---|---|---|
-| [Scaleway](scaleway.md) | ✅ French, EU only | ✅ Kept; the key can't delete it | ✅ €1.60, no request fees |
-| [Cloudflare R2](cloudflare-r2.md) | 🟡 American, EU option | 🟡 Messages locked; deleted files gone at once | 🟡 $1.50, plus requests |
-| [Backblaze B2](backblaze-b2.md) | ❌ American, shares data with advertising networks | 🟡 Kept, but B2 may not work with Shyspace | ✅ $0.70, no request fees |
-| [AWS S3](aws-s3.md) | 🟡 American, EU regions | ✅ Kept; the key can't delete it | 🟡 $2.45, plus requests and downloads |
-| [MinIO](minio.md) | 🟡 Your own server, no longer maintained | ✅ Kept; the key can't delete it | ✅ Your own hardware |
+| Provider | Access | Company | Your history | 100 GB a month |
+|---|---|---|---|---|
+| [Cloudflare R2](cloudflare-r2.md) | ✅ Its own for each device | 🟡 American, EU option | 🟡 Messages locked; deleted files gone at once | 🟡 $1.50, plus requests |
+| [Scaleway](scaleway.md) | 🟡 One shared key | ✅ French, EU only | ✅ Kept; the key can't delete it | ✅ €1.60, no request fees |
+| [Backblaze B2](backblaze-b2.md) | 🟡 One shared key | ❌ American, shares data with advertising networks | 🟡 Kept, but B2 may not work with Shyspace | ✅ $0.70, no request fees |
+| [AWS S3](aws-s3.md) | 🟡 One shared key | 🟡 American, EU regions | ✅ Kept; the key can't delete it | 🟡 $2.45, plus requests and downloads |
+| [MinIO](minio.md) | 🟡 One shared key | 🟡 Your own server, no longer maintained | ✅ Kept; the key can't delete it | ✅ Your own hardware |
 
 Prices are the providers' list prices in November 2026, rounded, before tax, for their standard storage in an EU region. Messages take little space; shared files are what make the bill grow.
 
@@ -27,9 +29,9 @@ Shyspace also makes many small requests to the bucket. We haven't yet measured w
 
 ## Each provider in short
 
-Scaleway fits most teams. Stopping its key from deleting old versions takes a bucket policy, which needs some care.
+Cloudflare R2 fits most teams. It has the strongest lock for your messages and charges nothing for downloads. It can't keep old versions, though, so a deleted or replaced file is gone straight away, and you'd need to back up shared files another way.
 
-Cloudflare R2 has the strongest lock for your messages and charges nothing for downloads. It can't keep old versions, though, so a deleted or replaced file is gone straight away, and you'd need to back up shared files another way.
+Scaleway keeps old versions and its data centres are all in the EU. Stopping its key from deleting old versions takes a bucket policy, which needs some care.
 
 Backblaze B2 is the cheapest and always keeps old versions, but we don't recommend it. Its [privacy notice](https://www.backblaze.com/company/policy/privacy) says it shares identifiers with advertising networks, and its documentation doesn't list create-only writes, which Shyspace needs.
 

@@ -56,7 +56,7 @@ In Shyspace, create the workspace as in [Get started](../get-started.md#3-create
 - **Endpoint:** `https://s3.<region>.amazonaws.com`, for example `https://s3.eu-central-1.amazonaws.com`
 - **Bucket:** the bucket's name
 - **Region:** for example `eu-central-1`
-- **Access key** and **Secret key:** from step 2
+- **Access key ID** and **Secret access key:** from step 2
 
 ## 4. Let deleted files go after 30 days
 

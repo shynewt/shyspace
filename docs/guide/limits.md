@@ -15,8 +15,10 @@ summary: What Shyspace can't do yet, so you know before your team relies on it.
 
 ## Storage
 
-- Every member's app holds the bucket's keys, so a member could delete data the bucket doesn't keep. Set the bucket up as your [provider's page](storage/choose-a-provider.md) shows.
-- A removed member keeps the bucket's keys until you [change the storage key](storage/change-the-key.md). The app asks you to after each removal.
+- Only on [Cloudflare R2](storage/cloudflare-r2.md) does each device get its own access. Anywhere else, every member's app holds one shared key, so a member could delete data the bucket doesn't keep, and a removed member keeps the key until you [change it](storage/change-the-key.md). Set the bucket up as your [provider's page](storage/choose-a-provider.md) shows.
+- With its own access for each device, a removed person's app could still change the files that person uploaded, for up to seven days. It can still download the encrypted data, though not read anything new.
+- That access is renewed by the admin's app. If the admin's devices are all off for a week, what others write reaches only people who are online, until one is back.
+- A workspace can't move to another bucket or provider.
 - The storage provider sees who writes, how much and when, and the name someone types when asking to join ([#276](https://github.com/shynewt/shyspace/issues/276)). It can't see what anyone writes.
 
 ## Features

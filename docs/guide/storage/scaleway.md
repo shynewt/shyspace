@@ -81,7 +81,7 @@ In Shyspace, create the workspace as in [Get started](../get-started.md#3-create
 - **Endpoint:** `https://s3.<region>.scw.cloud`, for example `https://s3.fr-par.scw.cloud`
 - **Bucket:** the bucket's name
 - **Region:** `fr-par`, `nl-ams`, `pl-waw` or `it-mil`
-- **Access key** and **Secret key:** from step 2
+- **Access key ID** and **Secret access key:** from step 2
 
 ## 5. Let deleted files go after 30 days
 

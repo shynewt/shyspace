@@ -13,7 +13,7 @@ Shyspace only works on Desktop for now. Android and iOS apps are coming soon. So
 - 64-bit PC with Windows
 - Linux (Ubuntu 24.04, Debian 13, Fedora 40 or newer)
 
-You also need a storage bucket at an S3-compatible provider, such as Scaleway or Cloudflare R2. Shyspace has no server: devices sync with each other directly (p2p), and the bucket keeps an encrypted copy for whoever is offline. If you don't have a bucket yet, [Choose a provider](storage/choose-a-provider.md) helps you pick one and set it up, which takes 15 to 30 minutes.
+You also need a storage bucket. We recommend Cloudflare R2, and any other S3-compatible provider works too. Shyspace has no server: devices sync with each other directly (p2p), and the bucket keeps an encrypted copy for whoever is offline. If you don't have a bucket yet, [Choose a provider](storage/choose-a-provider.md) helps you pick one and set it up, which takes 15 to 30 minutes.
 
 ## 1. Install the app
 
@@ -27,10 +27,10 @@ From then on the app updates itself.
 
 ## 2. Have your bucket's details ready
 
-You need five things from your provider:
-- the endpoint (the address of its storage service, such as `https://s3.fr-par.scw.cloud`)
-- the bucket's name, its region (such as `fr-par`)
-- an access key and that key's secret. 
+You need these from your provider:
+- the endpoint (the address of its storage service, such as `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`)
+- the bucket's name and its region (`auto` on Cloudflare R2)
+- two access keys with their secrets on Cloudflare R2, or one with any other provider
 
 Each provider's page in this guide says where to find them.
 
@@ -39,7 +39,7 @@ Each provider's page in this guide says where to find them.
 1. Open Shyspace. On **Welcome to shyspace**, choose **Create**.
 2. Fill in **Workspace** with your team's name, and **Your name** with the name others will see.
 3. Under **Storage bucket**, paste the **Endpoint**. You can paste your bucket's own address instead: at Scaleway, AWS, Cloudflare R2, Backblaze B2, Hetzner, DigitalOcean or Wasabi, the app then fills in the bucket, region and provider under the field.
-4. Check **Bucket** and **Region**, then paste the **Access key** and **Secret key**.
+4. Check **Bucket** and **Region**, then paste the keys. For Cloudflare R2 there are two: the **Main key**, which stays on your devices, and the **Members' key**, which everyone who joins gets.
 5. Choose **Test connection**. The app writes a small test file to the bucket, reads it back and deletes it. When it shows **The bucket works**, choose **Create workspace**.
 
 If the test fails, the message under it shows the step that failed, followed by your provider's own error. [Troubleshooting](troubleshooting.md#test-connection-fails) lists the usual causes.
@@ -58,7 +58,7 @@ The kit also holds the bucket's keys, so treat it like a password. [Recovery kit
 
 ## 5. Check how well your bucket keeps data
 
-Every member's app holds the bucket's keys, so with the wrong bucket settings any member could delete the workspace's history for good. The app checks for this once a day. To see the latest result, open **Workspace settings** and choose **Storage**; **Check again** runs the check now. It shows one of three results:
+With the wrong bucket settings, someone with a key to the bucket could delete the workspace's history for good. The app checks for this once a day. To see the latest result, open **Workspace settings** and choose **Storage**; **Check again** runs the check now. It shows one of three results:
 
 - **Protected:** the bucket refuses to delete the workspace's data.
 - **Partly protected:** the bucket keeps old versions, so a deletion can be undone. A correct Scaleway, Backblaze, AWS or MinIO setup should show this, because the app can't see what the members' key is allowed to do.

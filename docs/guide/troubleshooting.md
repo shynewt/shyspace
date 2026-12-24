@@ -10,7 +10,7 @@ The message under **Test connection** says which step failed, followed by your s
 - The endpoint is wrong. It's the provider's address without the bucket name, such as `https://s3.fr-par.scw.cloud`; each provider's page gives the exact form.
 - The region doesn't match the bucket. On Cloudflare R2 it's always `auto`.
 - The bucket name has a typo, or the bucket is in a different project or account from the key.
-- The key isn't allowed to use this bucket. At the provider, check that it can read, write, list and delete objects in it.
+- The key isn't allowed to use this bucket. At the provider, check that it can read, write, list and delete objects in it. On Cloudflare R2, check that the main key has **Object Read & Write** and the members' key **Object Read only**, and that they aren't swapped.
 - Part of the secret key is missing. Most providers show it only once, so if in doubt, make a new key.
 
 ## Storage says "Partly protected"
@@ -44,6 +44,10 @@ The workspace on this device was saved in a format this version of Shyspace can'
 1. Make sure Shyspace is up to date, then choose **Try again**.
 2. If it still won't open, choose **Remove from this device**. This deletes the workspace from this device only.
 3. A change of format reaches every device at once, and the recovery kit can't restore the old workspace either. The admin creates a new workspace and invites everyone again. The old history doesn't come along.
+
+## It says "Waiting for the admin's app"
+
+On Cloudflare R2, each device's access lasts seven days and is renewed by the admin's app. If the admin hasn't opened Shyspace for a week, what you write waits on your device and still reaches whoever is online. It all goes up once one of the admin's devices is back.
 
 ## Someone can't sync after a key change
 

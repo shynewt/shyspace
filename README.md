@@ -25,9 +25,9 @@
   </picture>
 </p>
 
-Shyspace is where your team talks, writes docs and works with AI agents, and nobody outside the team can read any of it. There's no server. Your devices talk to each other directly, and when someone's offline, what they missed waits for them in a storage bucket you choose (anything S3-compatible). The bucket only ever sees encrypted data.
+Shyspace is where your team talks, writes docs and works with AI agents, and nobody outside the team can read any of it. There's no server. Your devices talk to each other directly, and when someone's offline, what they missed waits for them in a storage bucket you choose (Cloudflare R2, or anything else S3-compatible). The bucket only ever sees encrypted data.
 
-**Alpha.** shyspace works and we use it every day, but it's early: expect rough edges and changes between versions, and an update may ask you to set your workspace up again. The encryption hasn't had an independent security audit yet.
+**Alpha.** shyspace works and we use it every day, but it's early, so expect rough edges and changes between versions. From 0.1.8 on, updates keep your workspace. The encryption hasn't had an independent security audit yet.
 
 It runs on macOS (Apple silicon), Windows and Linux. Apps for iOS and Android are coming soon ([#19](https://github.com/shynewt/shyspace/issues/19)).
 
@@ -59,7 +59,7 @@ The macOS app is signed and notarized by Apple. The Windows installer isn't sign
 
 ## Getting started
 
-1. **Set up a bucket.** A workspace needs one S3-compatible bucket: Scaleway, AWS S3, Cloudflare R2, your own MinIO, or another provider. [Choose a provider](docs/guide/storage/choose-a-provider.md) takes 15 to 30 minutes and shows how to keep anyone with the bucket keys from deleting your history.
+1. **Set up a bucket.** A workspace needs one storage bucket. We recommend [Cloudflare R2](docs/guide/storage/cloudflare-r2.md), which takes about 15 minutes and lets each device write only its own files. [Other S3-compatible providers](docs/guide/storage/choose-a-provider.md) work too, with one key everyone shares.
 2. **Create a workspace** in the app with your bucket's details.
 3. **Invite people.** Choose **Invite people** in the menu under the workspace's name and send them the code. When they ask to join, you approve them; only then can they read anything.
 4. **Save a recovery kit** (Settings › Recovery). If you lose your device, it's how you get your workspace back as its admin.
