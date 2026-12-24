@@ -80,6 +80,7 @@ async fn life_of_a_workspace(connect: Connector, bucket: &Bucket, timer: &mut Ti
             join_connected(&admin, &root.path().join("bob"), bucket, connect.clone(), "Bob"),
         )
         .await;
+    bob.sync().await;
     let general = channel_id(&admin, "general");
     timer
         .step("40 messages, uploaded one by one (packs at 16 and 32)", async {
@@ -167,7 +168,7 @@ async fn provider_run() {
     let run_prefix = format!("provider-run/{}", hex::encode(rand::random::<[u8; 8]>()));
     let tally = Arc::new(CountingStore::default());
     let connect = real_connector(&settings, &run_prefix, &tally);
-    let bucket = connect("workspace-id", &Login::shared(settings.clone())).unwrap();
+    let bucket = connect(TEST_WORKSPACE_ID, &Login::shared(settings.clone())).unwrap();
 
     let outcome = tokio::spawn(async move {
         let mut timer = Timer {
