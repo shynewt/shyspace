@@ -1,11 +1,11 @@
 import { Bookmark, HardDrive, Inbox as InboxIcon, Search, Send } from "lucide-react";
 import { AnimatePresence } from "motion/react";
 import { useCallback } from "react";
-import { api } from "../../lib/api";
+import { api, type WorkspaceStatus } from "../../lib/api";
 import { shortcutKeys } from "../../lib/shortcuts";
 import { useReadyUpdate } from "../../lib/updates";
 import { useLive } from "../../lib/useLive";
-import type { SyncState } from "../../lib/workspace";
+import { removalOf } from "../../lib/workspace";
 import { Kbd, Logo } from "../../ui";
 import { HuddleBar } from "../huddles/HuddleBar";
 import { useMyHuddle } from "../huddles/HuddleContext";
@@ -23,7 +23,7 @@ import { UpdateCard } from "./UpdatePrompt";
 import { WorkspaceMenu } from "./WorkspaceMenu";
 
 /** The sidebar's content; `ShellLayout` places it, docked or as a drawer. */
-export function Sidebar({ sync, onOpenSearch }: { sync: SyncState | undefined; onOpenSearch: () => void }) {
+export function Sidebar({ status, onOpenSearch }: { status: WorkspaceStatus | undefined; onOpenSearch: () => void }) {
   const { mine, isElsewhere, incoming } = useMyHuddle();
   const readyUpdate = useReadyUpdate();
   return (
@@ -31,8 +31,8 @@ export function Sidebar({ sync, onOpenSearch }: { sync: SyncState | undefined; o
       <div className="flex items-center gap-2.5 pt-4 pr-2.5 pb-3 pl-4">
         <Logo size={26} />
         <div className="min-w-0 flex-1">
-          <WorkspaceMenu removal={sync?.removal ?? null} />
-          <SyncIndicator sync={sync} />
+          <WorkspaceMenu removal={removalOf(status)} />
+          <SyncIndicator status={status} />
         </div>
         <SidebarToggle placement="sidebar" />
       </div>

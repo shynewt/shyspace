@@ -31,6 +31,8 @@ type DialogProps = {
    * select what it wants (like a name without its extension).
    */
   initialFocus?: "first" | "dialog" | RefObject<HTMLElement | null>;
+  /** For a notice that appears unasked, where a click may have been meant for what it covers. */
+  isKeptOnOutsideClick?: boolean;
   children: ReactNode;
 };
 
@@ -53,6 +55,7 @@ export function Dialog({
   returnFocusTo,
   entrance = "pop",
   initialFocus = "first",
+  isKeptOnOutsideClick = false,
   children,
 }: DialogProps) {
   const isInstant = entrance === "instant";
@@ -78,8 +81,9 @@ export function Dialog({
             asChild
             onPointerDownOutside={(event) => {
               // Pressing the window's drag strip moves the window; it isn't a click away from the dialog.
-              if (event.target instanceof Element && event.target.closest("[data-tauri-drag-region]"))
-                event.preventDefault();
+              const isOnDragStrip =
+                event.target instanceof Element && event.target.closest("[data-tauri-drag-region]") !== null;
+              if (isKeptOnOutsideClick || isOnDragStrip) event.preventDefault();
             }}
             onOpenAutoFocus={(event) => {
               opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;

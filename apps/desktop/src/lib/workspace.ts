@@ -1,14 +1,5 @@
 import { createContext, useContext } from "react";
-import {
-  api,
-  type Channel,
-  type LaterItem,
-  type LinkedMessage,
-  type Member,
-  type Page,
-  type Session,
-  type SyncStatus,
-} from "./api";
+import type { Channel, LaterItem, LinkedMessage, Member, Page, Session, SyncStatus, WorkspaceStatus } from "./api";
 import type { SettingsTarget } from "./settings";
 
 export type View =
@@ -27,48 +18,30 @@ export function viewKey(view: View): string {
 }
 
 /**
- * Why this device can't write here: it only reads until the admin's app adds it, or it was removed, or the admin's
- * device turned it away (most likely removed). The core refuses writes in each case.
+ * Why this device can't write here: it only reads until the admin's app adds it, or it was removed. The core refuses
+ * writes in each case.
  */
-export type WriteBlock = "reading" | "removed" | "likely_removed";
+export type WriteBlock = "reading" | "removed";
 
 export function writeBlockOf(session: Session, status: SyncStatus | undefined): WriteBlock | null {
   if (session.is_reading_only) return "reading";
-  if (status?.removed) return "removed";
-  if (status?.likely_removed) return "likely_removed";
-  return null;
-}
-
-type Removal = Extract<WriteBlock, "removed" | "likely_removed">;
-
-export function isRemoval(block: WriteBlock | null): block is Removal {
-  return block === "removed" || block === "likely_removed";
+  return status?.removed ? "removed" : null;
 }
 
 /**
- * Why this device stopped syncing: it followed its own removal, with you still in on your other devices
- * (`device_removed`), or yours, with every device (`you_removed`); or the admin's device turned it away
- * (`likely_removed`).
+ * The removal this device followed and still keeps the workspace after: its own, with you still in on your other
+ * devices (`device_removed`), or yours, with every device (`you_removed`).
  */
-export type DeviceRemoval = "device_removed" | "you_removed" | "likely_removed";
+export type DeviceRemoval = "device_removed" | "you_removed";
 
-/** The sync status and the removal it shows, read in one load, so a reload of one can't land beside the other's last answer. */
-export type SyncState = { status: SyncStatus; removal: DeviceRemoval | null };
-
-export async function loadSyncState(): Promise<SyncState> {
-  const status = await api.status();
-  return { status, removal: await removalShownBy(status) };
-}
-
-async function removalShownBy(status: SyncStatus): Promise<DeviceRemoval | null> {
-  if (status.removed) return (await api.isOnlyThisDeviceRemoved()) ? "device_removed" : "you_removed";
-  return status.likely_removed ? "likely_removed" : null;
+export function removalOf(status: WorkspaceStatus | undefined): DeviceRemoval | null {
+  if (!status?.removed) return null;
+  return status.is_only_this_device_removed ? "device_removed" : "you_removed";
 }
 
 /** The still line a removed device shows where it can't `what` ("post here", "edit pages"). */
-export function removedLine(block: Removal, what: string): string {
-  const why = block === "removed" ? "was removed" : "may have been removed";
-  return `This device ${why} from the workspace, so it can't ${what}.`;
+export function removedLine(what: string): string {
+  return `This device was removed from the workspace, so it can't ${what}.`;
 }
 
 export type WorkspaceContextValue = {

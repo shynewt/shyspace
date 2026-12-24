@@ -2,11 +2,13 @@ import { AnimatePresence, motion } from "motion/react";
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { Onboarding } from "./features/onboarding/Onboarding";
 import { OpenFailed, UnopenedWorkspace } from "./features/shell/OpenFailed";
-import { Shell } from "./features/shell/Shell";
+import { RemovalNotice } from "./features/shell/RemovalNotice";
+import { ShownWorkspace } from "./features/shell/ShownWorkspace";
+import { useRemovalNotes } from "./features/shell/useRemovalNotes";
 import { WorkspacesProvider } from "./features/shell/Workspaces";
 import { api, type Session, type WorkspaceLook } from "./lib/api";
 import { useLook, useTheme } from "./lib/preferences";
-import { errorMessage } from "./lib/toast";
+import { errorMessage, reportError } from "./lib/toast";
 import { useUpdateChecks } from "./lib/updates";
 import { useNoBrowserMenu } from "./lib/useContextMenu";
 import { useInputModality } from "./lib/useInputModality";
@@ -50,6 +52,38 @@ export function App() {
     (session: Session | null) => setPhase(session ? { kind: "ready", session } : { kind: "onboarding" }),
     [],
   );
+  const backTo = useCallback(
+    (session: Session) => {
+      // It may have been hidden meanwhile, and nothing in it may show then, not even at first.
+      api.status(session.workspace_id).then((status) => {
+        showSession(status ? { ...session, is_locked: status.locked } : session);
+      }, reportError);
+    },
+    [showSession],
+  );
+
+  const { notes, unread, dismiss } = useRemovalNotes(phase.kind !== "loading" && phase.kind !== "failed");
+  const heldSessionId = "session" in phase ? phase.session.workspace_id : null;
+  const deletedId = notes.find((note) => note.workspace_id === heldSessionId)?.workspace_id ?? null;
+  // The workspace behind this screen was deleted: go on with the next one, or start over once none is left.
+  useEffect(() => {
+    if (deletedId === null) return;
+    let isCurrent = true;
+    api.session().then(
+      (next) => {
+        if (!isCurrent) return;
+        setPhase((current) => {
+          if (!next) return { kind: "onboarding" };
+          return "session" in current ? { ...current, session: next } : current;
+        });
+      },
+      (error: unknown) => isCurrent && setPhase({ kind: "failed", reason: errorMessage(error) }),
+    );
+    return () => {
+      isCurrent = false;
+    };
+  }, [deletedId]);
+
   const shown = phase.kind === "ready" || phase.kind === "unopened" ? phase.session : null;
   const addWorkspace = useCallback(() => {
     if (shown) setPhase({ kind: "adding", session: shown });
@@ -117,7 +151,7 @@ export function App() {
             {phase.kind === "adding" && (
               <Onboarding
                 onReady={showSession}
-                onCancel={() => setPhase({ kind: "ready", session: phase.session })}
+                onCancel={() => backTo(phase.session)}
                 cancelLabel={`Back to ${phase.session.workspace_name}`}
               />
             )}
@@ -126,13 +160,20 @@ export function App() {
                 key={phase.workspaceId}
                 workspaceId={phase.workspaceId}
                 backTo={phase.session.workspace_name}
-                onBack={() => setPhase({ kind: "ready", session: phase.session })}
+                onBack={() => backTo(phase.session)}
               />
             )}
-            {phase.kind === "ready" && <Shell key={phase.session.workspace_id} session={phase.session} />}
+            {phase.kind === "ready" && <ShownWorkspace key={phase.session.workspace_id} session={phase.session} />}
           </WorkspacesProvider>
         )}
       </AnimatePresence>
+      {unread.length > 0 && (
+        <RemovalNotice
+          key={unread[0].workspace_id}
+          note={unread[0]}
+          onDismiss={() => dismiss(unread[0].workspace_id)}
+        />
+      )}
       <Toasts />
     </>
   );

@@ -119,6 +119,8 @@ test("the admin can remove a member after confirming", async ({ page }) => {
 
   await settings.getByRole("button", { name: "Remove Grace" }).click();
   const confirm = page.getByRole("dialog", { name: "Remove Grace from Acme?" });
+  await expect(confirm).toContainText("The next time their app is online, it deletes its copy of the workspace");
+  await expect(confirm).toContainText("A device that never comes online keeps what it had.");
   await confirm.getByRole("button", { name: "Remove", exact: true }).click();
 
   await expect(confirm).toBeHidden();

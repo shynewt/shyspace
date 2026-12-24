@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use super::support::*;
 use crate::{
-    Networking, Workspace,
+    Networking, Profile, Workspace,
     transport::bucket::Bucket,
     workspaces::{DeviceKeys, LeaveStep, Workspaces},
 };
@@ -46,12 +46,16 @@ impl BobsApp {
         self.root.path().join("app/workspaces").join(TEST_WORKSPACE_ID)
     }
 
-    async fn start(&self) -> Workspaces {
-        let app = Workspaces::with_connector(
+    fn app(&self) -> Workspaces {
+        Workspaces::with_connector(
             self.root.path().join("app"),
             DeviceKeys::Files(self.root.path().join("keys")),
             connector(&self.bucket),
-        );
+        )
+    }
+
+    async fn start(&self) -> Workspaces {
+        let app = self.app();
         let opened = app.open_all(|| Networking::Offline.into()).await.unwrap();
         assert!(opened.failed.is_empty(), "{:?}", opened.failed);
         app
@@ -167,6 +171,92 @@ async fn a_workspace_still_held_isnt_reopened_until_its_let_go() {
     drop(held);
     app.open_all(|| Networking::Offline.into()).await.unwrap();
     assert!(app.selected().is_some());
+}
+
+/// What couldn't be deleted at a start mustn't keep the other workspaces
+/// from opening; the next start deletes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_erase_that_fails_at_a_start_still_opens_the_other_workspaces() {
+    let bobs = BobsApp::new().await;
+    let app = bobs.start().await;
+    let bob = Profile {
+        name: "Bob",
+        is_bot: false,
+    };
+    let own = app
+        .create("Own", bob, test_bucket_config(), Networking::Offline)
+        .await
+        .unwrap()
+        .workspace_id()
+        .to_owned();
+    bobs.remove_bob().await;
+    app.find(TEST_WORKSPACE_ID).unwrap().sync().await;
+    drop(app);
+    let blocker = bobs.root.path().join("app/workspaces.json.partial");
+    std::fs::create_dir(&blocker).unwrap();
+
+    let app = bobs.app();
+    let opened = app.open_all(|| Networking::Offline.into()).await.unwrap();
+
+    assert!(
+        opened
+            .workspaces
+            .iter()
+            .any(|workspace| workspace.workspace_id() == own)
+    );
+    assert!(app.erase_removed().await.is_err(), "the app can ask why");
+    assert!(bobs.folder().exists());
+    drop((opened, app));
+    std::fs::remove_dir(&blocker).unwrap();
+    bobs.start().await;
+    assert!(bobs.is_erased());
+}
+
+/// Checking again whether it was removed means opening it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_closed_to_reopen_opens_again_at_once() {
+    let bobs = BobsApp::new().await;
+    let app = bobs.start().await;
+    app.go_online().await.unwrap();
+
+    app.close_to_reopen(TEST_WORKSPACE_ID).await.unwrap();
+    assert!(app.find(TEST_WORKSPACE_ID).is_none());
+    let opened = app.open_all(|| Networking::Offline.into()).await.unwrap();
+
+    assert!(opened.failed.is_empty(), "{:?}", opened.failed);
+    assert!(app.find(TEST_WORKSPACE_ID).is_some());
+}
+
+/// A device that only looks removed shows nothing of the workspace, outside
+/// its screens either, and gets it all back once a pass works.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hidden_workspace_holds_back_its_alerts_reminders_and_counts() {
+    let bobs = BobsApp::new().await;
+    let app = bobs.start().await;
+    let bob = app.selected().unwrap();
+    let general = channel_id(&bobs.admin, "general");
+    let bob_link = format!("[@Bob](shy://member/{}) look", bobs.bob_id);
+    let mention = bobs.admin.send_message(&general, &bob_link, None).unwrap();
+    bobs.admin.sync().await;
+    bob.sync().await;
+    let now = crate::ops::now_ms().unwrap();
+    bob.save_for_later(&mention, Some(now - 1_000)).unwrap();
+    assert!(bob.badge().unwrap().unread);
+
+    bob.lock_as_likely_removed().unwrap();
+
+    let badge = bob.badge().unwrap();
+    assert_eq!((badge.unread, badge.mentions, badge.attention), (false, 0, 0));
+    assert!(!app.may_notify(TEST_WORKSPACE_ID).unwrap());
+    assert!(app.take_due_reminders().unwrap().is_empty());
+    assert_eq!(app.next_reminder_ms().unwrap(), None);
+
+    bob.sync().await;
+
+    assert!(!bob.status().locked);
+    assert!(bob.badge().unwrap().unread);
+    assert!(app.may_notify(TEST_WORKSPACE_ID).unwrap());
+    assert_eq!(app.take_due_reminders().unwrap().len(), 1, "still due");
 }
 
 /// A device removed under 0.1.8 was told it keeps what it had.

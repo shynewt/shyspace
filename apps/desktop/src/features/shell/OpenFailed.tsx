@@ -1,12 +1,10 @@
-import { motion } from "motion/react";
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { api, type Change, type StoreVersion } from "../../lib/api";
 import { errorMessage, reportError } from "../../lib/toast";
 import { restartToUpdate, useReadyUpdate, useRestartState } from "../../lib/updates";
-import { useFocusOnMount } from "../../lib/useFocusOnMount";
 import { useLive } from "../../lib/useLive";
-import { Button, ConfirmDialog, FormError, Logo, tweens } from "../../ui";
-import { WorkspaceRail } from "./WorkspaceRail";
+import { Button, ConfirmDialog, FormError, Logo } from "../../ui";
+import { RailScreen } from "./RailScreen";
 import { useWorkspaces } from "./Workspaces";
 
 const isWorkspacesChange = (change: Change) => change.kind === "workspaces";
@@ -95,8 +93,6 @@ export function UnopenedWorkspace({
   const { workspaces, failures, retryOpening, leave } = useWorkspaces();
   const [isRetrying, setRetrying] = useState(false);
   const [retryFailure, setRetryFailure] = useState<string | null>(null);
-  const screen = useRef<HTMLDivElement>(null);
-  useFocusOnMount(screen);
   const workspace = workspaces.find((candidate) => candidate.workspace_id === workspaceId);
   const failure = failures.get(workspaceId);
   const isGone = workspaces.length > 0 && !workspace;
@@ -116,35 +112,25 @@ export function UnopenedWorkspace({
   };
 
   return (
-    <div className="flex h-full bg-bg">
-      <WorkspaceRail shownRemoval={null} />
-      <motion.div
-        ref={screen}
-        tabIndex={-1}
-        className="min-w-0 flex-1 bg-surface outline-none"
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={tweens.base}
-      >
-        {workspace && failure && (
-          <WontOpen
-            name={workspace.name}
-            reason={retryFailure ?? failure.reason}
-            storeVersion={failure.store_version}
-            onRetry={retry}
-            isRetrying={isRetrying}
-            onRemove={async () => {
-              await leave(workspaceId);
-              onBack();
-            }}
-          >
-            <Button variant="ghost" onClick={onBack}>
-              Back to {backTo}
-            </Button>
-          </WontOpen>
-        )}
-      </motion.div>
-    </div>
+    <RailScreen>
+      {workspace && failure && (
+        <WontOpen
+          name={workspace.name}
+          reason={retryFailure ?? failure.reason}
+          storeVersion={failure.store_version}
+          onRetry={retry}
+          isRetrying={isRetrying}
+          onRemove={async () => {
+            await leave(workspaceId);
+            onBack();
+          }}
+        >
+          <Button variant="ghost" onClick={onBack}>
+            Back to {backTo}
+          </Button>
+        </WontOpen>
+      )}
+    </RailScreen>
   );
 }
 

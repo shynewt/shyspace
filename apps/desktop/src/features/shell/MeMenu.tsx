@@ -4,7 +4,7 @@ import { api, type Member } from "../../lib/api";
 import { displayName, formatStatusEnd, presenceLabel } from "../../lib/people";
 import { reportError, showToast } from "../../lib/toast";
 import { useLive } from "../../lib/useLive";
-import { isRemoval, useWorkspace } from "../../lib/workspace";
+import { useWorkspace } from "../../lib/workspace";
 import { Menu, type MenuItem } from "../../ui";
 import { MemberAvatar } from "../members/MemberAvatar";
 import { StorageAttentionSign, useStorageNeedsAttention } from "../settings/StorageProtection";
@@ -30,7 +30,7 @@ export function MeMenu() {
       onSelect: () => openSettings({ section: "storage" }),
     });
   }
-  const canChangeStatus = !isRemoval(writeBlock);
+  const canChangeStatus = writeBlock !== "removed";
   if (canChangeStatus) {
     items.push({
       label: me.status ? "Edit status" : "Set status",

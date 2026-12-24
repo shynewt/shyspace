@@ -101,6 +101,35 @@ async fn a_call_doesnt_ring_someone_already_in_a_huddle() {
     assert_eq!(bob.media.rings_started(), 0);
 }
 
+/// A device that only looks removed hides the workspace, so there is no
+/// screen to answer on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hidden_workspace_stops_ringing_and_doesnt_ring_again() {
+    let (_root, [ada, bob, carol]) = three_members().await;
+    let with_ada = dm_between(&ada, &bob).await;
+    let with_carol = dm_between(&carol, &bob).await;
+    call(&ada, &bob, &with_ada);
+    assert_eq!(bob.media.rings_playing(), 1);
+
+    bob.workspace.mark_likely_removed();
+    assert_eq!(bob.media.rings_playing(), 0);
+
+    call(&carol, &bob, &with_carol);
+    assert_eq!(bob.media.rings_started(), 1);
+}
+
+/// Nothing on screen would say its microphone is still open.
+#[tokio::test(flavor = "multi_thread")]
+async fn hiding_a_workspace_leaves_its_huddle() {
+    let (_root, [ada, _bob, _carol]) = three_members().await;
+    let general = channel_id(&ada.workspace, "general");
+    ada.workspace.join_huddle(&general, false).unwrap();
+
+    ada.workspace.mark_likely_removed();
+
+    assert!(ada.workspace.my_huddle().is_none());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_muted_dm_doesnt_ring() {
     let (_root, [ada, bob, _carol]) = three_members().await;

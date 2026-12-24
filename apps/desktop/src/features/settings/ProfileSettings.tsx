@@ -6,7 +6,7 @@ import type { SettingsTarget } from "../../lib/settings";
 import { showToast } from "../../lib/toast";
 import { useFormAction } from "../../lib/useFormAction";
 import { useLive } from "../../lib/useLive";
-import { isRemoval, removedLine, useWorkspace } from "../../lib/workspace";
+import { removedLine, useWorkspace } from "../../lib/workspace";
 import { Button, Field, FormError, Input, StatusLine, TextArea } from "../../ui";
 import { PictureField } from "./PictureField";
 import { ProfileCompletion } from "./ProfileCompletion";
@@ -77,7 +77,7 @@ export function ProfileSettings({ target }: { target: SettingsTarget }) {
     showToast("Your profile is updated for everyone.");
   });
 
-  if (isRemoval(writeBlock)) return <StatusLine>{removedLine(writeBlock, "change your profile")}</StatusLine>;
+  if (writeBlock === "removed") return <StatusLine>{removedLine("change your profile")}</StatusLine>;
   if (!draft || !saved) return null;
   const details = draft.details;
   const problems = CHECKED_FIELDS.filter((field) => problemOf(field, details) !== null);

@@ -4,7 +4,7 @@ import { api, type Channel, type DeviceInfo, type Management, type Member } from
 import { distinctName } from "../../lib/people";
 import { reportError } from "../../lib/toast";
 import { useLive } from "../../lib/useLive";
-import { isRemoval, removedLine, useWorkspace } from "../../lib/workspace";
+import { removedLine, useWorkspace } from "../../lib/workspace";
 import { Badge, Button, ConfirmDialog, Dialog, IconButton, Menu, RelativeTime, Spinner, StatusLine } from "../../ui";
 import { yourDeviceName } from "../devices/names";
 import { MemberRows } from "../members/MemberList";
@@ -63,7 +63,7 @@ function PrivateMembers({ channel, onLeft }: { channel: Channel; onLeft: () => v
   const invited = new Set(inChannel.invited);
   const members = everyone.filter((member) => ids.has(member.id));
   const isOwner = inChannel.is_owner && channel.is_member;
-  const isStopped = isRemoval(writeBlock);
+  const isStopped = writeBlock === "removed";
   const management = isOwner && !isStopped ? inChannel.management : null;
   const canManage = management?.kind === "here";
   const isAlone = inChannel.members.length <= 1;
@@ -123,7 +123,7 @@ function PrivateMembers({ channel, onLeft }: { channel: Channel; onLeft: () => v
         </p>
       )}
       {management && management.kind !== "here" && <ManagementLine management={management} devices={devices} />}
-      {isRemoval(writeBlock) && <StatusLine>{removedLine(writeBlock, "change who's in this channel")}</StatusLine>}
+      {writeBlock === "removed" && <StatusLine>{removedLine("change who's in this channel")}</StatusLine>}
       {channel.is_member && !isStopped && (
         <div className="flex items-center justify-between gap-2">
           {!isOwner || isAlone ? (

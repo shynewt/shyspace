@@ -20,7 +20,7 @@ export function RemoveMemberButton({ member }: { member: Member }) {
         open={isConfirming}
         onOpenChange={setConfirming}
         title={`Remove ${name} from ${session.workspace_name}?`}
-        description="They keep what they already synced, but can't read anything new: new messages and pages use keys they never get. This can't be undone."
+        description="They can't read anything new. The next time their app is online, it deletes its copy of the workspace, with their drafts, saved items and direct messages. A device that never comes online keeps what it had. This can't be undone."
         confirmLabel="Remove"
         onConfirm={async () => {
           await api.removeMember(member.id);

@@ -23,6 +23,15 @@ export function forgetLastView(): void {
   }
 }
 
+/** Forgets where you were in a workspace that's gone from this device. */
+export function forgetLastViewOf(workspaceId: string): void {
+  try {
+    localStorage.removeItem(KEY_PREFIX + workspaceId);
+  } catch (error) {
+    reportError(error);
+  }
+}
+
 /** The last view `me` saved in `workspaceId`, or null if there's none or it can't be read. */
 export function readLastView(workspaceId: string, me: string): LastView | null {
   // Unreadable storage only means opening at the first channel.

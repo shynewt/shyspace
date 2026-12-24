@@ -9,9 +9,7 @@
 use anyhow::{Context, Result};
 
 use super::{DataDir, Workspace};
-#[cfg(any(test, feature = "memory-bucket"))]
-use crate::views::Change;
-use crate::{config::CONFIG_FILE, storage::Store};
+use crate::{config::CONFIG_FILE, storage::Store, views::Change};
 
 /// Set on a device that is in: once removed, its copy is deleted. A device
 /// removed before versions did this was told it keeps what it had, and does.
@@ -61,18 +59,27 @@ impl Workspace {
         Ok(self.status().removed && self.state().store.meta(ERASES_ON_REMOVAL_META)?.is_some())
     }
 
+    /// Hidden here, so nothing of it may show anywhere: no alerts, reminders,
+    /// counts or rings either.
+    pub(crate) fn is_locked(&self) -> bool {
+        self.status_lock().locked
+    }
+
     /// Hides the workspace here, past restarts, until a pass works again.
     pub(crate) fn lock_as_likely_removed(&self) -> Result<()> {
         self.status_lock().locked = true;
+        // Its counts go with it.
+        self.emit(Change::Channels);
         self.state().store.set_meta(LOCKED_META, b"")
     }
 
     pub(crate) fn unlock(&self) -> Result<()> {
-        if !self.status().locked {
+        if !self.is_locked() {
             return Ok(());
         }
         self.state().store.delete_meta(LOCKED_META)?;
         self.status_lock().locked = false;
+        self.emit(Change::Channels);
         Ok(())
     }
 

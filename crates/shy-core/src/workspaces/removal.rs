@@ -67,14 +67,21 @@ impl Workspaces {
         Ok(())
     }
 
+    /// Closes one workspace as `close` does, then waits until nothing holds
+    /// its folder, so `open_all` can open it again at once.
+    pub async fn close_to_reopen(&self, workspace_id: &str) -> Result<()> {
+        let data = self.folder(workspace_id)?;
+        self.close(workspace_id).await;
+        self.wait_until_closed(&data).await.map(drop)
+    }
+
     /// Closes an open workspace and opens it again, since one that looks
     /// removed asks its bucket and the admin's device anew only when it
     /// opens. Fails while something still holds it; it stays closed then,
     /// and `open_all` opens it.
     pub async fn reopen(&self, workspace_id: &str, options: impl Fn() -> WorkspaceOptions) -> Result<Opened> {
         ensure!(self.find(workspace_id).is_some(), "that workspace isn't open");
-        self.close(workspace_id).await;
-        drop(self.wait_until_closed(&self.folder(workspace_id)?).await?);
+        self.close_to_reopen(workspace_id).await?;
         self.open_all(options).await
     }
 

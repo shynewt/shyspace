@@ -82,10 +82,18 @@ function removeDevice(owner: DeviceOwner, id: string, withLinked: boolean): Prom
   return withLinked ? api.removeMyDeviceAndItsLinks(id) : api.removeMyDevice(id);
 }
 
+const DELETES_ITS_COPY =
+  "The next time it's online, it deletes its copy of the workspace. If it never comes online, it keeps what it had.";
+
 function removalDescription(owner: DeviceOwner, device: DeviceInfo): string {
-  if (owner.kind === "member") return `It stops getting messages and can't send as ${owner.name}.`;
+  if (owner.kind === "member") {
+    return `It stops getting messages and can't send as ${owner.name}. ${DELETES_ITS_COPY}`;
+  }
   if (device.is_linking) return "It isn't added yet. Removing it stops the link.";
-  return "Once your workspace confirms, it stops getting messages and can't send as you.";
+  if (device.is_this_device) {
+    return "Once your workspace confirms, shyspace deletes the workspace from this device. Your other devices keep it.";
+  }
+  return `Once your workspace confirms, it stops getting messages and can't send as you. ${DELETES_ITS_COPY}`;
 }
 
 function removedToast(owner: DeviceOwner, device: DeviceInfo): string {

@@ -25,6 +25,8 @@ export type WorkspacesContext = {
   setSession: (session: Session | null) => void;
   /** Sends `change` as coming from `workspaceId` (null for the app itself). */
   emitFrom: (workspaceId: string | null, change: Change) => void;
+  /** Whether `workspaceId` is hidden, since this device may have been removed: nothing of it shows. */
+  isLocked: (workspaceId: string) => boolean;
   /** The shown workspace's own badge, counted from the fake's messages as the core counts it. */
   shownBadge: () => Omit<WorkspaceBadge, "workspace_id">;
 };
@@ -116,7 +118,29 @@ export class FakeWorkspaces {
   /** Whether the core would hold back a notification from `workspaceId`. */
   isSilenced(workspaceId: string): boolean {
     const isPaused = this.pausedUntil !== null && this.pausedUntil > Date.now();
-    return isPaused || Boolean(this.items().find((item) => item.workspace_id === workspaceId)?.is_muted);
+    const isMuted = Boolean(this.items().find((item) => item.workspace_id === workspaceId)?.is_muted);
+    return isPaused || isMuted || this.context.isLocked(workspaceId);
+  }
+
+  /** The workspaces open on this device. */
+  open(): WorkspaceItem[] {
+    return this.items().filter((item) => !this.failures.has(item.workspace_id));
+  }
+
+  /** Takes a workspace off this device; the next open one is selected if it was the selected one. */
+  drop(id: string): void {
+    this.items().splice(this.items().indexOf(this.item(id)), 1);
+    this.badges.delete(id);
+    this.failures.delete(id);
+    if (this.context.session()?.workspace_id !== id) return;
+    if (this.open().length > 0) this.selectAnother(id);
+    else this.context.setSession(null);
+  }
+
+  /** Has the commands act on another open workspace than `id`, if there is one. */
+  selectAnother(id: string): void {
+    const other = this.open().find((item) => item.workspace_id !== id);
+    if (other) this.select(other.workspace_id);
   }
 
   // ---- The command surface ----------------------------------------------
@@ -131,9 +155,7 @@ export class FakeWorkspaces {
       case "workspace_badges":
         return this.items().map((item) => ({
           workspace_id: item.workspace_id,
-          ...(item.workspace_id === this.context.session()?.workspace_id
-            ? this.context.shownBadge()
-            : (this.badges.get(item.workspace_id) ?? { unread: false, mentions: 0, attention: 0 })),
+          ...this.badgeOf(item.workspace_id),
         }));
       case "select_workspace":
         return this.select(requireString(args, "workspaceId"));
@@ -180,6 +202,12 @@ export class FakeWorkspaces {
       default:
         return NOT_WORKSPACES;
     }
+  }
+
+  private badgeOf(id: string): Omit<WorkspaceBadge, "workspace_id"> {
+    const none = { unread: false, mentions: 0, attention: 0 };
+    if (this.context.isLocked(id)) return none;
+    return id === this.context.session()?.workspace_id ? this.context.shownBadge() : (this.badges.get(id) ?? none);
   }
 
   private shownId(): string {
@@ -234,7 +262,12 @@ export class FakeWorkspaces {
     }
     const current = this.context.session();
     if (!current) throw new Error("fake backend: no workspace");
-    const session = { ...current, workspace_id: chosen.workspace_id, workspace_name: chosen.name };
+    const session = {
+      ...current,
+      workspace_id: chosen.workspace_id,
+      workspace_name: chosen.name,
+      is_locked: this.context.isLocked(id),
+    };
     this.context.setSession(session);
     this.context.emitFrom(null, { kind: "workspaces" });
     return session;
@@ -257,16 +290,9 @@ export class FakeWorkspaces {
       this.context.emitFrom(null, { kind: "workspaces" });
       throw new Error(message);
     }
-    const items = this.items();
-    items.splice(items.indexOf(this.item(id)), 1);
-    this.badges.delete(id);
-    this.failures.delete(id);
-    const current = this.context.session();
-    const opened = items.find((item) => !this.failures.has(item.workspace_id));
-    const next = current?.workspace_id === id ? (opened ? this.select(opened.workspace_id) : null) : current;
-    if (next === null) this.context.setSession(null);
+    this.drop(id);
     this.context.emitFrom(null, { kind: "workspaces" });
-    return next;
+    return this.context.session();
   }
 }
 

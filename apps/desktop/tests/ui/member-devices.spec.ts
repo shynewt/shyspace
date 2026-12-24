@@ -35,7 +35,11 @@ test("the admin removes a member's stolen first device and their phone stays", a
   await expect(devices.getByRole("listitem")).toHaveCount(2);
   await devices.getByRole("button", { name: "Remove First device" }).click();
   const confirm = page.getByRole("dialog", { name: 'Remove "First device"?' });
-  await expect(confirm.getByText("It stops getting messages and can't send as Grace.")).toBeVisible();
+  await expect(
+    confirm.getByText(
+      "It stops getting messages and can't send as Grace. The next time it's online, it deletes its copy of the workspace. If it never comes online, it keeps what it had.",
+    ),
+  ).toBeVisible();
   await expect(confirm.getByText(/^It linked: Device linked .*9:05/)).toBeVisible();
   await expect(confirm.getByText("The devices it linked keep working unless you remove them too.")).toBeVisible();
   // Its links are all the rest, and removing every device is removing Grace.

@@ -20,8 +20,17 @@ use crate::{
 
 impl Workspace {
     /// What this workspace's rail icon shows, counted as its sidebar and
-    /// the window badge do.
+    /// the window badge do; nothing while the workspace is hidden
+    /// ([`SyncStatus::locked`](crate::sync::SyncStatus)).
     pub fn badge(&self) -> Result<WorkspaceBadge> {
+        if self.is_locked() {
+            return Ok(WorkspaceBadge {
+                workspace_id: self.workspace_id().to_owned(),
+                unread: false,
+                mentions: 0,
+                attention: 0,
+            });
+        }
         let channels = self.channels()?;
         let outside_dms = self.attention_outside_dms(&channels)?;
         let page_mentions = self.state().store.unread_page_mention_count()?;

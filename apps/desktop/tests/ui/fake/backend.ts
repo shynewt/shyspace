@@ -57,6 +57,7 @@ import { FakeNotifications, NOT_NOTIFICATIONS } from "./notifications";
 import { FakePageCursors, NOT_PAGE_CURSORS } from "./pageCursors";
 import { FakePageMentions, NOT_PAGE_MENTIONS } from "./pageMentions";
 import { FakePrivate, NOT_PRIVATE } from "./private";
+import { FakeRemoval, NOT_REMOVAL } from "./removal";
 import { search } from "./search";
 import { FakeSections } from "./sections";
 import { sentMessages } from "./sent";
@@ -173,7 +174,17 @@ export class FakeBackend {
       this.session = session;
     },
     emitFrom: (workspaceId, change) => void emit("change", { workspace_id: workspaceId, change }),
+    isLocked: (workspaceId) => this.removal.isLocked(workspaceId),
     shownBadge: () => this.shownBadge(),
+  });
+  readonly removal = new FakeRemoval({
+    session: () => this.session,
+    settingsFailure: () => this.workspaces.listFails,
+    open: () => this.workspaces.open(),
+    drop: (workspaceId) => this.workspaces.drop(workspaceId),
+    selectAnother: (workspaceId) => this.workspaces.selectAnother(workspaceId),
+    emitFrom: (workspaceId, change) => void emit("change", { workspace_id: workspaceId, change }),
+    emitEraseFailed: (reason) => void emit("erase-failed", reason),
   });
   private later = new FakeLater();
   private sections = new FakeSections();
@@ -424,33 +435,6 @@ export class FakeBackend {
   }
 
   /** The owner of the private channel `name` removed you from it. */
-  /** The workspace this device was removed from, as the core learns from a commit. */
-  private removedFrom: string | null = null;
-
-  /** Removes you from the shown workspace, as the admin's commit arriving would. */
-  removeMeFromWorkspace(): void {
-    this.removedFrom = this.session?.workspace_id ?? null;
-    this.notify({ kind: "removed" });
-  }
-
-  /** The workspace this device alone was removed from, leaving you in on your other devices. */
-  private onlyThisDeviceRemovedFrom: string | null = null;
-
-  /** Removes this device alone from the shown workspace, as your other device's commit arriving would. */
-  removeThisDeviceFromWorkspace(): void {
-    this.onlyThisDeviceRemovedFrom = this.session?.workspace_id ?? null;
-    this.removeMeFromWorkspace();
-  }
-
-  /** The workspace whose admin's device refused this device, as the core concludes when its key stops working. */
-  private likelyRemovedFrom: string | null = null;
-
-  /** The shown workspace's admin's device refuses this device, and its bucket key no longer works. */
-  refuseMeAsLikelyRemoved(): void {
-    this.likelyRemovedFrom = this.session?.workspace_id ?? null;
-    this.notify({ kind: "sync" });
-  }
-
   removeMeFromPrivateChannel(name: string): void {
     this.private.receiveChange(this.chat.channelNamed(name).id, { removed: this.me() });
   }
@@ -604,6 +588,8 @@ export class FakeBackend {
     if (huddlesAnswer !== NOT_HUDDLES) return huddlesAnswer;
     const workspacesAnswer = this.workspaces.answer(command, args);
     if (workspacesAnswer !== NOT_WORKSPACES) return workspacesAnswer;
+    const removalAnswer = this.removal.answer(command, args);
+    if (removalAnswer !== NOT_REMOVAL) return removalAnswer;
     const privateAnswer = this.private.answer(command, args);
     if (privateAnswer !== NOT_PRIVATE) return privateAnswer;
     const notificationsAnswer = this.notifications.answer(command, args);
@@ -718,6 +704,7 @@ export class FakeBackend {
       case "later":
         return this.laterItems();
       case "take_due_reminders": {
+        if (this.isShownLocked()) return [];
         const due = this.later.takeDue(Date.now());
         if (due.length > 0) this.notify({ kind: "later" });
         // Every workspace shares the fake's one list, so each is the shown workspace's.
@@ -727,6 +714,7 @@ export class FakeBackend {
           .map((item) => ({ workspace_id: workspaceId, item }));
       }
       case "next_reminder_ms": {
+        if (this.isShownLocked()) return null;
         const now = Date.now();
         const upcoming = this.laterItems().flatMap((item) =>
           !item.is_done && item.remind_ms !== null && item.remind_ms > now ? [item.remind_ms] : [],
@@ -778,7 +766,7 @@ export class FakeBackend {
         if (this.workspaces.listFails) throw new Error(this.workspaces.listFails);
         const nothingOpens = this.workspaces.reasonNothingOpens();
         if (nothingOpens) throw new Error(`couldn't open your workspace: ${nothingOpens}`);
-        return this.session;
+        return this.session && { ...this.session, is_locked: this.removal.isLocked(this.session.workspace_id) };
       }
       case "create_workspace":
         return this.createWorkspace(
@@ -914,23 +902,6 @@ export class FakeBackend {
           pages: this.pages,
           names: this.linkNames(),
         });
-      case "is_only_this_device_removed": {
-        const shown = this.session?.workspace_id;
-        return shown !== undefined && this.removedFrom === shown && this.onlyThisDeviceRemovedFrom === shown;
-      }
-      case "status":
-        return {
-          peers: 1,
-          last_sync_ms: Date.now(),
-          error: null,
-          failing_since_ms: null,
-          last_failed_ms: null,
-          removed: this.removedFrom !== null && this.removedFrom === this.session?.workspace_id,
-          likely_removed: this.likelyRemovedFrom !== null && this.likelyRemovedFrom === this.session?.workspace_id,
-          needs_update: false,
-          needs_update_from: [],
-          signed_as_this_device: false,
-        };
       default:
         throw new Error(`fake backend: unknown command "${command}"`);
     }
@@ -970,6 +941,7 @@ export class FakeBackend {
       is_admin: true,
       is_reading_only: false,
       is_linked_device: false,
+      is_locked: false,
     };
     this.chat.createChannel("general");
     return this.session;
@@ -1032,6 +1004,7 @@ export class FakeBackend {
       is_admin: false,
       is_reading_only: false,
       is_linked_device: false,
+      is_locked: false,
     };
     return this.session;
   }
@@ -1212,6 +1185,10 @@ export class FakeBackend {
     this.notify({ kind: "later" });
     for (const channel of this.chat.channels) this.notify({ kind: "messages", channel: channel.id });
     this.notify({ kind: "pages" });
+  }
+
+  private isShownLocked(): boolean {
+    return this.session !== null && this.removal.isLocked(this.session.workspace_id);
   }
 
   /** As the core counts a workspace's badge: the Inbox outside DMs, mentions in pages, unread unmuted DMs, and due reminders. */

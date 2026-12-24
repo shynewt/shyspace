@@ -43,7 +43,7 @@ export function WorkspaceRail({ shownRemoval }: { shownRemoval: DeviceRemoval | 
       <IconButton label="Add a workspace" icon={<Plus size={16} />} onClick={add} className="mt-1" />
       <LeaveWorkspaceDialog
         workspace={leaving}
-        removal={leaving?.workspace_id === shownId ? shownRemoval : null}
+        reason={leaving?.workspace_id === shownId ? shownRemoval : null}
         onClose={() => setLeaving(null)}
       />
     </nav>
@@ -168,34 +168,51 @@ function RailItem({
   );
 }
 
-/**
- * Asks before deleting a workspace from this device, saying what goes and the way back: linking this device again
- * after it alone was removed, a new invite otherwise.
- */
+/** Why a workspace is being deleted here, where that changes what to say: a removal, or a likely one that hides it. */
+type LeaveReason = DeviceRemoval | "may_be_removed";
+
+/** Asks before deleting a workspace from this device, saying what goes and the way back. */
 export function LeaveWorkspaceDialog({
   workspace,
-  removal,
+  reason,
   onClose,
 }: {
   workspace: WorkspaceItem | null;
-  removal: DeviceRemoval | null;
+  reason: LeaveReason | null;
   onClose: () => void;
 }) {
   const { leave } = useWorkspaces();
-  const wayBack =
-    removal === "device_removed"
-      ? "To use it here again, link this device again from your other device."
-      : "To come back, you'll need a new invite.";
+  const { title, description, confirmLabel } = leaveTexts(workspace?.name ?? "this workspace", reason);
   return (
     <ConfirmDialog
       open={workspace !== null}
       onOpenChange={(open) => !open && onClose()}
-      title={`Leave ${workspace?.name ?? "this workspace"}?`}
-      description={`This device stops syncing it, and its messages, pages and files are removed from this device. ${wayBack}`}
-      confirmLabel="Leave workspace"
+      title={title}
+      description={description}
+      confirmLabel={confirmLabel}
       onConfirm={async () => {
         if (workspace) await leave(workspace.workspace_id);
       }}
     />
   );
+}
+
+function leaveTexts(name: string, reason: LeaveReason | null) {
+  if (reason === "may_be_removed") {
+    return {
+      title: `Delete ${name} from this device?`,
+      description:
+        "Its messages, pages and files are deleted here, with your drafts and saved items. To use it here again, you'll need a new invite, or to link this device from another of yours.",
+      confirmLabel: "Delete",
+    };
+  }
+  const wayBack =
+    reason === "device_removed"
+      ? "To use it here again, link this device again from your other device."
+      : "To come back, you'll need a new invite.";
+  return {
+    title: `Leave ${name}?`,
+    description: `This device stops syncing it, and its messages, pages and files are removed from this device. ${wayBack}`,
+    confirmLabel: "Leave workspace",
+  };
 }

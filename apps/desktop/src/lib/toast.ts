@@ -42,7 +42,16 @@ export function showUndoToast(text: string, undo: () => Promise<void>) {
  * so once another is shown it would undo there instead.
  */
 export function dismissUndoToasts() {
-  const kept = toasts.filter((toast) => toast.action?.kind !== "undo");
+  keepOnly((toast) => toast.action?.kind !== "undo");
+}
+
+/** Takes away every toast with a button, once the shown workspace is hidden or gone: a reminder quotes what's in it. */
+export function dismissActionToasts() {
+  keepOnly((toast) => !toast.action);
+}
+
+function keepOnly(isKept: (toast: Toast) => boolean) {
+  const kept = toasts.filter(isKept);
   if (kept.length === toasts.length) return;
   toasts = kept;
   publish();

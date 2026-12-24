@@ -500,6 +500,10 @@ impl Workspace {
         if let Err(error) = self.lock_as_likely_removed() {
             warn!("the workspace won't stay hidden after a restart: {error:#}");
         }
+        self.stop_ring();
+        if let Err(error) = self.leave_huddle() {
+            warn!("left the huddle of a hidden workspace without telling the others: {error:#}");
+        }
         self.close_net();
     }
 

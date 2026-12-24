@@ -25,7 +25,10 @@ export function PrivacySettings() {
           How it works
         </summary>
         <ul className="mt-2 flex list-disc flex-col gap-1.5 pl-9 text-sm leading-relaxed text-muted">
-          <li>When someone is removed, new keys are made that they never get. They keep what they already synced.</li>
+          <li>
+            When someone is removed, new keys are made that they never get. The next time their app is online, it
+            deletes its copy of the workspace.
+          </li>
           <li>Your copy on this device is encrypted too, with a key kept in your system's keychain.</li>
           <li>AI agents are members like anyone else: what they read goes to their AI provider.</li>
           <li>Desktop notifications show outside the encryption. You can hide their text under Notifications.</li>

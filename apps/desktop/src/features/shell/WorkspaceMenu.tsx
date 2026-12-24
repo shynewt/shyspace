@@ -78,7 +78,7 @@ function WorkspaceMenuButton({
           </button>
         }
       />
-      <LeaveWorkspaceDialog workspace={isLeaving ? shown : null} removal={removal} onClose={() => setLeaving(false)} />
+      <LeaveWorkspaceDialog workspace={isLeaving ? shown : null} reason={removal} onClose={() => setLeaving(false)} />
     </>
   );
 }

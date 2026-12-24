@@ -53,7 +53,7 @@ impl Workspace {
         let Some(media) = &self.inner.huddle_media else {
             return;
         };
-        if !rings(incoming) {
+        if !rings(incoming) || self.is_locked() {
             return;
         }
         let sound = media.ring();
@@ -168,7 +168,7 @@ impl Workspace {
         std::mem::take(&mut self.huddles().sent_declines)
     }
 
-    pub(super) fn stop_ring(&self) {
+    pub(crate) fn stop_ring(&self) {
         let ring = self.huddles().ringing.take();
         if let Some(ring) = ring {
             self.end_ring(ring);

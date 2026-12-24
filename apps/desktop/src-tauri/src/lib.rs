@@ -17,6 +17,7 @@ mod notify_macos;
 mod open_at_login;
 mod open_failures;
 mod pages_live;
+mod removal;
 mod single_instance;
 mod tray;
 mod updates;
@@ -28,7 +29,6 @@ use serde::Serialize;
 use shy_core::{
     BucketConfig, DataDir, JoinCancel, KeyStorage, Networking, Profile, Workspace, WorkspaceOptions,
     profile::ProfileDetails,
-    sync::SyncStatus,
     views::{
         Channel, Draft, DueReminder, Inbox, Invite, LaterItem, LinkedMessage, Member, Message, MessageCursor,
         NotifyLevel, OldKeyCheck, Page, PageEditorSession, PrivateMembers, ProtectionCheck, SearchHit,
@@ -93,6 +93,8 @@ struct Session {
     is_reading_only: bool,
     /// One of a person's devices other than their first.
     is_linked_device: bool,
+    /// Hidden, since this device may have been removed.
+    is_locked: bool,
 }
 
 pub(crate) fn failed(error: anyhow::Error) -> String {
@@ -107,26 +109,31 @@ pub(crate) fn session_of(workspace: &Workspace) -> Session {
         is_admin: workspace.is_admin(),
         is_reading_only: workspace.is_reading_only(),
         is_linked_device: workspace.my_person() != workspace.me(),
+        is_locked: workspace.status().locked,
     }
 }
 
-/// Sends every change of `workspace` to the UI, tagged with its id.
+/// Sends every change of `workspace` to the UI, tagged with its id, and
+/// deletes it here once the admin removed this device from it.
 fn forward_changes(app: &AppHandle, workspace: &Workspace) {
     let mut changes = workspace.subscribe();
+    // Followed before this listened, so no change will say so.
+    let was_removed = workspace.status().removed;
     let workspace_id = Some(workspace.workspace_id().to_owned());
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        loop {
-            let change = match changes.recv().await {
-                Ok(change) => change,
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => shy_core::views::Change::Sync,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-            };
+        if was_removed {
+            removal::erase_removed(&app).await;
+        }
+        while let Some((change, may_be_removal)) = removal::change_to_forward(changes.recv().await) {
             let tagged = WorkspaceChange {
                 workspace_id: workspace_id.clone(),
                 change,
             };
             let _ = app.emit("change", tagged);
+            if may_be_removal {
+                removal::erase_removed(&app).await;
+            }
         }
     });
 }
@@ -1110,19 +1117,6 @@ async fn search(state: State<'_, AppState>, query: String) -> CommandResult<Vec<
 }
 
 #[tauri::command]
-async fn status(state: State<'_, AppState>) -> CommandResult<SyncStatus> {
-    Ok(current(&state).await?.status())
-}
-
-#[tauri::command]
-async fn is_only_this_device_removed(state: State<'_, AppState>) -> CommandResult<bool> {
-    current(&state)
-        .await?
-        .is_only_this_device_removed()
-        .map_err(failed)
-}
-
-#[tauri::command]
 async fn set_profile(state: State<'_, AppState>, name: String) -> CommandResult<()> {
     current(&state)
         .await?
@@ -1407,8 +1401,10 @@ pub fn run() {
             reject_invite,
             revoke_invite,
             search,
-            status,
-            is_only_this_device_removed,
+            removal::status,
+            removal::reopen_workspace,
+            removal::removal_notes,
+            removal::dismiss_removal_note,
             set_profile,
             set_profile_details,
         ])

@@ -1,8 +1,8 @@
 import { motion } from "motion/react";
-import type { Member } from "../../lib/api";
+import type { Member, WorkspaceStatus } from "../../lib/api";
 import { useMembers } from "../../lib/members";
 import { displayName } from "../../lib/people";
-import type { SyncState } from "../../lib/workspace";
+import { removalOf } from "../../lib/workspace";
 import { cx, Tooltip } from "../../ui";
 
 type Tone = "live" | "idle" | "error" | "pending";
@@ -34,11 +34,11 @@ function unreadableNotice(ids: string[], members: Member[] | undefined): string 
 }
 
 function describeStatus(
-  sync: SyncState | undefined,
+  status: WorkspaceStatus | undefined,
   members: Member[] | undefined,
 ): { tone: Tone; label: string; detail: string } {
-  if (!sync) return { tone: "pending", label: "Connecting…", detail: "Starting up." };
-  const { status, removal } = sync;
+  if (!status) return { tone: "pending", label: "Connecting…", detail: "Starting up." };
+  const removal = removalOf(status);
   if (removal === "device_removed") {
     return {
       tone: "idle",
@@ -52,14 +52,6 @@ function describeStatus(
       tone: "idle",
       label: "Removed",
       detail: "You were removed from this workspace. This device keeps what it had and no longer syncs it.",
-    };
-  }
-  if (removal === "likely_removed") {
-    return {
-      tone: "idle",
-      label: "May have been removed",
-      detail:
-        "The workspace admin's device no longer accepts this device, most likely because it was removed. It stopped syncing, and tries again when shyspace starts again.",
     };
   }
   if (status.error) return { tone: "error", label: "Sync problem", detail: status.error };
@@ -81,12 +73,12 @@ function describeStatus(
 const SIGNED_AS_THIS_DEVICE =
   "Someone signed a change as this device that it never made. Messages you sent may not have arrived: check, and send again any that are missing. Membership and key changes are still safe.";
 
-export function SyncIndicator({ sync }: { sync: SyncState | undefined }) {
-  const described = describeStatus(sync, useMembers());
+export function SyncIndicator({ status }: { status: WorkspaceStatus | undefined }) {
+  const described = describeStatus(status, useMembers());
   return (
     <>
       <StatusRow {...described} />
-      {sync?.status.signed_as_this_device && (
+      {status?.signed_as_this_device && (
         <StatusRow tone="error" label="Someone signed as this device" detail={SIGNED_AS_THIS_DEVICE} />
       )}
     </>

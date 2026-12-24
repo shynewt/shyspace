@@ -612,11 +612,13 @@ impl Workspaces {
                 Err(error) => opened.failed.push((workspace_id, error)),
             }
         }
-        if self.erase_removed().await? {
-            opened
-                .workspaces
-                .retain(|workspace| self.find(workspace.workspace_id()).is_some());
+        // One that can't be deleted now mustn't keep the others from opening.
+        if let Err(error) = self.erase_removed().await {
+            tracing::error!("couldn't delete a workspace this device was removed from: {error:#}");
         }
+        opened
+            .workspaces
+            .retain(|workspace| self.find(workspace.workspace_id()).is_some());
         self.forget_notes_of_open_workspaces()?;
         self.pace();
         Ok(opened)
@@ -799,10 +801,14 @@ impl Workspaces {
             .filter(|until_ms| *until_ms > now))
     }
 
-    /// Whether a notification from `workspace_id` may show now.
+    /// Whether a notification from `workspace_id` may show now: never one
+    /// from a hidden workspace.
     pub fn may_notify(&self, workspace_id: &str) -> Result<bool> {
+        let is_locked = self
+            .find(workspace_id)
+            .is_some_and(|workspace| workspace.is_locked());
         let is_muted = self.settings()?.muted.iter().any(|id| id == workspace_id);
-        Ok(!is_muted && self.notifications_paused()?.is_none())
+        Ok(!is_locked && !is_muted && self.notifications_paused()?.is_none())
     }
 
     /// The open workspace holding this device's call: there is one at most.
@@ -856,10 +862,18 @@ impl Workspaces {
         }
     }
 
-    /// Reminders that came due in any workspace, each handed out once.
+    /// The open workspaces that aren't hidden.
+    fn unlocked_workspaces(&self) -> Vec<Workspace> {
+        let mut workspaces = self.open_workspaces();
+        workspaces.retain(|workspace| !workspace.is_locked());
+        workspaces
+    }
+
+    /// Reminders that came due in any workspace, each handed out once. A
+    /// hidden workspace's wait until it shows again.
     pub fn take_due_reminders(&self) -> Result<Vec<DueReminder>> {
         let mut due = Vec::new();
-        for workspace in self.open_workspaces() {
+        for workspace in self.unlocked_workspaces() {
             for item in workspace.take_due_reminders()? {
                 due.push(DueReminder {
                     workspace_id: workspace.workspace_id().to_owned(),
@@ -870,10 +884,10 @@ impl Workspaces {
         Ok(due)
     }
 
-    /// When the next reminder in any workspace comes due.
+    /// When the next reminder in any workspace that isn't hidden comes due.
     pub fn next_reminder_ms(&self) -> Result<Option<i64>> {
         let mut next = None;
-        for workspace in self.open_workspaces() {
+        for workspace in self.unlocked_workspaces() {
             next = match (next, workspace.next_reminder_ms()?) {
                 (Some(earliest), Some(candidate)) => Some(std::cmp::min(earliest, candidate)),
                 (earliest, candidate) => earliest.or(candidate),

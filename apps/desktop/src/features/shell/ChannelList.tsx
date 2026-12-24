@@ -5,7 +5,7 @@ import { api, type Channel, type NotifyLevel, type SidebarSection } from "../../
 import { reportError } from "../../lib/toast";
 import { useFocusOnMount } from "../../lib/useFocusOnMount";
 import { useLive } from "../../lib/useLive";
-import { isRemoval, useWorkspace, type View } from "../../lib/workspace";
+import { useWorkspace, type View } from "../../lib/workspace";
 import { ConfirmDialog, cx, IconButton, Menu, type MenuItem, tweens } from "../../ui";
 import { useHuddleSummary } from "../huddles/HuddleMarker";
 import { NavItem } from "./NavItem";
@@ -91,7 +91,7 @@ function ChannelItem({
   sections: SidebarSection[];
 }) {
   const { writeBlock } = useWorkspace();
-  const canChange = !isRemoval(writeBlock);
+  const canChange = writeBlock !== "removed";
   const [isRenaming, setRenaming] = useState(false);
   const [isConfirmingDelete, setConfirmingDelete] = useState(false);
   const [isMenuOpen, setMenuOpen] = useState(false);

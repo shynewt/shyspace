@@ -15,7 +15,7 @@ import { api, type Member } from "../../lib/api";
 import { displayName } from "../../lib/people";
 import type { ProfileField } from "../../lib/settings";
 import { reportError, showToast } from "../../lib/toast";
-import { isRemoval, useWorkspace } from "../../lib/workspace";
+import { useWorkspace } from "../../lib/workspace";
 import { Button, Menu, type MenuItem } from "../../ui";
 
 const ICON = 13;
@@ -50,7 +50,7 @@ export function ProfileActions({
   onViewFullProfile: (() => void) | undefined;
 }) {
   const { session, writeBlock, navigate, openSettings, openSearch, openStatus } = useWorkspace();
-  const canChangeOwn = !isRemoval(writeBlock);
+  const canChangeOwn = writeBlock !== "removed";
   const name = displayName(member.name, member.id);
   const isMe = member.id === session.me;
   const canMention = onMention !== undefined && member.active && !isMe && member.name !== "";

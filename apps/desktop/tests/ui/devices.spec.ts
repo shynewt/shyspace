@@ -283,7 +283,25 @@ test("on a linked device, your first device's row says why it can't be removed f
 
   await expect(settings.getByText("Remove this one from that device, or ask your admin.")).toBeVisible();
   await expect(settings.getByRole("button", { name: /^Remove Linux/ })).toHaveCount(0);
-  await expect(settings.getByRole("button", { name: "Remove this device" })).toBeVisible();
+  await settings.getByRole("button", { name: "Remove this device" }).click();
+  await expect(page.getByRole("dialog", { name: "Remove this device?" })).toContainText(
+    "Once your workspace confirms, shyspace deletes the workspace from this device. Your other devices keep it.",
+  );
+});
+
+test("removing another device of yours says what happens to what it holds", async ({ page }) => {
+  await page.goto("");
+  await expect(page.getByLabel("Message #general")).toBeVisible();
+  await page.evaluate(() => window.fake.devices.setDevices([{ id: "a".repeat(64), platform: "Linux" }]));
+  await page.keyboard.press("Control+,");
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("tab", { name: "Devices" }).click();
+
+  await settings.getByRole("button", { name: /^Remove Linux/ }).click();
+
+  await expect(page.getByRole("dialog", { name: /^Remove "Linux/ })).toContainText(
+    "Once your workspace confirms, it stops getting messages and can't send as you. The next time it's online, it deletes its copy of the workspace. If it never comes online, it keeps what it had.",
+  );
 });
 
 test("linking is refused, in the core's words, with five devices or after the day's links", async ({ page }) => {

@@ -14,6 +14,8 @@ export type Session = {
   is_reading_only: boolean;
   /** One of a person's devices other than their first. */
   is_linked_device: boolean;
+  /** Hidden, since this device may have been removed. */
+  is_locked: boolean;
 };
 /** What a device runs on, as the device that linked it knows. */
 export type Platform = "Linux" | "MacOs" | "Windows" | "Android" | "Ios";
@@ -382,11 +384,27 @@ export type SyncStatus = {
   removed: boolean;
   /** The admin's device refused this device as not a member and its bucket key stopped working; it stopped syncing until it opens again. */
   likely_removed: boolean;
+  /** It may have been removed, so nothing of the workspace shows until a check finds it still in. It lasts across restarts. */
+  locked: boolean;
   needs_update: boolean;
   /** Member ids of the teammates whose apps sent what this version can't read. */
   needs_update_from: string[];
   /** Someone signed a change as this device that it never made. It stays for good, beside the rest of the status. */
   signed_as_this_device: boolean;
+};
+/** A workspace's sync status, with what a removal this device followed means for its copy. */
+export type WorkspaceStatus = SyncStatus & {
+  /** The removal left the person in on their other devices. */
+  is_only_this_device_removed: boolean;
+  /** The copy here is due to be deleted. */
+  is_to_be_erased: boolean;
+};
+/** A workspace deleted from this device after a removal, kept until the person has read so. */
+export type RemovalNote = {
+  workspace_id: string;
+  name: string;
+  /** The person is still in on their other devices. */
+  is_only_this_device: boolean;
 };
 export type BucketConfig = {
   endpoint: string;
@@ -786,9 +804,12 @@ export const api = {
   /** An already cropped PNG, JPEG or WebP; null removes yours. */
   setProfilePicture: (image: Uint8Array | null) =>
     invoke<void>("set_profile_picture", { image: image ? Array.from(image) : [] }),
-  status: () => invoke<SyncStatus>("status"),
-  /** Whether the removal this device followed left you in on your other devices: only this device went. */
-  isOnlyThisDeviceRemoved: () => invoke<boolean>("is_only_this_device_removed"),
+  /** Null while that workspace isn't open, as while it closes to be deleted or to open again. */
+  status: (workspaceId: string) => invoke<WorkspaceStatus | null>("status", { workspaceId }),
+  /** Opens a workspace again, which checks whether this device is still in; doesn't select it. */
+  reopenWorkspace: (workspaceId: string) => invoke<void>("reopen_workspace", { workspaceId }),
+  removalNotes: () => invoke<RemovalNote[]>("removal_notes"),
+  dismissRemovalNote: (workspaceId: string) => invoke<void>("dismiss_removal_note", { workspaceId }),
   huddle: (channel: string) => invoke<Huddle>("huddle", { channel }),
   myHuddle: () => invoke<MyHuddle | null>("my_huddle"),
   /** Leaves any other huddle first. */
@@ -885,6 +906,11 @@ export function onFileDrag(listener: (position: DropPoint | null) => void): () =
 /** This device's link ended without it being added: `takeEndedDeviceLink` says why. */
 export function onLinkEnded(listener: () => void): () => void {
   return subscribe<null>("link-ended", () => listener());
+}
+
+/** A workspace this device was removed from couldn't be deleted, and why; the next start tries again. */
+export function onEraseFailed(listener: (reason: string) => void): () => void {
+  return subscribe<string>("erase-failed", listener);
 }
 
 function subscribe<T>(event: string, listener: (payload: T) => void): () => void {

@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { api, type Channel, type Member } from "../../lib/api";
 import { channelTitle } from "../../lib/channels";
 import { useLive } from "../../lib/useLive";
-import { isRemoval, removedLine, useWorkspace } from "../../lib/workspace";
+import { removedLine, useWorkspace } from "../../lib/workspace";
 import { Notice, StatusLine } from "../../ui";
 import { StopLinkingButton } from "../devices/StopLinkingButton";
 
@@ -23,8 +23,8 @@ export function WriteGate({ channelId, children }: { channelId: string; children
   const members = useLive(api.members, (change) => change.kind === "members");
   const channel = channels.find((candidate) => candidate.id === channelId);
   const notice = whyReadOnly(channel, members);
-  if (isRemoval(writeBlock)) {
-    return <StatusLine className="mx-5 mb-4">{removedLine(writeBlock, "post here")}</StatusLine>;
+  if (writeBlock === "removed") {
+    return <StatusLine className="mx-5 mb-4">{removedLine("post here")}</StatusLine>;
   }
   if (writeBlock === "reading") {
     return (

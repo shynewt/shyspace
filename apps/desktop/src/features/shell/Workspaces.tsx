@@ -13,6 +13,7 @@ import {
   type WorkspaceLook,
 } from "../../lib/api";
 import { saveEverythingBeforeSwitch } from "../../lib/beforeSwitch";
+import { forgetLastViewOf } from "../../lib/lastView";
 import { useAskToNotifyOnce } from "../../lib/notificationPermission";
 import { shownView } from "../../lib/shownView";
 import { dismissUndoToasts, reportError, showToast } from "../../lib/toast";
@@ -36,6 +37,11 @@ type WorkspacesValue = {
   select: (workspaceId: string, open?: Opener) => void;
   /** Tries opening a workspace that wouldn't open again, and shows it; fails with why if it still won't. */
   retryOpening: (workspaceId: string) => Promise<void>;
+  /**
+   * Checks whether this device is still in a hidden workspace, by opening it again; its status then says. Fails with
+   * why if it won't open.
+   */
+  checkAgain: (workspaceId: string) => Promise<void>;
   /** Opens something in `workspaceId`: right away if it's shown, else after showing it. */
   openIn: (workspaceId: string, open: Opener) => void;
   /** Deletes a workspace from this device (the caller asks first). */
@@ -57,13 +63,14 @@ export function useWorkspaces(): WorkspacesValue {
 /** Opens something in the shown workspace's screen, given how to navigate there. */
 export type Opener = (navigate: (view: View) => void) => void;
 
-/** What to open once a workspace has been shown (a notification's message), read once by the next shell. */
-let pendingOpen: Opener | null = null;
+/** What to open once a workspace has been shown (a notification's message), read once by its next shell. */
+let pendingOpen: { workspaceId: string; open: Opener } | null = null;
 
-export function takePendingOpen(): Opener | null {
-  const open = pendingOpen;
+/** Null if it was for another workspace, as one hidden or deleted before its shell could open it. */
+export function takePendingOpen(workspaceId: string): Opener | null {
+  const pending = pendingOpen;
   pendingOpen = null;
-  return open;
+  return pending?.workspaceId === workspaceId ? pending.open : null;
 }
 
 /** Changes that move a workspace's unread or mention counts. */
@@ -167,24 +174,32 @@ export function WorkspacesProvider({
     [session.workspace_id, onSession],
   );
 
+  /** The workspace the person last asked for, known before the switch to it is done. */
+  const wanted = useRef(session.workspace_id);
+  useEffect(() => {
+    wanted.current = session.workspace_id;
+  }, [session.workspace_id]);
+
   const select = useCallback(
     (workspaceId: string, open?: Opener) => {
       if (failures.has(workspaceId)) return onShowUnopened(workspaceId);
-      if (workspaceId === session.workspace_id) {
-        // Already selected, as while adding another: show it again, opening there.
-        pendingOpen = open ?? null;
-        onSession(session);
-        return;
-      }
-      dismissUndoToasts();
-      saveEverythingBeforeSwitch()
+      wanted.current = workspaceId;
+      const isAlreadyShown = workspaceId === session.workspace_id;
+      if (!isAlreadyShown) dismissUndoToasts();
+      (isAlreadyShown ? Promise.resolve() : saveEverythingBeforeSwitch())
         .then(() => api.selectWorkspace(workspaceId))
-        .then((next) => {
-          pendingOpen = open ?? null;
-          onSession(next);
-        }, reportError);
+        .then(
+          (next) => {
+            pendingOpen = open ? { workspaceId, open } : null;
+            onSession(next);
+          },
+          (error: unknown) => {
+            wanted.current = session.workspace_id;
+            reportError(error);
+          },
+        );
     },
-    [session, failures, onSession, onShowUnopened],
+    [session.workspace_id, failures, onSession, onShowUnopened],
   );
   const retryOpening = useCallback(
     async (workspaceId: string) => {
@@ -195,6 +210,11 @@ export function WorkspacesProvider({
     },
     [onSession],
   );
+  const checkAgain = useCallback(async (workspaceId: string) => {
+    await api.reopenWorkspace(workspaceId);
+    // Opened again it's no longer the selected one, unless the person went to another meanwhile.
+    if (wanted.current === workspaceId) await api.selectWorkspace(workspaceId);
+  }, []);
   const openIn = useCallback(
     (workspaceId: string, open: Opener) => {
       const shown = shownView();
@@ -207,6 +227,7 @@ export function WorkspacesProvider({
     async (workspaceId: string) => {
       try {
         const next = await api.leaveWorkspace(workspaceId);
+        forgetLastViewOf(workspaceId);
         if (workspaceId === session.workspace_id || next === null) onSession(next);
       } catch (error) {
         // A leave that failed partway may have changed which workspace is shown; show that one, then say why.
@@ -261,12 +282,13 @@ export function WorkspacesProvider({
       look,
       select,
       retryOpening,
+      checkAgain,
       openIn,
       leave,
       add: onAdd,
       stopLink,
     }),
-    [workspaces, badges, failures, shownId, look, select, retryOpening, openIn, leave, onAdd, stopLink],
+    [workspaces, badges, failures, shownId, look, select, retryOpening, checkAgain, openIn, leave, onAdd, stopLink],
   );
   return (
     <WorkspacesContext.Provider value={value}>

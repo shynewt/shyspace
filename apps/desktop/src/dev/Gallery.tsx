@@ -49,6 +49,7 @@ import {
 /** Every design-system component in one place. Open the app with #gallery in development. */
 export default function Gallery() {
   const [isDialogOpen, setDialogOpen] = useState(false);
+  const [isNoticeOpen, setNoticeOpen] = useState(false);
   const [isConfirmOpen, setConfirmOpen] = useState(false);
   const [segment, setSegment] = useState<"one" | "two" | "three">("one");
   const [galleryPalette, setGalleryPalette] = useState<Palette>("fjord");
@@ -146,6 +147,7 @@ export default function Gallery() {
 
         <Example title="Floating surfaces">
           <Button onClick={() => setDialogOpen(true)}>Open dialog</Button>
+          <Button onClick={() => setNoticeOpen(true)}>Open unasked notice</Button>
           <Button onClick={() => setConfirmOpen(true)}>Confirm a delete</Button>
           <ContextMenu items={[{ label: "Copy image", onSelect: () => showToast("Copy image") }]}>
             <span className="rounded-lg border border-dashed border-line px-3 py-2 text-sm text-muted">
@@ -313,6 +315,21 @@ export default function Gallery() {
           </Button>
           <Button variant="primary" onClick={() => setDialogOpen(false)}>
             Confirm
+          </Button>
+        </DialogActions>
+      </Dialog>
+      <Dialog
+        open={isNoticeOpen}
+        onOpenChange={setNoticeOpen}
+        title="You were removed from Design"
+        description="Appears unasked, so a click beside it or a key meant for what it covers keeps it open."
+        width={400}
+        initialFocus="dialog"
+        isKeptOnOutsideClick
+      >
+        <DialogActions>
+          <Button variant="primary" onClick={() => setNoticeOpen(false)}>
+            OK
           </Button>
         </DialogActions>
       </Dialog>

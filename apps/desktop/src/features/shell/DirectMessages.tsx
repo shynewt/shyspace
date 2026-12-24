@@ -4,7 +4,7 @@ import { api, type Channel } from "../../lib/api";
 import { channelTitle } from "../../lib/channels";
 import { reportError } from "../../lib/toast";
 import { useLive } from "../../lib/useLive";
-import { isRemoval, useWorkspace } from "../../lib/workspace";
+import { useWorkspace } from "../../lib/workspace";
 import { IconButton } from "../../ui";
 import { useHuddleSummary } from "../huddles/HuddleMarker";
 import { MemberAvatar } from "../members/MemberAvatar";
@@ -35,7 +35,7 @@ function NotesAndDms() {
   const { channels, writeBlock } = useWorkspace();
   const members = useLive(api.members, (change) => change.kind === "members");
   const [isStarting, setStarting] = useState(false);
-  const canStart = !isRemoval(writeBlock);
+  const canStart = writeBlock !== "removed";
   const dms = channels.filter((channel) => channel.kind === "dm");
   return (
     <section aria-label="Direct messages" className="mt-3">

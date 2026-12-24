@@ -1,7 +1,7 @@
 import { UserX } from "lucide-react";
 import { motion } from "motion/react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, type Session } from "../../lib/api";
+import { api, type Session, type WorkspaceStatus } from "../../lib/api";
 import { useMembersWithCurrentStatus } from "../../lib/members";
 import type { SettingsTarget } from "../../lib/settings";
 import { SHORTCUTS } from "../../lib/shortcuts";
@@ -11,7 +11,7 @@ import { useMouseBackAndForward } from "../../lib/useMouseBackAndForward";
 import { ScrollMemoryContext, useNavigation } from "../../lib/useNavigation";
 import {
   type DeviceRemoval,
-  loadSyncState,
+  removalOf,
   sameView,
   sidebarViews,
   type View,
@@ -35,11 +35,12 @@ import { ShortcutsDialog } from "./ShortcutsDialog";
 import { Sidebar } from "./Sidebar";
 import { StatusDialog } from "./StatusDialog";
 import { useSidebar } from "./useSidebar";
+import { useWorkspaceKeys } from "./useWorkspaceKeys";
 import { ViewHeader } from "./ViewHeader";
 import { LeaveWorkspaceDialog, WorkspaceRail } from "./WorkspaceRail";
 import { takePendingOpen, useWorkspaces } from "./Workspaces";
 
-export function Shell({ session }: { session: Session }) {
+export function Shell({ session, status }: { session: Session; status: WorkspaceStatus | undefined }) {
   // Unread counts change as messages arrive.
   const loadedChannels = useLive(api.channels, (change) => change.kind === "channels" || change.kind === "messages");
   const loadedPages = useLive(api.pages, (change) => change.kind === "pages");
@@ -48,8 +49,7 @@ export function Shell({ session }: { session: Session }) {
   const sections = useLive(api.sidebarSections, (change) => change.kind === "channels" || change.kind === "messages");
   const loadedMembers = useLive(api.members, (change) => change.kind === "members");
   const members = useMembersWithCurrentStatus(loadedMembers);
-  const sync = useLive(loadSyncState, (change) => change.kind === "sync" || change.kind === "removed");
-  const status = sync?.status;
+  const removal = removalOf(status);
   const { entry, restore, navigate, back, forward, replace, scrollMemory } = useNavigation(
     session.workspace_id,
     session.me,
@@ -80,6 +80,7 @@ export function Shell({ session }: { session: Session }) {
     previouslyListedIds.current = listedIds;
   }, [view, listedIds, channels, replace]);
 
+  useWorkspaceKeys();
   const { toggle: toggleSidebar } = sidebar;
   // Before paint, so a key pressed once a row shows unread sees that state, not the one before.
   useLayoutEffect(() => {
@@ -87,8 +88,8 @@ export function Shell({ session }: { session: Session }) {
       // Keys something focused already used, like the page editor's Alt+↓, stay theirs.
       if (event.defaultPrevented) return;
       const shortcut = SHORTCUTS.find((candidate) => candidate.matches(event));
-      // The huddle's keys belong to HuddleProvider, which knows your call.
-      if (!shortcut || shortcut.id === "huddle" || shortcut.id === "huddleMute") return;
+      // The huddle's keys belong to HuddleProvider, which knows your call; a workspace's to `useWorkspaceKeys`.
+      if (!shortcut || ["huddle", "huddleMute", "workspace"].includes(shortcut.id)) return;
       event.preventDefault();
       const channelOrder = sections?.flatMap((section) => section.channels) ?? channels.map((channel) => channel.id);
       const views = sidebarViews(channelOrder, pages);
@@ -125,16 +126,11 @@ export function Shell({ session }: { session: Session }) {
           return setSettingsTarget((current) => current ?? { section: "profile" });
         case "toggleSidebar":
           return toggleSidebar();
-        case "workspace": {
-          const chosen = spaces.workspaces[Number(event.code.slice("Digit".length)) - 1];
-          if (chosen) spaces.select(chosen.workspace_id);
-          return;
-        }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [view, channels, pages, sections, navigate, back, forward, toggleSidebar, spaces]);
+  }, [view, channels, pages, sections, navigate, back, forward, toggleSidebar]);
 
   useMouseBackAndForward(back, forward);
 
@@ -146,7 +142,7 @@ export function Shell({ session }: { session: Session }) {
     [session.workspace_id, navigate],
   );
   // What a notification or reminder from this workspace asked to open while another was shown.
-  const [openFirst] = useState(takePendingOpen);
+  const [openFirst] = useState(() => takePendingOpen(session.workspace_id));
   const hasOpenedFirst = useRef(false);
   useEffect(() => {
     if (!openFirst || hasOpenedFirst.current) return;
@@ -206,8 +202,8 @@ export function Shell({ session }: { session: Session }) {
       <HuddleProvider>
         <ShellLayout
           sidebar={sidebar}
-          sidebarContent={<Sidebar sync={sync} onOpenSearch={() => openSearch()} />}
-          rail={spaces.workspaces.length > 1 ? <WorkspaceRail shownRemoval={sync?.removal ?? null} /> : null}
+          sidebarContent={<Sidebar status={status} onOpenSearch={() => openSearch()} />}
+          rail={spaces.workspaces.length > 1 ? <WorkspaceRail shownRemoval={removal} /> : null}
         >
           {/* No exit animation: switching while a view fades in could leave AnimatePresence waiting forever on an exit, with nothing shown. */}
           {view && (
@@ -249,7 +245,7 @@ export function Shell({ session }: { session: Session }) {
           onNavigate={setSettingsTarget}
           onClose={() => setSettingsTarget(null)}
         />
-        <RemovedNotice removal={sync?.removal ?? null} />
+        <RemovedNotice removal={removal} />
       </HuddleProvider>
     </WorkspaceContext.Provider>
   );
@@ -266,16 +262,11 @@ const REMOVED_NOTICES: Record<DeviceRemoval, { title: string; description: strin
     description:
       "You can still read what you already had, but new messages and edits use keys you no longer receive. To come back with a new invite, leave it first.",
   },
-  likely_removed: {
-    title: "This device may have been removed",
-    description:
-      "The workspace admin's device no longer accepts this device, so it stopped syncing. You can still read what you already had. To come back with a new invite, leave it first.",
-  },
 };
 
 /**
- * Says this device or you were (or most likely were) removed, and offers to leave (so linking again or a new invite
- * can bring you back here) or keep reading.
+ * Says this device or you were removed from a workspace it still keeps, as one removed under 0.1.8 or earlier, and
+ * offers to leave (so linking again or a new invite can bring you back here) or keep reading.
  */
 function RemovedNotice({ removal }: { removal: DeviceRemoval | null }) {
   const notice = removal ? REMOVED_NOTICES[removal] : null;
@@ -306,7 +297,7 @@ function RemovedNotice({ removal }: { removal: DeviceRemoval | null }) {
           </Button>
         </DialogActions>
       </Dialog>
-      <LeaveWorkspaceDialog workspace={isLeaving ? shown : null} removal={removal} onClose={() => setLeaving(false)} />
+      <LeaveWorkspaceDialog workspace={isLeaving ? shown : null} reason={removal} onClose={() => setLeaving(false)} />
     </>
   );
 }
