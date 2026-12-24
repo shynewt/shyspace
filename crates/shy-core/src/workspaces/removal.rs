@@ -1,11 +1,12 @@
-//! Deleting the workspaces the admin removed this device from, and the notes
-//! that say so. Only the admin's signed commit, followed by the device
-//! itself, gets one deleted ([`Workspace::is_to_be_erased`]).
+//! Deleting the workspaces the admin removed this device from, the notes
+//! that say so, and trying one that only looks removed again. Only the
+//! admin's signed commit, followed by the device itself, gets one deleted
+//! ([`Workspace::is_to_be_erased`]).
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 
-use super::{LeaveStep, Workspaces};
-use crate::{Workspace, views::RemovalNote};
+use super::{LeaveStep, Opened, Workspaces};
+use crate::{Workspace, WorkspaceOptions, views::RemovalNote};
 
 impl Workspaces {
     /// Deletes every open workspace whose removal this device followed: its
@@ -64,6 +65,17 @@ impl Workspaces {
             );
         }
         Ok(())
+    }
+
+    /// Closes an open workspace and opens it again, since one that looks
+    /// removed asks its bucket and the admin's device anew only when it
+    /// opens. Fails while something still holds it; it stays closed then,
+    /// and `open_all` opens it.
+    pub async fn reopen(&self, workspace_id: &str, options: impl Fn() -> WorkspaceOptions) -> Result<Opened> {
+        ensure!(self.find(workspace_id).is_some(), "that workspace isn't open");
+        self.close(workspace_id).await;
+        drop(self.wait_until_closed(&self.folder(workspace_id)?).await?);
+        self.open_all(options).await
     }
 
     /// The workspaces deleted here after a removal, for the app to say so.

@@ -132,6 +132,43 @@ async fn an_erase_cut_short_keeps_its_note_and_finishes_at_the_next_start() {
     assert_eq!(app.removal_notes().unwrap().len(), 1);
 }
 
+/// One that looks removed asks again only when it opens.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_hidden_by_mistake_shows_again_once_it_reopens_and_syncs() {
+    let bobs = BobsApp::new().await;
+    let app = bobs.start().await;
+    app.selected().unwrap().rehearse_likely_removal();
+    app.selected().unwrap().sync().await;
+    assert!(app.selected().unwrap().status().likely_removed);
+
+    let opened = app
+        .reopen(TEST_WORKSPACE_ID, || Networking::Offline.into())
+        .await
+        .unwrap();
+
+    assert!(opened.failed.is_empty(), "{:?}", opened.failed);
+    let bob = app.selected().unwrap();
+    assert!(bob.status().locked && !bob.status().likely_removed);
+    bob.sync().await;
+    assert!(!bob.status().locked, "{:?}", bob.status());
+}
+
+/// Two copies open at once would fight over its folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_still_held_isnt_reopened_until_its_let_go() {
+    let bobs = BobsApp::new().await;
+    let app = bobs.start().await;
+    let held = app.selected().unwrap();
+
+    let reopened = app.reopen(TEST_WORKSPACE_ID, || Networking::Offline.into()).await;
+
+    assert!(reopened.is_err());
+    assert!(app.selected().is_none());
+    drop(held);
+    app.open_all(|| Networking::Offline.into()).await.unwrap();
+    assert!(app.selected().is_some());
+}
+
 /// A device removed under 0.1.8 was told it keeps what it had.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_removed_before_this_version_keeps_its_copy() {

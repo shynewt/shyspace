@@ -9,6 +9,8 @@
 use anyhow::{Context, Result};
 
 use super::{DataDir, Workspace};
+#[cfg(any(test, feature = "memory-bucket"))]
+use crate::views::Change;
 use crate::{config::CONFIG_FILE, storage::Store};
 
 /// Set on a device that is in: once removed, its copy is deleted. A device
@@ -72,6 +74,23 @@ impl Workspace {
         self.state().store.delete_meta(LOCKED_META)?;
         self.status_lock().locked = false;
         Ok(())
+    }
+
+    /// Leaves this device as following its removal does, with no admin to
+    /// remove it, for the apps' tests. A device alone in its workspace still
+    /// has its person in, so its note says only the device was removed.
+    #[cfg(any(test, feature = "memory-bucket"))]
+    pub fn rehearse_removal(&self) {
+        self.mark_removed();
+        self.emit(Change::Removed);
+    }
+
+    /// Leaves this device as being turned away by the bucket and the
+    /// admin's device does, for the apps' tests.
+    #[cfg(any(test, feature = "memory-bucket"))]
+    pub fn rehearse_likely_removal(&self) {
+        self.mark_likely_removed();
+        self.emit(Change::Sync);
     }
 
     /// As a store written before versions deleted a removed device's copy.
