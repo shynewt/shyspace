@@ -32,6 +32,8 @@ enum Versions {
     /// Keeps versions, but the key may not read old ones (no
     /// `s3:GetObjectVersion`).
     KeptUnreadable,
+    /// Sends a version id but can't read one back, as Cloudflare R2 does.
+    NotImplementedOnRead,
 }
 
 /// A bucket that behaves like one provider setup or another.
@@ -118,7 +120,10 @@ impl ObjectStore for FakeStore {
         result.version = match self.versions {
             Versions::None => None,
             Versions::Null => Some("null".to_owned()),
-            Versions::IgnoredOnRead | Versions::Kept | Versions::KeptUnreadable => Some(version),
+            Versions::IgnoredOnRead
+            | Versions::Kept
+            | Versions::KeptUnreadable
+            | Versions::NotImplementedOnRead => Some(version),
         };
         Ok(result)
     }
@@ -140,6 +145,11 @@ impl ObjectStore for FakeStore {
         };
         match (version, self.versions) {
             (Some(_), Versions::KeptUnreadable) => Err(Self::refused(location)),
+            (Some(_), Versions::NotImplementedOnRead) => Err(object_store::Error::Generic {
+                store: "fake",
+                source: "Server returned non-2xx status code: 501 Not Implemented: versionId not implemented"
+                    .into(),
+            }),
             (Some(version), Versions::Kept) => {
                 self.old_versions
                     .get_opts(&version_path(location, &version), options)
@@ -233,7 +243,12 @@ async fn a_key_that_cant_read_old_versions_is_reported_as_such() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn version_ids_that_keep_nothing_count_as_unprotected() {
-    for versions in [Versions::None, Versions::Null, Versions::IgnoredOnRead] {
+    for versions in [
+        Versions::None,
+        Versions::Null,
+        Versions::IgnoredOnRead,
+        Versions::NotImplementedOnRead,
+    ] {
         assert_eq!(
             checked(FakeStore::new(versions, false)).await,
             StorageProtection::Unprotected,

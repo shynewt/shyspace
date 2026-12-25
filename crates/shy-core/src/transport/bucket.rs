@@ -38,6 +38,7 @@ use login::{Credentials, Reach, SignedIn};
 
 use crate::{
     ops::Envelope,
+    transport::read_failures::status_of,
     views::{StorageProtection, member_id, parse_member_id},
 };
 
@@ -47,6 +48,7 @@ const RECOVERY_SNAPSHOT: &str = "recovery/snapshot";
 const RECOVERY_OUTGROWN: &str = "recovery/outgrown";
 const ACCESS_CHECK: &str = "access-check";
 const VERSIONING_PROBE: &str = "health/versioning-probe";
+const NOT_IMPLEMENTED: u16 = 501;
 /// Beside the authors' logs, never inside one, so no log listing sees it.
 /// One per member: a locked bucket keeps every probe for good.
 const LOCK_PROBE_PREFIX: &str = "ops/lock-probe-";
@@ -1106,7 +1108,17 @@ impl Bucket {
             Err(
                 object_store::Error::PermissionDenied { .. } | object_store::Error::Unauthenticated { .. },
             ) => Ok(OldVersions::Refused),
-            Err(error) => Err(error).context("can't read from the bucket"),
+            Err(error) => {
+                let error = anyhow::Error::new(error);
+                // R2 gives every upload a version id, yet can't read one back.
+                if error
+                    .chain()
+                    .any(|cause| status_of(cause) == Some(NOT_IMPLEMENTED))
+                {
+                    return Ok(OldVersions::NotKept);
+                }
+                Err(error.context("can't read from the bucket"))
+            }
         }
     }
 
