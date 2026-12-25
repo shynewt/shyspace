@@ -50,6 +50,7 @@ mod page_mentions;
 mod pass_attacks;
 mod pass_handouts;
 mod passes;
+mod passes_run;
 mod person_keys;
 mod person_secrets;
 mod presence;

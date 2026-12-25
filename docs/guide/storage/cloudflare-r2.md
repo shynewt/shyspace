@@ -9,7 +9,7 @@ R2 can also lock your workspace's messages so that nobody can delete or replace 
 
 R2 charges per request, after a free monthly amount, and nothing for downloads. Prices are on [Cloudflare's pricing page](https://developers.cloudflare.com/r2/pricing/).
 
-> **Note:** these steps follow Cloudflare's documentation as of November 2026 and haven't been tried end to end yet. Check that **Workspace settings** › **Storage** shows **Protected** at the end.
+> **Note:** these steps follow Cloudflare's documentation as of November 2026. The two keys, the lock and each device's own access were tried on a real bucket in December 2026. Check that **Workspace settings** › **Storage** shows **Protected** at the end.
 
 ## Before you start
 
@@ -60,7 +60,7 @@ To delete the workspace's data one day, remove this rule first.
 
 ## 5. Check it
 
-In Shyspace, choose **Check again** in **Workspace settings** › **Storage**. It should show **Protected**. This hasn't been tried on a real bucket yet.
+In Shyspace, choose **Check again** in **Workspace settings** › **Storage**. It should show **Protected**.
 
 ## Keep access going
 

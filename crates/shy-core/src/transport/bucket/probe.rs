@@ -22,29 +22,44 @@ use futures_lite::StreamExt;
 use object_store::{ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload, path::Path};
 
 use super::{BucketConfig, listing_after, object_version, segment_path};
+use crate::transport::passes::StorageKey;
 
 pub(crate) fn read_settings(file: &str) -> Result<BucketConfig> {
+    let values = values_in(file)?;
+    Ok(BucketConfig {
+        endpoint: value(&values, "SHY_S3_ENDPOINT")?,
+        region: value(&values, "SHY_S3_REGION")?,
+        bucket: value(&values, "SHY_S3_BUCKET")?,
+        access_key_id: value(&values, "SHY_S3_ACCESS_KEY_ID")?,
+        secret_access_key: value(&values, "SHY_S3_SECRET_ACCESS_KEY")?,
+    })
+}
+
+/// The key that only reads in the same file, for a run with write passes.
+pub(crate) fn read_reading_key(file: &str) -> Result<StorageKey> {
+    let values = values_in(file)?;
+    Ok(StorageKey {
+        access_key_id: value(&values, "SHY_S3_READING_ACCESS_KEY_ID")?,
+        secret_access_key: value(&values, "SHY_S3_READING_SECRET_ACCESS_KEY")?,
+    })
+}
+
+fn values_in(file: &str) -> Result<HashMap<String, String>> {
     let text = std::fs::read_to_string(file).context("reading the probe settings file")?;
-    let values: HashMap<&str, &str> = text
+    Ok(text
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .filter_map(|line| line.split_once('='))
-        .map(|(name, value)| (name.trim(), value.trim().trim_matches('"')))
-        .collect();
-    let value = |name: &str| -> Result<String> {
-        values
-            .get(name)
-            .map(|value| (*value).to_owned())
-            .with_context(|| format!("{name} is missing from the probe settings file"))
-    };
-    Ok(BucketConfig {
-        endpoint: value("SHY_S3_ENDPOINT")?,
-        region: value("SHY_S3_REGION")?,
-        bucket: value("SHY_S3_BUCKET")?,
-        access_key_id: value("SHY_S3_ACCESS_KEY_ID")?,
-        secret_access_key: value("SHY_S3_SECRET_ACCESS_KEY")?,
-    })
+        .map(|(name, value)| (name.trim().to_owned(), value.trim().trim_matches('"').to_owned()))
+        .collect())
+}
+
+fn value(values: &HashMap<String, String>, name: &str) -> Result<String> {
+    values
+        .get(name)
+        .cloned()
+        .with_context(|| format!("{name} is missing from the probe settings file"))
 }
 
 async fn listed_versions(store: &dyn ObjectStore) -> Result<HashMap<String, Option<String>>> {
