@@ -3,8 +3,9 @@ import { motion } from "motion/react";
 import { useEffect, useState } from "react";
 import { api, type CheckAfterRestart, onLinkEnded, type Session } from "../../lib/api";
 import { reportError } from "../../lib/toast";
-import { Button, ChoiceButton, cx, fade, Logo, rise, SegmentedControl, tweens } from "../../ui";
-import { CreateForm, useCreateDraft } from "./CreateForm";
+import { Button, ChoiceButton, fade, Logo, rise, SegmentedControl, tweens } from "../../ui";
+import { CreateFlow } from "./CreateFlow";
+import { useCreateDraft } from "./CreateForm";
 import { JoinForm, useJoinDraft } from "./JoinForm";
 import { LinkJoinForm } from "./LinkJoinForm";
 import { RestoreForm } from "./RestoreForm";
@@ -65,6 +66,12 @@ export function Onboarding({
     return onLinkEnded(() => void showEnded());
   }, []);
   const isSettingUp = mode === "create" || mode === "restore";
+  const setupHeader = (shown: SetupMode) => (
+    <div className="flex flex-col gap-4">
+      <SetupHeader {...SETUP_HEADERS[shown]} backLabel="Back to joining" onBack={() => setMode("invite")} />
+      <SegmentedControl label="Create or restore" options={SETUP_MODES} value={shown} onChange={setMode} width="full" />
+    </div>
+  );
   return (
     <motion.main
       className="relative grid h-full place-items-center overflow-auto px-6 py-10"
@@ -91,53 +98,44 @@ export function Onboarding({
           className="rounded-2xl border border-line bg-surface p-2 shadow-float"
           {...rise}
         >
-          {isSettingUp ? (
-            <div className="flex flex-col gap-4 px-4 pt-4">
-              <SetupHeader {...SETUP_HEADERS[mode]} backLabel="Back to joining" onBack={() => setMode("invite")} />
-              <SegmentedControl
-                label="Create or restore"
-                options={SETUP_MODES}
-                value={mode}
-                onChange={setMode}
-                width="full"
-              />
+          {mode === "create" && <CreateFlow draft={createDraft} header={setupHeader(mode)} onReady={onReady} />}
+          {mode === "restore" && (
+            <div className="flex flex-col gap-5 p-4">
+              {setupHeader(mode)}
+              <RestoreForm onReady={onReady} />
             </div>
-          ) : (
-            <SegmentedControl label="How to join" options={JOIN_MODES} value={mode} onChange={setMode} width="full" />
           )}
-          <motion.div
-            key={mode}
-            className={cx("px-4 pt-5 pb-4", !isSettingUp && "flex min-h-[272px] flex-col")}
-            {...fade}
-          >
-            {mode === "invite" && (
-              <JoinForm
-                draft={joinDraft}
-                onLinkCode={(code) => {
-                  setLinkCode(code);
-                  setMode("device");
-                }}
-                onReady={onReady}
-              />
-            )}
-            {mode === "device" && (
-              <LinkJoinForm
-                key={endedLink}
-                code={linkCode}
-                onCodeChange={setLinkCode}
-                onInvite={(invite) => {
-                  setLinkCode("");
-                  joinDraft.setInvite(invite);
-                  setMode("invite");
-                }}
-                onReady={onReady}
-                resumed={resumedLink}
-                ended={endedLink}
-              />
-            )}
-            {mode === "create" && <CreateForm draft={createDraft} onReady={onReady} />}
-            {mode === "restore" && <RestoreForm onReady={onReady} />}
-          </motion.div>
+          {!isSettingUp && (
+            <>
+              <SegmentedControl label="How to join" options={JOIN_MODES} value={mode} onChange={setMode} width="full" />
+              <motion.div key={mode} className="flex min-h-[272px] flex-col px-4 pt-5 pb-4" {...fade}>
+                {mode === "invite" ? (
+                  <JoinForm
+                    draft={joinDraft}
+                    onLinkCode={(code) => {
+                      setLinkCode(code);
+                      setMode("device");
+                    }}
+                    onReady={onReady}
+                  />
+                ) : (
+                  <LinkJoinForm
+                    key={endedLink}
+                    code={linkCode}
+                    onCodeChange={setLinkCode}
+                    onInvite={(invite) => {
+                      setLinkCode("");
+                      joinDraft.setInvite(invite);
+                      setMode("invite");
+                    }}
+                    onReady={onReady}
+                    resumed={resumedLink}
+                    ended={endedLink}
+                  />
+                )}
+              </motion.div>
+            </>
+          )}
         </motion.div>
         {!isSettingUp && (
           <div className="mt-3">

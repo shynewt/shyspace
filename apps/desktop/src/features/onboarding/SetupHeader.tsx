@@ -1,4 +1,5 @@
 import { ArrowLeft } from "lucide-react";
+import type { ReactNode } from "react";
 import { IconButton } from "../../ui";
 
 /** The title of a screen behind the first one, with the way back. */
@@ -9,7 +10,7 @@ export function SetupHeader({
   onBack,
 }: {
   title: string;
-  subtitle: string;
+  subtitle: ReactNode;
   backLabel: string;
   onBack: () => void;
 }) {

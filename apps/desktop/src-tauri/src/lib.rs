@@ -4,6 +4,7 @@
 mod alert_actions;
 mod alerts;
 mod clipboard;
+mod cloudflare_setup;
 mod devices;
 mod files;
 mod huddles;
@@ -55,6 +56,8 @@ pub(crate) struct AppState {
     opening: Mutex<()>,
     /// Stops the join in progress, if one is waiting for the admin.
     joining: std::sync::Mutex<Option<JoinCancel>>,
+    /// A Cloudflare setup that runs, or failed and can go on.
+    cloudflare_setup: Mutex<Option<shy_core::cloudflare::CloudflareSetup>>,
     /// What the screens learn about this device's link when they ask.
     link: std::sync::Mutex<devices::LinkState>,
     /// Huddle audio, shared by every workspace: one huddle at a time.
@@ -1133,6 +1136,7 @@ pub fn run() {
                 single_folder,
                 opening: Mutex::new(()),
                 joining: std::sync::Mutex::new(None),
+                cloudflare_setup: Mutex::new(None),
                 link: std::sync::Mutex::default(),
                 media: ShyMedia::new(),
                 open_failures: open_failures::OpenFailures::default(),
@@ -1256,6 +1260,9 @@ pub fn run() {
             join_workspace,
             restore_workspace,
             storage_keys::test_bucket,
+            cloudflare_setup::start_cloudflare_setup,
+            cloudflare_setup::continue_cloudflare_setup,
+            cloudflare_setup::cancel_cloudflare_setup,
             storage_settings,
             storage_protection,
             check_storage_protection,

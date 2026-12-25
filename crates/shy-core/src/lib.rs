@@ -1,6 +1,7 @@
 //! The shyspace engine. Clients (desktop app, CLI, agents) are thin layers
 //! over [`Workspace`]. See `docs/architecture.md` for how the parts fit.
 
+pub mod cloudflare;
 pub mod config;
 pub mod crypto;
 mod device_settings;

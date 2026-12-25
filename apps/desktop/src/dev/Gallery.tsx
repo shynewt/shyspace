@@ -45,6 +45,7 @@ import {
   StatusLine,
   Step,
   Switch,
+  TaskList,
   TextArea,
   ThemeSwatches,
   Tooltip,
@@ -288,8 +289,28 @@ export default function Gallery() {
             <ChoiceButton icon={<Plus size={16} />} onClick={() => showToast("Opened")}>
               Create or restore a workspace
             </ChoiceButton>
+            <ChoiceButton
+              icon={<Settings size={18} />}
+              badge="1 minute"
+              detail="What choosing this means, in a line or two."
+              onClick={() => showToast("Chosen")}
+            >
+              One of two ways
+            </ChoiceButton>
             <MenuPath places={["Settings", "Devices", "Link a device"]} />
           </div>
+        </Example>
+
+        <Example title="Working through tasks">
+          <TaskList
+            label="Example tasks"
+            tasks={[
+              { name: "Make the storage", state: "done" },
+              { name: "Make the keys", state: "doing" },
+              { name: "Protect messages", state: "failed" },
+              { name: "Create the workspace", state: "waiting" },
+            ]}
+          />
         </Example>
 
         <Example title="Linking a device">

@@ -32,6 +32,7 @@ mod sent;
 mod storage;
 mod storage_moves;
 
+pub(crate) use actions::checked_profile_name;
 pub(crate) use actions::{EpochMoved, MadeOp, OpMaker};
 pub use device_linking::{CheckAfterRestart, CheckOnNewDevice, DeviceLinking, LinkRefused, ResumedLink};
 pub use enrollment::{DeviceEnrollment, DeviceLink, DeviceRequest};

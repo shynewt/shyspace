@@ -32,6 +32,7 @@ import type {
   WorkspaceBadge,
 } from "../../../src/lib/api";
 import { FakeChat, NOT_CHAT } from "./chat";
+import { FakeCloudflare, NOT_CLOUDFLARE } from "./cloudflare";
 import { FakeDevices, NOT_DEVICES } from "./devices";
 import { FakeDrafts } from "./drafts";
 import { FakeFiles, NOT_FILES } from "./files";
@@ -156,6 +157,10 @@ export class FakeBackend {
     myName: () => this.myMember().name,
     workspaceId: () => this.session?.workspace_id ?? "",
     nameOf: (member) => this.members.find((candidate) => candidate.id === member)?.name ?? "",
+  });
+  readonly cloudflare = new FakeCloudflare({
+    createWorkspace: (workspaceName, name, bucket, reading) =>
+      this.createWorkspace(workspaceName, name, bucket, reading),
   });
   readonly huddles = new FakeHuddles({
     me: () => this.me(),
@@ -591,6 +596,8 @@ export class FakeBackend {
     if (filesAnswer !== NOT_FILES) return filesAnswer;
     const devicesAnswer = this.devices.answer(command, args);
     if (devicesAnswer !== NOT_DEVICES) return devicesAnswer;
+    const cloudflareAnswer = this.cloudflare.handle(command, args);
+    if (cloudflareAnswer !== NOT_CLOUDFLARE) return cloudflareAnswer;
     const memberDevicesAnswer = this.memberDevices.answer(command, args);
     if (memberDevicesAnswer !== NOT_MEMBER_DEVICES) return memberDevicesAnswer;
     const storageKeysAnswer = this.storageKeys.answer(command, args);

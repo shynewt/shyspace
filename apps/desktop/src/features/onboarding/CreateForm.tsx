@@ -1,11 +1,10 @@
-import { CircleAlert, CircleCheck, Lock, PlugZap, Sparkles } from "lucide-react";
+import { CircleAlert, CircleCheck, PlugZap, Sparkles } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { type FormEvent, useRef, useState } from "react";
 import { api, type BucketConfig, type Session, type StorageKey } from "../../lib/api";
-import { BUCKET_LIMITS, MAX_PROFILE_NAME_CHARS, MAX_WORKSPACE_NAME_CHARS } from "../../lib/limits";
+import { BUCKET_LIMITS } from "../../lib/limits";
 import { CLOUDFLARE_R2, describeProvider, hasPath, parseStorageEndpoint } from "../../lib/storageEndpoint";
 import { reportError } from "../../lib/toast";
-import { useFocusOnMount } from "../../lib/useFocusOnMount";
 import { Button, Field, Input, rise } from "../../ui";
 import {
   ACCESS_KEY_ID,
@@ -47,9 +46,24 @@ export function useCreateDraft() {
   const [membersKey, setMembersKey] = useState(EMPTY_KEY);
   /** The fields the person typed in themselves; a recognised address never overwrites those. */
   const typed = useRef(new Set<keyof BucketConfig>());
-  return { workspaceName, setWorkspaceName, name, setName, bucket, setBucket, membersKey, setMembersKey, typed };
+  /** Whether a code made at Cloudflare may still be there, never used. */
+  const [mayHaveLeftCode, setMayHaveLeftCode] = useState(false);
+  return {
+    workspaceName,
+    setWorkspaceName,
+    name,
+    setName,
+    bucket,
+    setBucket,
+    membersKey,
+    setMembersKey,
+    typed,
+    mayHaveLeftCode,
+    setMayHaveLeftCode,
+  };
 }
 
+/** The bucket and its keys, made by hand. */
 export function CreateForm({
   draft,
   onReady,
@@ -57,10 +71,8 @@ export function CreateForm({
   draft: ReturnType<typeof useCreateDraft>;
   onReady: (session: Session) => void;
 }) {
-  const { workspaceName, setWorkspaceName, name, setName, bucket, setBucket, membersKey, setMembersKey, typed } = draft;
+  const { workspaceName, name, bucket, setBucket, membersKey, setMembersKey, typed } = draft;
   const [isBusy, setBusy] = useState(false);
-  const firstInput = useRef<HTMLInputElement>(null);
-  useFocusOnMount(firstInput);
   const setField = (field: keyof BucketConfig) => (value: string) => {
     typed.current.add(field);
     setBucket((previous) => ({ ...previous, [field]: value }));
@@ -112,38 +124,6 @@ export function CreateForm({
 
   return (
     <form onSubmit={submit} className="flex flex-col gap-3">
-      <div className="grid grid-cols-2 gap-3">
-        <Field label="Workspace">
-          {(id) => (
-            <Input
-              id={id}
-              ref={firstInput}
-              value={workspaceName}
-              maxLength={MAX_WORKSPACE_NAME_CHARS}
-              onChange={(event) => setWorkspaceName(event.target.value)}
-              placeholder="Acme"
-            />
-          )}
-        </Field>
-        <Field label="Your name">
-          {(id) => (
-            <Input
-              id={id}
-              value={name}
-              maxLength={MAX_PROFILE_NAME_CHARS}
-              onChange={(event) => setName(event.target.value)}
-              placeholder="Ada Lovelace"
-            />
-          )}
-        </Field>
-      </div>
-      <div className="mt-2 flex items-center gap-2 text-xs font-medium tracking-wide text-muted uppercase">
-        <Lock size={13} /> Storage bucket
-      </div>
-      <p className="-mt-1 text-sm leading-relaxed text-muted">
-        It only ever stores encrypted data, and is the mailbox while teammates are offline. We recommend Cloudflare R2,
-        where each device gets its own access. Any other S3-compatible bucket works too.
-      </p>
       <BucketField
         label="Endpoint"
         value={bucket.endpoint}

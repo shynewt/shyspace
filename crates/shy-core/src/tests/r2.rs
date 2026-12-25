@@ -49,13 +49,27 @@ struct Key {
     can_write: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Rules {
+    host: String,
+    bucket: String,
     keys: HashMap<String, Key>,
     /// How far R2's clock runs ahead of the devices', as if time had passed.
     ahead_ms: i64,
     /// Folders the network fails to write in.
     cut_off: Vec<String>,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Self {
+            host: HOST.into(),
+            bucket: BUCKET.into(),
+            keys: HashMap::new(),
+            ahead_ms: 0,
+            cut_off: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -87,6 +101,18 @@ impl R2 {
             access_key_id: name.to_owned(),
             secret_access_key: secret,
         }
+    }
+
+    /// Takes a key Cloudflare's API made.
+    pub fn add_key(&self, id: &str, secret: String, can_write: bool) {
+        let key = Key { secret, can_write };
+        self.rules.lock().unwrap().keys.insert(id.to_owned(), key);
+    }
+
+    /// Reached at another address, as a bucket Cloudflare's API made is.
+    pub fn move_to(&self, host: String, bucket: String) {
+        let mut rules = self.rules.lock().unwrap();
+        (rules.host, rules.bucket) = (host, bucket);
     }
 
     /// Gives a key a new secret, as “Roll” does: its id stays, and what was
@@ -287,10 +313,10 @@ impl Guarded {
             let is_allowed = key.can_write || matches!(access, Access::Read);
             return (!is_allowed).then(|| "AccessDenied: the key only reads".into());
         };
-        self.why_pass_refused(token, key, rules.ahead_ms, access)
+        self.why_pass_refused(token, key, &rules, access)
     }
 
-    fn why_pass_refused(&self, token: &str, key: &Key, ahead_ms: i64, access: Access<'_>) -> Option<String> {
+    fn why_pass_refused(&self, token: &str, key: &Key, rules: &Rules, access: Access<'_>) -> Option<String> {
         let decoded = STANDARD.decode(token).expect("a token R2 can read is in base64");
         let token = String::from_utf8(decoded).unwrap();
         let jwt = token.strip_prefix("jwt/").expect("a token R2 can read");
@@ -305,14 +331,14 @@ impl Guarded {
         }
         let claims = URL_SAFE_NO_PAD.decode(signed.split_once('.').unwrap().1).unwrap();
         let claims: serde_json::Value = serde_json::from_slice(&claims).unwrap();
-        assert_eq!(claims["bucket"], BUCKET);
-        assert_eq!(claims["aud"], HOST);
-        assert_eq!(claims["sub"], HOST.split('.').next().unwrap());
+        assert_eq!(claims["bucket"], rules.bucket);
+        assert_eq!(claims["aud"], rules.host);
+        assert_eq!(claims["sub"], rules.host.split('.').next().unwrap());
         assert_eq!(
             claims["actions"],
             serde_json::json!(["PutObject", "DeleteObject"])
         );
-        let now = (now_ms().unwrap() + ahead_ms) / 1000;
+        let now = (now_ms().unwrap() + rules.ahead_ms) / 1000;
         let issued = claims["iat"].as_i64().unwrap();
         if now >= issued + WEEK_SECONDS || now < issued - 3600 {
             return Some("the pass is over".into());

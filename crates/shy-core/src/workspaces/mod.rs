@@ -26,14 +26,14 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 
 use crate::{
-    DataDir, JoinCancel, NewStorage, Profile, Workspace, WorkspaceOptions,
+    BucketConfig, DataDir, JoinCancel, NewStorage, Profile, Workspace, WorkspaceOptions,
     config::WorkspaceConfig,
     device_settings::{DeviceSettings, DeviceSettingsFile},
     keys::{HostKeyStore, KeyStorage},
     membership::{invite::Invite, recovery::kit_workspace_id},
     ops::{new_random_id, now_ms},
     sync::Cadence,
-    transport::bucket::{Connector, s3_connector},
+    transport::bucket::{Connector, login::Login, s3_connector},
     views::{DueReminder, WorkspaceHuddle, WorkspaceItem, WorkspaceRing},
     workspace::CLOSING_WAIT,
 };
@@ -316,7 +316,19 @@ impl Workspaces {
         storage: impl Into<NewStorage>,
         options: impl Into<WorkspaceOptions>,
     ) -> Result<Workspace> {
-        let workspace_id = new_random_id();
+        self.create_as(new_random_id(), workspace_name, profile, storage, options)
+            .await
+    }
+
+    /// Like [`Workspaces::create`], for storage prepared for `workspace_id`.
+    pub(crate) async fn create_as(
+        &self,
+        workspace_id: String,
+        workspace_name: &str,
+        profile: Profile<'_>,
+        storage: impl Into<NewStorage>,
+        options: impl Into<WorkspaceOptions>,
+    ) -> Result<Workspace> {
         let data = self.prepare_folder(&workspace_id)?;
         let workspace = Workspace::create_with(
             &data,
@@ -329,6 +341,32 @@ impl Workspaces {
         )
         .await?;
         self.add_open(workspace).await
+    }
+
+    /// Checks that a workspace's new storage takes its keys, leaving nothing in it.
+    pub(crate) async fn check_storage(&self, storage: &NewStorage, workspace_id: &str) -> Result<()> {
+        storage.check_for(&self.connect, workspace_id).await
+    }
+
+    /// Deletes everything in a bucket, whichever workspace wrote it.
+    pub(crate) async fn empty_bucket(&self, bucket: BucketConfig) -> Result<()> {
+        let whole_bucket = "";
+        (self.connect)(whole_bucket, &Login::shared(bucket))?
+            .delete_everything()
+            .await?;
+        Ok(())
+    }
+
+    /// Deletes what a creation that failed left on this device, finished or not.
+    pub(crate) async fn discard(&self, workspace_id: &str) -> Result<()> {
+        let data = self.folder(workspace_id)?;
+        if Workspace::exists(&data.path) {
+            return self.leave(workspace_id).await;
+        }
+        if data.path.exists() {
+            self.delete_copy(&data).await?;
+        }
+        Ok(())
     }
 
     /// Joins with an invite, into a new folder of its own.

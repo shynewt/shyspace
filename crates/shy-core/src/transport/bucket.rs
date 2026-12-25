@@ -614,6 +614,15 @@ impl Bucket {
         }
     }
 
+    /// Deletes every object under this bucket's prefix; returns how many.
+    pub async fn delete_everything(&self) -> Result<usize> {
+        let paths: Vec<Path> = self.list("", None).await?;
+        for path in &paths {
+            self.delete(path).await?;
+        }
+        Ok(paths.len())
+    }
+
     /// Where this device's keys let it write.
     pub fn reach(&self) -> Reach {
         self.reach
@@ -1203,15 +1212,6 @@ impl Bucket {
             signing: self.signing,
             reach: self.reach,
         }
-    }
-
-    /// Deletes every object under this bucket's prefix; returns how many.
-    pub async fn delete_everything(&self) -> Result<usize> {
-        let paths: Vec<Path> = self.list("", None).await?;
-        for path in &paths {
-            self.delete(path).await?;
-        }
-        Ok(paths.len())
     }
 }
 

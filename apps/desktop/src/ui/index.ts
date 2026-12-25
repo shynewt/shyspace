@@ -40,6 +40,7 @@ export { Spinner } from "./Spinner";
 export { StatusLine } from "./StatusLine";
 export { Step } from "./Step";
 export { Switch } from "./Switch";
+export { TaskList, type TaskState } from "./TaskList";
 export { type ThemeSwatchColors, ThemeSwatches, type ThemeSwatchOption } from "./ThemeSwatches";
 export { Toasts } from "./Toasts";
 export { Tooltip, TooltipProvider } from "./Tooltip";

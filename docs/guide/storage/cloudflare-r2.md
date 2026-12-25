@@ -1,6 +1,6 @@
 ---
 title: Cloudflare R2
-summary: Our recommendation. Each device can only write its own files, messages can be locked, and downloads are free. Setup takes about 15 minutes.
+summary: Our recommendation. Each device can only write its own files, messages can be locked, and downloads are free. Setup takes a minute, or 15 by hand.
 ---
 
 R2 is Cloudflare's storage, and the one we recommend. It's the only provider where Shyspace can give every device its own access: a device can write its own files and nobody else's, and someone you remove loses that within seven days, without you changing any key.
@@ -13,8 +13,23 @@ R2 charges per request, after a free monthly amount, and nothing for downloads. 
 
 ## Before you start
 
-- A Cloudflare account with two-factor login on: **My Profile** › **Authentication**. The first time you use R2, Cloudflare asks you to add a payment method.
-- About 15 minutes. You do steps 1 and 2 before creating the workspace in step 3, and step 4 after.
+You need a Cloudflare account with R2 turned on, and two-factor login: **My Profile** › **Authentication**. The first time you use R2, Cloudflare asks you to add a payment method.
+
+## The quick way
+
+Shyspace can make the storage for you, with a code you create at Cloudflare.
+
+1. In Shyspace, choose **Create or restore a workspace**, fill in both names, and choose **Set it up for me**.
+2. Choose **Open Cloudflare**. The page is already filled in. Choose **Review token**, then **Create token**, and copy the code.
+3. Paste it in Shyspace, choose where to keep your data, and choose **Create workspace**.
+
+Shyspace makes the bucket, both keys and the lock on messages, creates the workspace, and deletes the code.
+
+> **Warning:** until it's deleted, anyone who has this code could take over your Cloudflare account, including any websites you have there. Don't send it to anyone. Shyspace never saves it, and first makes it stop working after an hour. If you create a code and don't use it, delete “shyspace setup” on [Cloudflare's API tokens page](https://dash.cloudflare.com/?to=/:account/api-tokens), because it won't expire by itself.
+
+If a step fails, choose **Try again**, or **Cancel** to remove what was made so far. If you close Shyspace in the middle, a new bucket and up to two keys may be left in Cloudflare. The keys have the bucket's full name in theirs, such as `shyspace main (shyspace-1a2b3c4d5e6f7a8b)`. To remove them, delete the bucket's lock rule, then the bucket, then its keys. First check that none of your workspaces uses that bucket: **Workspace settings** › **Storage** shows its name.
+
+If you'd rather not give Shyspace such a code, choose **I'll do it myself** and follow the steps below. It takes about 15 minutes: steps 1 and 2 before creating the workspace in step 3, and step 4 after.
 
 ## 1. Create the bucket
 

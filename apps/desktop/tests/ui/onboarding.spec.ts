@@ -5,9 +5,16 @@ async function openCreate(page: Page) {
   await expect(page.getByRole("heading", { name: "Create a workspace" })).toBeVisible();
 }
 
-async function fillBucket(page: Page, secret: string) {
-  await page.getByLabel("Workspace").fill("Acme");
+/** The form for a bucket and keys made by hand. */
+async function openByHand(page: Page) {
+  await openCreate(page);
+  await page.getByLabel("Workspace", { exact: true }).fill("Acme");
   await page.getByLabel("Your name").fill("Ada");
+  await page.getByRole("button", { name: /I'll do it myself/ }).click();
+  await expect(page.getByRole("heading", { name: "Set up storage yourself" })).toBeVisible();
+}
+
+async function fillBucket(page: Page, secret: string) {
   await page.getByLabel("Endpoint").fill("https://s3.example.com");
   await page.getByLabel("Bucket").fill("team");
   await page.getByLabel("Region").fill("auto");
@@ -82,7 +89,7 @@ test("switching between the two ways to join moves nothing on the screen", async
 });
 
 test("creating a workspace needs a bucket that passed the connection test", async ({ page }) => {
-  await openCreate(page);
+  await openByHand(page);
   const create = page.getByRole("button", { name: "Create workspace" });
   await fillBucket(page, "wrong-secret");
   await expect(create).toBeDisabled();
@@ -100,7 +107,7 @@ test("creating a workspace needs a bucket that passed the connection test", asyn
 });
 
 test("changing the settings after a passed test asks for a new test", async ({ page }) => {
-  await openCreate(page);
+  await openByHand(page);
   await fillBucket(page, "right-secret");
   await page.getByRole("button", { name: "Test connection" }).click();
   await expect(page.getByText("The bucket works")).toBeVisible();
@@ -112,7 +119,11 @@ test("changing the settings after a passed test asks for a new test", async ({ p
 
 test("the workspace name and bucket settings stop at the lengths a link code's QR code allows", async ({ page }) => {
   await openCreate(page);
-  const limits = { Workspace: 80, Endpoint: 270, Bucket: 63, Region: 32, "Access key ID": 128 };
+  await page.getByLabel("Workspace", { exact: true }).fill("a".repeat(90));
+  await expect(page.getByLabel("Workspace", { exact: true })).toHaveValue("a".repeat(80));
+  await page.getByLabel("Your name").fill("Ada");
+  await page.getByRole("button", { name: /I'll do it myself/ }).click();
+  const limits = { Endpoint: 270, Bucket: 63, Region: 32, "Access key ID": 128 };
   for (const [label, limit] of Object.entries(limits)) {
     await page.getByLabel(label).fill("a".repeat(limit + 10));
     await expect(page.getByLabel(label)).toHaveValue("a".repeat(limit));
@@ -120,15 +131,16 @@ test("the workspace name and bucket settings stop at the lengths a link code's Q
 });
 
 test("a look at another way to start loses nothing typed", async ({ page }) => {
-  await openCreate(page);
-  await page.getByLabel("Workspace", { exact: true }).fill("Acme");
+  await openByHand(page);
   await page.getByLabel("Endpoint").fill("https://0123abcd.r2.cloudflarestorage.com");
   await page.getByRole("group", { name: "Members' key" }).getByLabel("Access key ID").fill("MEMBERS");
+  await page.getByRole("button", { name: "Back to the names" }).click();
   await page.getByRole("button", { name: "Back to joining" }).click();
   await expect(page.getByLabel("Invite code")).toBeVisible();
   await openCreate(page);
 
   await expect(page.getByLabel("Workspace", { exact: true })).toHaveValue("Acme");
+  await page.getByRole("button", { name: /I'll do it myself/ }).click();
   await expect(page.getByRole("group", { name: "Members' key" }).getByLabel("Access key ID")).toHaveValue("MEMBERS");
 });
 
@@ -188,8 +200,8 @@ test("a join request can be cancelled while waiting, keeping what you typed", as
 
 test("in the smallest window the whole form can be scrolled to, from its title to the button", async ({ page }) => {
   await page.setViewportSize({ width: 640, height: 560 });
-  await openCreate(page);
-  const title = page.getByRole("heading", { name: "Create a workspace" });
+  await openByHand(page);
+  const title = page.getByRole("heading", { name: "Set up storage yourself" });
   await title.scrollIntoViewIfNeeded();
   await expect(title).toBeInViewport({ ratio: 1 });
   const create = page.getByRole("button", { name: "Create workspace" });
@@ -199,7 +211,7 @@ test("in the smallest window the whole form can be scrolled to, from its title t
 });
 
 test("pasting a bucket's address fills the endpoint, bucket and region, and names the provider", async ({ page }) => {
-  await openCreate(page);
+  await openByHand(page);
   await page.getByLabel("Endpoint").fill("https://shyspace-shynewt.s3.fr-par.scw.cloud");
   await expect(page.getByLabel("Endpoint")).toHaveValue("https://s3.fr-par.scw.cloud");
   await expect(page.getByLabel("Bucket")).toHaveValue("shyspace-shynewt");
@@ -208,7 +220,7 @@ test("pasting a bucket's address fills the endpoint, bucket and region, and name
 });
 
 test("a recognised address never overwrites a bucket or region you typed", async ({ page }) => {
-  await openCreate(page);
+  await openByHand(page);
   await page.getByLabel("Bucket").fill("my-bucket");
   await page.getByLabel("Region").fill("custom-1");
   await page.getByLabel("Endpoint").fill("https://other.s3.eu-central-1.amazonaws.com");
@@ -219,7 +231,7 @@ test("a recognised address never overwrites a bucket or region you typed", async
 });
 
 test("an address it doesn't know is left as typed", async ({ page }) => {
-  await openCreate(page);
+  await openByHand(page);
   await page.getByLabel("Endpoint").fill("https://minio.example.com");
   await expect(page.getByLabel("Endpoint")).toHaveValue("https://minio.example.com");
   await expect(page.getByLabel("Region")).toHaveValue("us-east-1");
@@ -227,9 +239,7 @@ test("an address it doesn't know is left as typed", async ({ page }) => {
 });
 
 test("on Cloudflare R2 a workspace starts with two keys, and one that can write is refused", async ({ page }) => {
-  await openCreate(page);
-  await page.getByLabel("Workspace").fill("Acme");
-  await page.getByLabel("Your name").fill("Ada");
+  await openByHand(page);
   // The key first: recognising the address keeps it, as the main key.
   await page.getByLabel("Access key ID").fill("MAIN");
   await page.getByLabel("Secret access key").fill("main-secret");

@@ -578,6 +578,22 @@ export type AudioDevices = { inputs: AudioDevice[]; outputs: AudioDevice[]; chos
 /** null means the system's default. */
 export type AudioDeviceChoice = { input: string | null; output: string | null };
 
+export type CloudflarePlace = "eu" | "anywhere";
+/** What a Cloudflare setup does, in order. */
+export type CloudflareStep =
+  | "limit_code"
+  | "make_storage"
+  | "make_keys"
+  | "protect_messages"
+  | "create_workspace"
+  | "delete_code";
+export type CloudflareResult = { session: Session; is_code_deleted: boolean };
+
+function rememberSetUp(result: CloudflareResult): CloudflareResult {
+  rememberSelected(result.session);
+  return result;
+}
+
 export const api = {
   session: () => invoke<Session | null>("session").then(rememberSelected),
   /** With `reading`, the key in `bucket` is the main one and `reading` the one members get. */
@@ -585,6 +601,15 @@ export const api = {
     invoke<Session>("create_workspace", { workspaceName, name, bucket, reading }).then(rememberSelected),
   joinWorkspace: (invite: string, name: string) =>
     invoke<Session>("join_workspace", { invite, name }).then(rememberSelected),
+  /**
+   * Makes the storage at Cloudflare with a code made there, and the workspace on it. After a failure,
+   * `continueCloudflareSetup` goes on where it stopped and `cancelCloudflareSetup` removes what it made.
+   */
+  startCloudflareSetup: (code: string, place: CloudflarePlace, workspaceName: string, name: string) =>
+    invoke<CloudflareResult>("start_cloudflare_setup", { code, place, workspaceName, name }).then(rememberSetUp),
+  continueCloudflareSetup: () => invoke<CloudflareResult>("continue_cloudflare_setup").then(rememberSetUp),
+  /** Whether the code is gone too. */
+  cancelCloudflareSetup: () => invoke<boolean>("cancel_cloudflare_setup"),
   /** Stops a join still waiting for the admin; `joinWorkspace` then fails. */
   cancelJoin: () => invoke<void>("cancel_join"),
   /** Shows how many things need you in the window title, the taskbar and the tray. */
@@ -943,6 +968,11 @@ export function onFileDrag(listener: (position: DropPoint | null) => void): () =
 /** This device's link ended without it being added: `takeEndedDeviceLink` says why. */
 export function onLinkEnded(listener: () => void): () => void {
   return subscribe<null>("link-ended", () => listener());
+}
+
+/** The step a Cloudflare setup is on. */
+export function onCloudflareStep(listener: (step: CloudflareStep) => void): () => void {
+  return subscribe<CloudflareStep>("cloudflare-step", listener);
 }
 
 /** A workspace this device was removed from couldn't be deleted, and why; the next start tries again. */

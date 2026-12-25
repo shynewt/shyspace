@@ -111,7 +111,7 @@ function Strong({ children }: { children: ReactNode }) {
   return <strong className="font-medium text-ink">{children}</strong>;
 }
 
-function ExternalLink({ url, children }: { url: string; children: ReactNode }) {
+export function ExternalLink({ url, children }: { url: string; children: ReactNode }) {
   return (
     <a
       href={url}
