@@ -6,7 +6,7 @@ const CODE = `cfat_${"aB3".repeat(12)}`;
 const steps = (page: Page) => page.getByRole("list", { name: "Setup steps" }).getByRole("listitem");
 
 async function openCode(page: Page) {
-  await page.getByRole("button", { name: /Set it up for me/ }).click();
+  await page.getByRole("button", { name: /Set up Cloudflare for me/ }).click();
   await expect(page.getByRole("heading", { name: "Set up with Cloudflare" })).toBeVisible();
 }
 
@@ -46,11 +46,20 @@ test("one code from Cloudflare sets everything up and opens the workspace", asyn
   await expect(page.getByLabel("Message #general")).toBeVisible();
 });
 
+test("choosing storage says that any S3-compatible provider works", async ({ page }) => {
+  const own = page.getByRole("button", { name: /Use my own S3 storage/ });
+  await expect(own).toContainText("any S3-compatible provider");
+  await own.click();
+
+  await page.getByLabel("Endpoint").fill("https://team.s3.fr-par.scw.cloud");
+  await expect(page.getByText("Scaleway, Paris")).toBeVisible();
+});
+
 test("the ways to set up wait for both names", async ({ page }) => {
   await page.getByLabel("Your name").fill(" ");
 
-  await expect(page.getByRole("button", { name: /Set it up for me/ })).toBeDisabled();
-  await expect(page.getByRole("button", { name: /I'll do it myself/ })).toBeDisabled();
+  await expect(page.getByRole("button", { name: /Set up Cloudflare for me/ })).toBeDisabled();
+  await expect(page.getByRole("button", { name: /Use my own S3 storage/ })).toBeDisabled();
   await expect(page.getByText("Fill in both names first.")).toBeVisible();
 });
 
@@ -137,7 +146,7 @@ test("a code that may be left at Cloudflare is pointed out", async ({ page }) =>
 
   await openCode(page);
   await page.getByRole("button", { name: "Open Cloudflare" }).click();
-  await page.getByRole("button", { name: "I'll do it myself instead" }).click();
+  await page.getByRole("button", { name: "Use my own S3 storage instead" }).click();
   await expect(page.getByText("Did you already make a code?")).toBeVisible();
   await page.getByRole("button", { name: "Back to the names" }).click();
   await expect(page.getByText("Did you already make a code?")).toBeVisible();
@@ -169,7 +178,7 @@ test("in the smallest window every part of the code screen can be reached", asyn
   await openCode(page);
   for (const part of [
     page.getByRole("heading", { name: "Set up with Cloudflare" }),
-    page.getByRole("button", { name: "I'll do it myself instead" }),
+    page.getByRole("button", { name: "Use my own S3 storage instead" }),
   ]) {
     await part.scrollIntoViewIfNeeded();
     await expect(part).toBeInViewport({ ratio: 1 });

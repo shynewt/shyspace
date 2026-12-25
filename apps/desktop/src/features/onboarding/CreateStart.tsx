@@ -50,28 +50,27 @@ export function CreateStart({
       <div className="mt-2">
         <h2 className="font-semibold">Storage</h2>
         <p className="mt-0.5 text-sm leading-relaxed text-muted">
-          Your messages and files are kept in your own Cloudflare account. They're encrypted, so Cloudflare can't read
-          them.
+          Your messages and files are kept in storage you own. They're encrypted, so the provider can't read them.
         </p>
       </div>
       {draft.mayHaveLeftCode && <LeftCodeNotice />}
       <ChoiceButton
         icon={<CloudCog size={18} />}
         badge="1 minute"
-        detail="Copy one code from Cloudflare and paste it here."
+        detail="The easiest way. Copy one code from Cloudflare and paste it here."
         disabled={!hasNames}
         onClick={onCloudflare}
       >
-        Set it up for me
+        Set up Cloudflare for me
       </ChoiceButton>
       <ChoiceButton
         icon={<ListChecks size={18} />}
         badge="15 minutes"
-        detail="Make the storage and keys by hand, so shyspace never gets into your Cloudflare account. You can also use another provider."
+        detail="Works with any S3-compatible provider: Cloudflare R2, AWS, Backblaze, Scaleway and others. You make the bucket and keys, so shyspace never gets into your account."
         disabled={!hasNames}
         onClick={onByHand}
       >
-        I'll do it myself
+        Use my own S3 storage
       </ChoiceButton>
       {!hasNames && <p className="text-center text-xs text-muted">Fill in both names first.</p>}
     </div>

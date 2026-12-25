@@ -45,8 +45,8 @@ export function CreateFlow({
       {stage.kind === "by_hand" && (
         <div className="flex flex-col gap-5">
           <SetupHeader
-            title="Set up storage yourself"
-            subtitle="We recommend Cloudflare R2, where each device gets its own access. Any other S3-compatible bucket works too."
+            title="Use your own S3 storage"
+            subtitle="Any S3-compatible provider works. We recommend Cloudflare R2, where each device gets its own access."
             backLabel="Back to the names"
             onBack={() => setStage({ kind: "start" })}
           />

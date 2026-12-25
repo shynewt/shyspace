@@ -83,7 +83,7 @@ test("a workspace that keeps failing still leaves a way to set up another", asyn
   await page.getByRole("button", { name: "Create or restore a workspace" }).click();
   await page.getByLabel("Workspace", { exact: true }).fill("Acme");
   await page.getByLabel("Your name").fill("Ada");
-  await page.getByRole("button", { name: /I'll do it myself/ }).click();
+  await page.getByRole("button", { name: /Use my own S3 storage/ }).click();
   await page.getByLabel("Endpoint").fill("https://s3.example.com");
   await page.getByLabel("Bucket").fill("team");
   await page.getByLabel("Region").fill("auto");

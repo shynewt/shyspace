@@ -40,7 +40,7 @@ Each provider's page in this guide says where to find them.
 
 1. Open Shyspace. On **Welcome to shyspace**, choose **Create or restore a workspace**.
 2. Fill in **Workspace** with your team's name, and **Your name** with the name others will see.
-3. Choose **I'll do it myself**, then paste the **Endpoint**. You can paste your bucket's own address instead: at Scaleway, AWS, Cloudflare R2, Backblaze B2, Hetzner, DigitalOcean or Wasabi, the app then fills in the bucket, region and provider under the field.
+3. Choose **Use my own S3 storage**, then paste the **Endpoint**. You can paste your bucket's own address instead: at Scaleway, AWS, Cloudflare R2, Backblaze B2, Hetzner, DigitalOcean or Wasabi, the app then fills in the bucket, region and provider under the field.
 4. Check **Bucket** and **Region**, then paste the keys. For Cloudflare R2 there are two: the **Main key**, which stays on your devices, and the **Members' key**, which everyone who joins gets.
 5. Choose **Test connection**. The app writes a small test file to the bucket, reads it back and deletes it. When it shows **The bucket works**, choose **Create workspace**.
 

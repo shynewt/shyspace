@@ -112,7 +112,7 @@ export function CloudflareCode({
           <ArrowRight size={15} className="transition-transform group-hover:translate-x-0.5" />
         </Button>
         <Button variant="ghost" onClick={onByHand}>
-          I'll do it myself instead
+          Use my own S3 storage instead
         </Button>
       </div>
     </form>

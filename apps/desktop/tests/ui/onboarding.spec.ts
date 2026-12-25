@@ -10,8 +10,8 @@ async function openByHand(page: Page) {
   await openCreate(page);
   await page.getByLabel("Workspace", { exact: true }).fill("Acme");
   await page.getByLabel("Your name").fill("Ada");
-  await page.getByRole("button", { name: /I'll do it myself/ }).click();
-  await expect(page.getByRole("heading", { name: "Set up storage yourself" })).toBeVisible();
+  await page.getByRole("button", { name: /Use my own S3 storage/ }).click();
+  await expect(page.getByRole("heading", { name: "Use your own S3 storage" })).toBeVisible();
 }
 
 async function fillBucket(page: Page, secret: string) {
@@ -122,7 +122,7 @@ test("the workspace name and bucket settings stop at the lengths a link code's Q
   await page.getByLabel("Workspace", { exact: true }).fill("a".repeat(90));
   await expect(page.getByLabel("Workspace", { exact: true })).toHaveValue("a".repeat(80));
   await page.getByLabel("Your name").fill("Ada");
-  await page.getByRole("button", { name: /I'll do it myself/ }).click();
+  await page.getByRole("button", { name: /Use my own S3 storage/ }).click();
   const limits = { Endpoint: 270, Bucket: 63, Region: 32, "Access key ID": 128 };
   for (const [label, limit] of Object.entries(limits)) {
     await page.getByLabel(label).fill("a".repeat(limit + 10));
@@ -140,7 +140,7 @@ test("a look at another way to start loses nothing typed", async ({ page }) => {
   await openCreate(page);
 
   await expect(page.getByLabel("Workspace", { exact: true })).toHaveValue("Acme");
-  await page.getByRole("button", { name: /I'll do it myself/ }).click();
+  await page.getByRole("button", { name: /Use my own S3 storage/ }).click();
   await expect(page.getByRole("group", { name: "Members' key" }).getByLabel("Access key ID")).toHaveValue("MEMBERS");
 });
 
@@ -201,7 +201,7 @@ test("a join request can be cancelled while waiting, keeping what you typed", as
 test("in the smallest window the whole form can be scrolled to, from its title to the button", async ({ page }) => {
   await page.setViewportSize({ width: 640, height: 560 });
   await openByHand(page);
-  const title = page.getByRole("heading", { name: "Set up storage yourself" });
+  const title = page.getByRole("heading", { name: "Use your own S3 storage" });
   await title.scrollIntoViewIfNeeded();
   await expect(title).toBeInViewport({ ratio: 1 });
   const create = page.getByRole("button", { name: "Create workspace" });
