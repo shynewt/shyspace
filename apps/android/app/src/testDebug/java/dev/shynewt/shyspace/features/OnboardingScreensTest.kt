@@ -52,7 +52,7 @@ class OnboardingScreensTest {
             ShyTheme(isDark = true) { WelcomeScreen(onLinkThisPhone = { asked += "link" }, developerTools = null, createError = null) }
         }
 
-        compose.onNodeWithText("I already use shyspace").performClick()
+        compose.onNodeWithText("New device").performClick()
 
         assertEquals(listOf("link"), asked)
         compose.onNodeWithText("For developers").assertDoesNotExist()
@@ -67,7 +67,7 @@ class OnboardingScreensTest {
         }
 
         compose.onNodeWithText("No workspaces on this phone yet.").assertExists()
-        compose.onNodeWithText("I already use shyspace").assertDoesNotExist()
+        compose.onNodeWithText("New device").assertDoesNotExist()
         compose.onNodeWithText("Create a test workspace").assertDoesNotExist()
         compose.onNodeWithText("For developers").performClick()
         compose.onNodeWithText("Create a test workspace").assertExists()

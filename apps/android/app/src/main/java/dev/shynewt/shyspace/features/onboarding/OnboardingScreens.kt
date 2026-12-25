@@ -104,9 +104,9 @@ fun WelcomeScreen(onLinkThisPhone: (() -> Unit)?, developerTools: (@Composable (
                 modifier = Modifier.widthIn(max = CONTENT_WIDTH).fillMaxWidth(),
             ) {
                 if (onLinkThisPhone != null) {
-                    Button(onClick = onLinkThisPhone, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.already_use)) }
+                    Button(onClick = onLinkThisPhone, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.new_device)) }
                     Text(
-                        stringResource(R.string.already_use_detail),
+                        stringResource(R.string.new_device_detail),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.textMuted,
                         textAlign = TextAlign.Center,

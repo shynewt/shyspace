@@ -12,8 +12,8 @@
     <string name="no_messages">No messages yet. Say hello.</string>
     <string name="no_workspace">No workspaces on this phone yet.</string>
     <string name="tagline">A team workspace for chat, pages and AI agents.</string>
-    <string name="already_use">I already use shyspace</string>
-    <string name="already_use_detail">Link this phone to your account on your computer.</string>
+    <string name="new_device">New device</string>
+    <string name="new_device_detail">Already use shyspace on your computer? Link this phone to it.</string>
     <string name="for_developers">For developers</string>
     <string name="link_scan_title">Scan the code on your computer</string>
     <string name="link_paste_title">Paste the code from your computer</string>
