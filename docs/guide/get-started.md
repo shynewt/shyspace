@@ -36,7 +36,7 @@ Each provider's page in this guide says where to find them.
 
 ## 3. Create the workspace
 
-1. Open Shyspace. On **Welcome to shyspace**, choose **Create**.
+1. Open Shyspace. On **Welcome to shyspace**, choose **Create or restore a workspace**.
 2. Fill in **Workspace** with your team's name, and **Your name** with the name others will see.
 3. Under **Storage bucket**, paste the **Endpoint**. You can paste your bucket's own address instead: at Scaleway, AWS, Cloudflare R2, Backblaze B2, Hetzner, DigitalOcean or Wasabi, the app then fills in the bucket, region and provider under the field.
 4. Check **Bucket** and **Region**, then paste the keys. For Cloudflare R2 there are two: the **Main key**, which stays on your devices, and the **Members' key**, which everyone who joins gets.
@@ -70,7 +70,7 @@ With the wrong bucket settings, someone with a key to the bucket could delete th
 2. Under **Who is it for?**, type their name, then choose **Create invite**.
 3. Choose **Copy invite code** and send it to them privately, for example in Signal or via [yopass](https://share.yopass.se/). The code works once, within 7 days, and holds no passwords.
 
-Your teammate installs Shyspace, chooses **Join**, pastes the code, types their name and chooses **Ask to join**. Their app shows a safety code and waits for approval.
+Your teammate installs Shyspace, pastes the code under **Join with an invite**, types their name and chooses **Ask to join**. Their app shows a safety code and waits for approval.
 
 4. A **Join requests** item appears in your workspace menu. Open it.
 5. Ask your teammate to read you their safety code, on a call or in person. If it matches the code on your screen, choose **Codes match, let in**.

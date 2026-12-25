@@ -2,31 +2,37 @@ import { type ClipboardEvent, type KeyboardEvent, useEffect, useRef, useState } 
 import { api, type CheckAfterRestart, type Session } from "../../lib/api";
 import { errorMessage } from "../../lib/toast";
 import { useFocusOnMount } from "../../lib/useFocusOnMount";
-import { Button, CheckCode, Field, Spinner, StatusLine, spokenCheckCode, TextArea } from "../../ui";
+import { Button, CheckCode, FormError, MenuPath, Spinner, StatusLine, Step, spokenCheckCode, TextArea } from "../../ui";
+import { isInviteCode } from "./codes";
 
 /** How often a link picked up after a restart asks again for its number. */
 const RECHECK_MS = 2_000;
 
-type Step = { kind: "paste" } | { kind: "asking" } | { kind: "check"; check: CheckAfterRestart };
+type Stage = { kind: "paste" } | { kind: "asking" } | { kind: "check"; check: CheckAfterRestart };
 
 /**
  * Linking this device to you on another device: paste the code it shows
  * (or type it and press Enter), tap there the number this one shows, and
  * this device opens the workspace for reading at once. With `resumed`, a
  * link a restart interrupted goes on where it was; `ended` says why the
- * last one ended.
+ * last one ended. An invite pasted here goes to `onInvite` instead.
  */
 export function LinkJoinForm({
+  code,
+  onCodeChange,
+  onInvite,
   onReady,
   resumed,
   ended,
 }: {
+  code: string;
+  onCodeChange: (code: string) => void;
+  onInvite: (invite: string) => void;
   onReady: (session: Session) => void;
   resumed?: CheckAfterRestart;
   ended?: string;
 }) {
-  const [code, setCode] = useState("");
-  const [step, setStep] = useState<Step>(resumed ? { kind: "check", check: resumed } : { kind: "paste" });
+  const [step, setStep] = useState<Stage>(resumed ? { kind: "check", check: resumed } : { kind: "paste" });
   const [problem, setProblem] = useState<string | null>(ended ?? null);
   const [announcement, setAnnouncement] = useState("");
   const isStopping = useRef(false);
@@ -76,9 +82,15 @@ export function LinkJoinForm({
     return () => window.clearTimeout(recheck);
   });
 
-  const tryCode = async (text: string) => {
-    setCode(text);
+  const changeCode = (text: string) => {
     setProblem(null);
+    if (isInviteCode(text)) onInvite(text);
+    else onCodeChange(text);
+  };
+
+  const tryCode = async (text: string) => {
+    changeCode(text);
+    if (isInviteCode(text)) return;
     if (text.trim().length === 0) return;
     try {
       await api.readLinkCode(text);
@@ -138,35 +150,46 @@ export function LinkJoinForm({
       )}
       {step.kind === "check" && <CheckStep check={step.check} onStop={stop} />}
       {step.kind === "paste" && (
-        <div className="flex flex-col gap-3">
-          <Field
-            label="Link code"
-            hint="On your other device, open Settings › Devices › Link a device. Paste the code, or type it and press Enter."
-            error={problem ?? undefined}
-          >
-            {(id) => (
-              <TextArea
-                id={id}
-                ref={field}
-                value={code}
-                onChange={(event) => {
-                  setCode(event.target.value);
-                  setProblem(null);
-                }}
-                onPaste={onPaste}
-                onKeyDown={onKeyDown}
-                placeholder="shyl3_…"
-                rows={4}
-                className="font-mono text-xs"
-              />
-            )}
-          </Field>
-          <div>
-            <Button variant="secondary" onClick={() => void pasteFromClipboard()}>
+        <>
+          <ol className="flex flex-col gap-5">
+            <Step number={1} isDone={false} title="On your other device, open">
+              <div className="mt-1.5">
+                <MenuPath places={["Settings", "Devices", "Link a device"]} />
+              </div>
+            </Step>
+            <Step number={2} isDone={false} title="Paste the code it shows">
+              <div className="mt-1.5 flex flex-col gap-1.5">
+                <TextArea
+                  aria-label="Link code"
+                  aria-invalid={problem !== null}
+                  ref={field}
+                  value={code}
+                  onChange={(event) => changeCode(event.target.value)}
+                  onPaste={onPaste}
+                  onKeyDown={onKeyDown}
+                  placeholder="Paste the code"
+                  rows={3}
+                  className="text-xs"
+                />
+                <FormError message={problem} />
+              </div>
+            </Step>
+          </ol>
+          <div className="mt-auto flex gap-2 pt-3">
+            <Button size="lg" onClick={() => void pasteFromClipboard()}>
               Paste
             </Button>
+            <Button
+              variant="primary"
+              size="lg"
+              disabled={code.trim() === ""}
+              onClick={() => void tryCode(code)}
+              className="flex-1"
+            >
+              Link this device
+            </Button>
           </div>
-        </div>
+        </>
       )}
     </>
   );

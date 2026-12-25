@@ -6,14 +6,27 @@ import { MAX_PROFILE_NAME_CHARS } from "../../lib/limits";
 import { reportError } from "../../lib/toast";
 import { useFocusOnMount } from "../../lib/useFocusOnMount";
 import { Button, Field, Input, TextArea } from "../../ui";
+import { isInviteCode, isLinkCode } from "./codes";
 import { SubmitButton } from "./SubmitButton";
 
-/** Any version's code, so an older one gets told why it no longer works. */
-const INVITE_CODE = /^shy\d+_/;
-
-export function JoinForm({ onReady }: { onReady: (session: Session) => void }) {
+/** What's typed in the form, kept by whoever shows it, so a look at another way to start loses nothing. */
+export function useJoinDraft() {
   const [invite, setInvite] = useState("");
   const [name, setName] = useState("");
+  return { invite, setInvite, name, setName };
+}
+
+/** Asking to join with an invite; a link code pasted here goes to `onLinkCode` instead. */
+export function JoinForm({
+  draft,
+  onLinkCode,
+  onReady,
+}: {
+  draft: ReturnType<typeof useJoinDraft>;
+  onLinkCode: (code: string) => void;
+  onReady: (session: Session) => void;
+}) {
+  const { invite, setInvite, name, setName } = draft;
   const [safetyCode, setSafetyCode] = useState<string | null>(null);
   const [isAsking, setAsking] = useState(false);
   const isCancelling = useRef(false);
@@ -46,17 +59,21 @@ export function JoinForm({ onReady }: { onReady: (session: Session) => void }) {
   if (safetyCode) return <WaitingForApproval safetyCode={safetyCode} onCancel={cancel} />;
 
   return (
-    <form onSubmit={submit} className="flex flex-col gap-3">
+    <form onSubmit={submit} className="flex flex-1 flex-col gap-3">
       <Field label="Invite code">
         {(id) => (
           <TextArea
             id={id}
             ref={firstInput}
             value={invite}
-            onChange={(event) => setInvite(event.target.value)}
-            placeholder="shy5_…"
-            rows={4}
-            className="font-mono text-xs"
+            onChange={(event) => {
+              const text = event.target.value;
+              if (isLinkCode(text)) onLinkCode(text);
+              else setInvite(text);
+            }}
+            placeholder="Paste the code you were sent"
+            rows={3}
+            className="text-xs"
           />
         )}
       </Field>
@@ -71,11 +88,7 @@ export function JoinForm({ onReady }: { onReady: (session: Session) => void }) {
           />
         )}
       </Field>
-      <SubmitButton
-        isBusy={isAsking}
-        isDisabled={!INVITE_CODE.test(invite.trim()) || !name.trim()}
-        icon={<Ticket size={15} />}
-      >
+      <SubmitButton isBusy={isAsking} isDisabled={!isInviteCode(invite) || !name.trim()} icon={<Ticket size={15} />}>
         Ask to join
       </SubmitButton>
     </form>

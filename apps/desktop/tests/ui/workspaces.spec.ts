@@ -130,7 +130,6 @@ test("a member removed under 0.1.8 or earlier can keep reading, then leave and j
   await workspaceMenu(page, "Acme").click();
   await page.getByRole("menuitem", { name: "Leave workspace…" }).click();
   await page.getByRole("dialog", { name: "Leave Acme?" }).getByRole("button", { name: "Leave workspace" }).click();
-  await page.getByRole("radio", { name: "Join" }).click();
   await page.getByLabel("Invite code").fill("shy5_new-invite");
   await page.getByLabel("Your name").fill("Ada");
   await page.getByRole("button", { name: /Ask to join/ }).click();

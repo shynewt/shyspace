@@ -80,6 +80,7 @@ test("a workspace that keeps failing still leaves a way to set up another", asyn
   await expect(page.getByText("this workspace was made by a different build")).toBeVisible();
 
   await page.getByRole("button", { name: "Set up another workspace" }).click();
+  await page.getByRole("button", { name: "Create or restore a workspace" }).click();
   await page.getByLabel("Workspace").fill("Acme");
   await page.getByLabel("Your name").fill("Ada");
   await page.getByLabel("Endpoint").fill("https://s3.example.com");

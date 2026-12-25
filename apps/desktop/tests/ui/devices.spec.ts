@@ -345,7 +345,7 @@ test("polls that can't reach the workspace show one quiet line, not an error eac
     .poll(() => page.evaluate(() => window.fake.devices.pendingLinkPolls), { timeout: 10_000 })
     .toBeGreaterThan(3);
   await expect(page.getByRole("alert")).toHaveCount(0);
-  await expect(dialog.getByText('On your new device, choose "I already use shyspace".')).toBeVisible();
+  await expect(dialog.getByText("Open shyspace on your new device, then scan or paste this code.")).toBeVisible();
 });
 
 test("a confirmation kept but not finished says linked, finishing", async ({ page }) => {

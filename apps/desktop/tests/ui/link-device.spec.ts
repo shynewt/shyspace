@@ -11,7 +11,7 @@ async function enterCode(page: Page, code: string) {
 async function chooseLinking(page: Page) {
   await page.goto("?start=onboarding");
   await expect(page.getByRole("heading", { name: "Welcome to shyspace" })).toBeVisible();
-  await page.getByRole("radio", { name: "I already use shyspace" }).click();
+  await page.getByRole("radio", { name: "New device" }).click();
 }
 
 test("a code that isn't a link code is explained once it's entered, not while typing", async ({ page }) => {
@@ -32,6 +32,17 @@ test("pasting a link code shows the number to tap on the other device", async ({
   await expect(page.getByText("On your other device, tap this number")).toBeVisible();
   await expect(page.getByText("482, 917", { exact: true })).toBeAttached();
   await expect(page.getByText("There's nothing to tap here.")).toBeVisible();
+});
+
+test("a typed link code can be sent with the button too", async ({ page }) => {
+  await chooseLinking(page);
+  const link = page.getByRole("button", { name: "Link this device" });
+  await expect(link).toBeDisabled();
+
+  await page.getByLabel("Link code").fill(LINK_CODE);
+  await link.click();
+
+  await expect(page.getByText("On your other device, tap this number")).toBeVisible();
 });
 
 test("after the hand-over the workspace opens for reading, and Send waits until it's added", async ({ page }) => {

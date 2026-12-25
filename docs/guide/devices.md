@@ -8,7 +8,7 @@ You can use Shyspace as yourself on more than one device in the same workspace. 
 ## Link a device
 
 1. On a device you already use, open **Settings › Devices** and choose **Link a device**. It shows a link code.
-2. On the new device, choose **I already use shyspace** and scan or paste the code.
+2. On the new device, choose **New device** and paste the code. On a phone, choose **I already use shyspace** and scan it.
 3. The new device shows a number. On the device you already use, tap the same number.
 
 The new device can read right away. It can write once the admin's app adds it, which happens the next time the admin's app is open and syncs.

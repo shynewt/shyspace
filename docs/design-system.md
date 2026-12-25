@@ -100,6 +100,8 @@ The app is for desktop windows, full screen (1280 to 2560 px wide) and split scr
 | `CheckCodeChoice` | the number to tap among decoys, plus "None of these"; three large buttons in a named group, never focused for you, so the person has to look |
 | `StatusLine` | how something stands, in one still line with an optional small icon (a link waiting, a device only reading); announced politely, never animated |
 | `Step` | one step of a numbered list of things to do (in an `ol`), with a check mark in place of its number once `isDone` |
+| `ChoiceButton` | a thin, full-width way to another screen: an icon, what it does and an arrow (creating or restoring a workspace, under the ways to join) |
+| `MenuPath` | where to click, in order, to reach something in the app, each place in its own small box |
 | `EmojiPicker` | a searchable emoji grid (names and keywords), recently used first, inside a `Popover`; it and its data load on first open, ship with the app and are never fetched from the network |
 | `ConfirmDialog` | asks before something that can't be undone (deletes), showing what it applies to; stays open showing the error if it fails; `cancelLabel` replaces "Cancel" where that would be unclear ("Keep linking") |
 | `Toasts` | transient messages above the message box, from `lib/toast.ts`: `showToast` (a success, or `"info"`), `showUndoToast`, `showReminderToast` (with Open) and `reportError` (announced as an alert) |

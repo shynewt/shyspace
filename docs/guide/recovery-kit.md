@@ -22,7 +22,7 @@ After you [change the storage key](storage/change-the-key.md), Shyspace shows yo
 Only do this if the old computer is gone. Two admins at once would make conflicting changes.
 
 1. Install Shyspace on the new computer.
-2. On **Welcome to shyspace**, choose **Restore admin**.
+2. On **Welcome to shyspace**, choose **Create or restore a workspace**, then **Restore admin**.
 3. Paste the kit and choose **Restore admin**.
 
 The app finds the workspace in the bucket and syncs it from there.

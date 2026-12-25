@@ -27,8 +27,8 @@ export function RestoreForm({ onReady }: { onReady: (session: Session) => void }
     <form onSubmit={submit} className="flex flex-col gap-3">
       <p className="flex gap-2 text-sm leading-relaxed text-muted">
         <LifeBuoy size={16} className="mt-0.5 shrink-0" />
-        For a workspace admin whose device was lost. Only restore if the old device is gone: two admins at once would
-        conflict.
+        Only do this if the device you ran the workspace from is gone. Two admins at once would make conflicting
+        changes.
       </p>
       <Field label="Recovery kit">
         {(id) => (

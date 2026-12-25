@@ -144,7 +144,7 @@ export function LinkDeviceDialog({ onClose }: { onClose: () => void }) {
               <CopyLine value={step.code} label="Copy the link code" fieldLabel="The link code" />
             </div>
             <StatusLine>
-              {isUnreachable ? UNREACHABLE : 'On your new device, choose "I already use shyspace".'}
+              {isUnreachable ? UNREACHABLE : "Open shyspace on your new device, then scan or paste this code."}
             </StatusLine>
           </>
         )}

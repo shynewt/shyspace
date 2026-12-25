@@ -11,6 +11,7 @@ import {
   Card,
   CheckCode,
   CheckCodeChoice,
+  ChoiceButton,
   ConfirmDialog,
   ContextMenu,
   CopyButton,
@@ -32,6 +33,7 @@ import {
   ListRow,
   Logo,
   Menu,
+  MenuPath,
   Notice,
   Popover,
   QrCode,
@@ -279,6 +281,15 @@ export default function Gallery() {
             </Step>
             <Step number={2} isDone={false} title="Paste it here" />
           </ol>
+        </Example>
+
+        <Example title="Where to go">
+          <div className="flex w-full max-w-[420px] flex-col gap-4">
+            <ChoiceButton icon={<Plus size={16} />} onClick={() => showToast("Opened")}>
+              Create or restore a workspace
+            </ChoiceButton>
+            <MenuPath places={["Settings", "Devices", "Link a device"]} />
+          </div>
         </Example>
 
         <Example title="Linking a device">

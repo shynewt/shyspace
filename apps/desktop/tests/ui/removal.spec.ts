@@ -76,7 +76,7 @@ test.describe("a workspace the admin removed you from", () => {
     await page.evaluate(() => window.fake.removal.removeMe());
     await removedNotice(page, "Acme").getByRole("button", { name: "OK" }).click();
 
-    await expect(page.getByRole("radio", { name: "Join" })).toBeVisible();
+    await expect(page.getByRole("radio", { name: "Join with an invite" })).toBeVisible();
   });
 
   test("shows that it's being deleted meanwhile, with nothing in it left to see or open", async ({ page }) => {
@@ -115,7 +115,6 @@ test.describe("a workspace the admin removed you from", () => {
     await openApp(page);
     await addTeam(page);
     await rail(page).getByRole("button", { name: "Add a workspace" }).click();
-    await page.getByRole("radio", { name: "Join" }).click();
     await page.getByLabel("Invite code").fill("shy5_an-invite");
 
     await page.evaluate(() => window.fake.removal.removeMe());
