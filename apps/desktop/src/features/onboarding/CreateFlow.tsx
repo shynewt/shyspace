@@ -59,7 +59,6 @@ export function CreateFlow({
           hasOpened={mayHaveLeftCode}
           onOpened={() => setMayHaveLeftCode(true)}
           onBack={() => setStage({ kind: "start" })}
-          onByHand={() => setStage({ kind: "by_hand" })}
           onCode={(code, place) => setStage({ kind: "working", code, place })}
         />
       )}

@@ -68,6 +68,7 @@ test("the code screen says what the code could do, and opens Cloudflare's page f
   await openCode(page);
 
   await expect(page.getByText(/could take over your Cloudflare account/)).toBeVisible();
+  await expect(page.getByLabel("Code from Cloudflare")).toHaveAccessibleDescription(/could take over/);
   await page.getByRole("button", { name: "Open Cloudflare" }).click();
 
   const [opened] = await openedLinks(page);
@@ -146,9 +147,9 @@ test("a code that may be left at Cloudflare is pointed out", async ({ page }) =>
 
   await openCode(page);
   await page.getByRole("button", { name: "Open Cloudflare" }).click();
-  await page.getByRole("button", { name: "Use my own S3 storage instead" }).click();
-  await expect(page.getByText("Did you already make a code?")).toBeVisible();
   await page.getByRole("button", { name: "Back to the names" }).click();
+  await expect(page.getByText("Did you already make a code?")).toBeVisible();
+  await page.getByRole("button", { name: /Use my own S3 storage/ }).click();
   await expect(page.getByText("Did you already make a code?")).toBeVisible();
 });
 
@@ -178,7 +179,7 @@ test("in the smallest window every part of the code screen can be reached", asyn
   await openCode(page);
   for (const part of [
     page.getByRole("heading", { name: "Set up with Cloudflare" }),
-    page.getByRole("button", { name: "Use my own S3 storage instead" }),
+    page.getByRole("button", { name: "Create workspace" }),
   ]) {
     await part.scrollIntoViewIfNeeded();
     await expect(part).toBeInViewport({ ratio: 1 });
