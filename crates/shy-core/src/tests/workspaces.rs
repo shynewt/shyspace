@@ -390,6 +390,25 @@ async fn an_app_keystore_holds_one_key_per_workspace_until_it_is_left() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_new_workspace_says_what_its_admin_does_first() {
+    let device = Device::new();
+    let acme = device
+        .workspaces()
+        .create("Acme", profile(), test_bucket_config(), Networking::Offline)
+        .await
+        .unwrap();
+
+    let page = acme.pages().unwrap().remove(0);
+    let text = acme.page_text(&page.id).unwrap();
+
+    let first_steps: Vec<_> = text.lines().filter(|line| line.starts_with("- [ ]")).collect();
+    assert_eq!(first_steps.len(), 3, "{text}");
+    assert!(first_steps[0].contains("recovery kit"));
+    assert!(first_steps[1].contains("Invite people"));
+    assert!(first_steps[2].contains("Link your phone"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_workspace_with_a_page_open_can_still_be_left() {
     let device = Device::new();
     let workspaces = device.workspaces();

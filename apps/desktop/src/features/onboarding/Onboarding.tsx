@@ -108,7 +108,7 @@ export function Onboarding({
           {!isSettingUp && (
             <>
               <SegmentedControl label="How to join" options={JOIN_MODES} value={mode} onChange={setMode} width="full" />
-              <motion.div key={mode} className="flex min-h-[272px] flex-col px-4 pt-5 pb-4" {...fade}>
+              <motion.div key={mode} className="flex min-h-[296px] flex-col px-4 pt-5 pb-4" {...fade}>
                 {mode === "invite" ? (
                   <JoinForm
                     draft={joinDraft}

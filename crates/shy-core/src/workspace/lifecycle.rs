@@ -87,7 +87,12 @@ impl Default for JoinCancel {
 }
 
 const GETTING_STARTED: &str = "# Welcome to shyspace\n\n\
-Everything here is end-to-end encrypted. Your bucket only ever stores ciphertext.\n\n\
+Everything here is end-to-end encrypted. Your storage only ever holds encrypted data.\n\n\
+## First steps for the admin\n\n\
+- [ ] **Save your recovery kit.** It lets you back in if you lose this computer. Choose the workspace's name at the top left, then **Workspace settings › Recovery**.\n\
+- [ ] **Invite people.** It's in the same menu, under the workspace's name.\n\
+- [ ] **Link your phone.** Choose your name at the bottom left, then **Settings › Devices › Link a device**.\n\n\
+## What you can do\n\n\
 - **Chat** in channels, react, and reply.\n\
 - **Pages** are collaborative markdown. Type together in real time.\n\
 - **Share a page** in chat by pasting its link; the card stays live.\n\

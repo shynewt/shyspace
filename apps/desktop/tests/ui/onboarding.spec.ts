@@ -273,3 +273,11 @@ test("on Cloudflare R2 a workspace starts with two keys, and one that can write 
   await expect(settings).toContainText("Each device has its own access.");
   await expect(settings.getByRole("list", { name: "Storage keys" })).toContainText("MEMBERS");
 });
+
+test("joining says where an invite comes from", async ({ page }) => {
+  await page.goto("?start=onboarding");
+
+  await expect(page.getByLabel("Invite code")).toHaveAccessibleDescription(
+    "Don't have one? Ask the person who runs the workspace to invite you.",
+  );
+});

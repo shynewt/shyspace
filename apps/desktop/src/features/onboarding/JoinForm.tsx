@@ -60,10 +60,11 @@ export function JoinForm({
 
   return (
     <form onSubmit={submit} className="flex flex-1 flex-col gap-3">
-      <Field label="Invite code">
-        {(id) => (
+      <Field label="Invite code" hint="Don't have one? Ask the person who runs the workspace to invite you.">
+        {(id, description) => (
           <TextArea
             id={id}
+            {...description}
             ref={firstInput}
             value={invite}
             onChange={(event) => {
