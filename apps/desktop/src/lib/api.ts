@@ -867,6 +867,8 @@ export const api = {
   setProfilePicture: (image: Uint8Array | null) =>
     invoke<void>("set_profile_picture", { image: image ? Array.from(image) : [] }),
   /** Null while that workspace isn't open, as while it closes to be deleted or to open again. */
+  /** Asks for a sync pass now; its end is a "sync" change. Fails with why no pass will come. */
+  trySyncingAgain: () => invoke<void>("try_syncing_again"),
   status: (workspaceId: string) => invoke<WorkspaceStatus | null>("status", { workspaceId }),
   /** Opens a workspace again, which checks whether this device is still in; doesn't select it. */
   reopenWorkspace: (workspaceId: string) => invoke<void>("reopen_workspace", { workspaceId }),

@@ -19,6 +19,7 @@ import { NavItem } from "./NavItem";
 import { PagesSection } from "./PagesSection";
 import { SidebarToggle } from "./ShellLayout";
 import { SyncIndicator } from "./SyncIndicator";
+import { SyncProblemCard, useSyncProblem } from "./SyncProblem";
 import { UpdateCard } from "./UpdatePrompt";
 import { WorkspaceMenu } from "./WorkspaceMenu";
 
@@ -26,6 +27,7 @@ import { WorkspaceMenu } from "./WorkspaceMenu";
 export function Sidebar({ status, onOpenSearch }: { status: WorkspaceStatus | undefined; onOpenSearch: () => void }) {
   const { mine, isElsewhere, incoming } = useMyHuddle();
   const readyUpdate = useReadyUpdate();
+  const syncProblem = useSyncProblem();
   return (
     <div className="flex h-full flex-col">
       <div className="flex items-center gap-2.5 pt-4 pr-2.5 pb-3 pl-4">
@@ -36,6 +38,8 @@ export function Sidebar({ status, onOpenSearch }: { status: WorkspaceStatus | un
         </div>
         <SidebarToggle placement="sidebar" />
       </div>
+
+      {syncProblem && <SyncProblemCard problem={syncProblem} />}
 
       <div className="px-3 pb-2">
         <button

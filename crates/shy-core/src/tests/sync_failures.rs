@@ -282,6 +282,44 @@ async fn trying_again_says_whether_a_loop_will_run_the_pass() {
     .expect("closed");
 }
 
+/// Going online failed when the app opened: trying again does it then.
+#[tokio::test(flavor = "multi_thread")]
+async fn trying_again_while_offline_goes_online_and_syncs() {
+    let root = tempfile::tempdir().unwrap();
+    let bucket = memory_bucket();
+    let dir = root.path().join("ada");
+    drop(create_admin(&dir, &bucket).await);
+    let ada = Workspace::open_with(&data_dir(&dir), connector(&bucket), Networking::Offline)
+        .await
+        .unwrap();
+    let mut changes = ada.subscribe();
+
+    ada.try_again().await.unwrap();
+
+    tokio::time::timeout(Duration::from_secs(30), next_pass(&mut changes))
+        .await
+        .expect("a pass once online");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn trying_again_says_when_no_pass_will_come() {
+    let root = tempfile::tempdir().unwrap();
+    let bucket = memory_bucket();
+    let dir = root.path().join("ada");
+    drop(create_admin(&dir, &bucket).await);
+    let ada = Workspace::open_with(&data_dir(&dir), connector(&bucket), Networking::Offline)
+        .await
+        .unwrap();
+    ada.shutdown().await.unwrap();
+
+    let refused = ada.try_again().await.unwrap_err();
+
+    assert_eq!(
+        refused.to_string(),
+        "shyspace stopped syncing this workspace. Close shyspace and open it again."
+    );
+}
+
 /// The loop is in a pass, held reading the bucket, when Try again asks: the
 /// pass asked for comes right after it, not at the next check.
 #[tokio::test(flavor = "multi_thread")]

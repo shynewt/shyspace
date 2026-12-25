@@ -21,6 +21,7 @@ mod pages_live;
 mod removal;
 mod single_instance;
 mod storage_keys;
+mod sync_retry;
 mod tray;
 mod updates;
 mod window;
@@ -1373,6 +1374,7 @@ pub fn run() {
             revoke_invite,
             search,
             removal::status,
+            sync_retry::try_syncing_again,
             removal::reopen_workspace,
             removal::removal_notes,
             removal::dismiss_removal_note,

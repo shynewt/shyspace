@@ -112,6 +112,8 @@ export class FakeRemoval {
     switch (command) {
       case "status":
         return this.status(requireString(args, "workspaceId"));
+      case "try_syncing_again":
+        return null;
       case "reopen_workspace":
         return this.reopen(requireString(args, "workspaceId"));
       case "removal_notes": {

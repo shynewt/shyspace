@@ -18,7 +18,7 @@ export function InlineNotice({
 }: {
   tone: keyof typeof TONES;
   children: ReactNode;
-  action?: { label: string; onClick: () => void };
+  action?: { label: string; onClick: () => void; isBusy?: boolean };
 }) {
   return (
     <div className={cx("flex gap-2 rounded-lg px-2 py-1.5 text-xs leading-snug", TONES[tone].box)}>
@@ -29,7 +29,8 @@ export function InlineNotice({
           <button
             type="button"
             onClick={action.onClick}
-            className="mt-1 block font-medium text-ink underline-offset-2 hover:underline"
+            disabled={action.isBusy}
+            className="mt-1 block font-medium text-ink underline-offset-2 not-disabled:hover:underline disabled:text-muted"
           >
             {action.label}
           </button>

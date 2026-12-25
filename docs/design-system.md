@@ -87,7 +87,7 @@ The app is for desktop windows, full screen (1280 to 2560 px wide) and split scr
 | `DayDivider` | a day's heading in a dated list ("Today", "Monday, April 27"); no side margin, so it spans what the list gives it and lines up with the rows (a channel wraps it in its 20 px gutter) |
 | `CountBadge` | a count pill ("3", "@2", "4 new"), `accent` or `danger`, or `quiet` (grey) for things only waiting, like drafts; takes motion props so it can pop in when the count changes |
 | `Notice` | a callout inside a screen: `info` (read-only and other things to know), `warning` or `danger` (something to fix), with an optional title |
-| `InlineNotice` | a one-line problem and the one `action` that fixes it, for narrow places where a `Notice` is too big (the huddle bar) |
+| `InlineNotice` | a one-line problem and the one `action` that fixes it, for narrow places where a `Notice` is too big (the huddle bar, a lasting sync problem in the sidebar); the action waits while `isBusy` |
 | `RelativeTime` | a past moment as short as stays clear ("Yesterday 4:41 PM"), the full date on hover |
 | `SegmentedControl` | picking one of a few options: a radio group (arrow keys move the choice) named by `label`, sized to its options or `width="full"` |
 | `ThemeSwatches` | picking a theme: a radio group of cards, each a tiny window in the theme's light and dark colours with its name and an optional small `detail` ("the workspace's default"), three to a row; `disabled` for someone who can only look |

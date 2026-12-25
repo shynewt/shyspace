@@ -143,7 +143,7 @@ class HomeViewModelTest {
         // only Try again brings a pass within the wait below.
         acme.syncInTheBackground()
         val failedBefore = acme.syncProblems().lastFailedMs
-        assertTrue(acme.checkNow())
+        acme.tryAgain()
         withTimeout(30_000) { while (acme.syncProblems().lastFailedMs == failedBefore) delay(50) }
 
         home.tryAgain()

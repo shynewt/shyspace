@@ -34,6 +34,7 @@ import { ShellLayout } from "./ShellLayout";
 import { ShortcutsDialog } from "./ShortcutsDialog";
 import { Sidebar } from "./Sidebar";
 import { StatusDialog } from "./StatusDialog";
+import { SyncProblemProvider } from "./SyncProblem";
 import { useSidebar } from "./useSidebar";
 import { useWorkspaceKeys } from "./useWorkspaceKeys";
 import { ViewHeader } from "./ViewHeader";
@@ -199,54 +200,56 @@ export function Shell({ session, status }: { session: Session; status: Workspace
 
   return (
     <WorkspaceContext.Provider value={context}>
-      <HuddleProvider>
-        <ShellLayout
-          sidebar={sidebar}
-          sidebarContent={<Sidebar status={status} onOpenSearch={() => openSearch()} />}
-          rail={spaces.workspaces.length > 1 ? <WorkspaceRail shownRemoval={removal} /> : null}
-        >
-          {/* No exit animation: switching while a view fades in could leave AnimatePresence waiting forever on an exit, with nothing shown. */}
-          {view && (
-            <motion.div
-              key={viewKey(view)}
-              className="absolute inset-0"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              transition={tweens.fast}
-            >
-              {view.kind === "channel" && (
-                <ScrollMemoryContext.Provider value={scrollMemory}>
-                  <ChannelView channelId={view.id} thread={view.thread} focus={view.focus} restore={restore} />
-                </ScrollMemoryContext.Provider>
-              )}
-              {view.kind === "page" && <PageView pageId={view.id} mentionAt={view.at} />}
-              {view.kind === "inbox" && <InboxView />}
-              {view.kind === "later" && <LaterView />}
-              {view.kind === "files" && <DriveView />}
-              {view.kind === "drafts" && <DraftsAndSentView />}
-            </motion.div>
-          )}
-          {!view && !sidebar.isDocked && <ViewHeader />}
-        </ShellLayout>
-        <CommandPalette
-          open={paletteQuery !== null}
-          initialQuery={paletteQuery ?? ""}
-          onOpenChange={(open) => setPaletteQuery(open ? (paletteQuery ?? "") : null)}
-        />
-        <StatusDialog open={isStatusOpen} onOpenChange={setStatusOpen} current={me?.status ?? null} />
-        <FullProfileDialog
-          memberId={shownProfile?.memberId ?? null}
-          returnFocusTo={shownProfile?.returnFocusTo ?? null}
-          onClose={() => setShownProfile(null)}
-        />
-        <ShortcutsDialog open={isShortcutsOpen} onOpenChange={setShortcutsOpen} />
-        <SettingsDialog
-          target={settingsTarget}
-          onNavigate={setSettingsTarget}
-          onClose={() => setSettingsTarget(null)}
-        />
-        <RemovedNotice removal={removal} />
-      </HuddleProvider>
+      <SyncProblemProvider status={status}>
+        <HuddleProvider>
+          <ShellLayout
+            sidebar={sidebar}
+            sidebarContent={<Sidebar status={status} onOpenSearch={() => openSearch()} />}
+            rail={spaces.workspaces.length > 1 ? <WorkspaceRail shownRemoval={removal} /> : null}
+          >
+            {/* No exit animation: switching while a view fades in could leave AnimatePresence waiting forever on an exit, with nothing shown. */}
+            {view && (
+              <motion.div
+                key={viewKey(view)}
+                className="absolute inset-0"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                transition={tweens.fast}
+              >
+                {view.kind === "channel" && (
+                  <ScrollMemoryContext.Provider value={scrollMemory}>
+                    <ChannelView channelId={view.id} thread={view.thread} focus={view.focus} restore={restore} />
+                  </ScrollMemoryContext.Provider>
+                )}
+                {view.kind === "page" && <PageView pageId={view.id} mentionAt={view.at} />}
+                {view.kind === "inbox" && <InboxView />}
+                {view.kind === "later" && <LaterView />}
+                {view.kind === "files" && <DriveView />}
+                {view.kind === "drafts" && <DraftsAndSentView />}
+              </motion.div>
+            )}
+            {!view && !sidebar.isDocked && <ViewHeader />}
+          </ShellLayout>
+          <CommandPalette
+            open={paletteQuery !== null}
+            initialQuery={paletteQuery ?? ""}
+            onOpenChange={(open) => setPaletteQuery(open ? (paletteQuery ?? "") : null)}
+          />
+          <StatusDialog open={isStatusOpen} onOpenChange={setStatusOpen} current={me?.status ?? null} />
+          <FullProfileDialog
+            memberId={shownProfile?.memberId ?? null}
+            returnFocusTo={shownProfile?.returnFocusTo ?? null}
+            onClose={() => setShownProfile(null)}
+          />
+          <ShortcutsDialog open={isShortcutsOpen} onOpenChange={setShortcutsOpen} />
+          <SettingsDialog
+            target={settingsTarget}
+            onNavigate={setSettingsTarget}
+            onClose={() => setSettingsTarget(null)}
+          />
+          <RemovedNotice removal={removal} />
+        </HuddleProvider>
+      </SyncProblemProvider>
     </WorkspaceContext.Provider>
   );
 }

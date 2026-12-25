@@ -6,6 +6,7 @@ import { useMyHuddle } from "../huddles/HuddleContext";
 import { HuddlePill } from "../huddles/HuddlePill";
 import { IncomingHuddlePill } from "../huddles/IncomingHuddle";
 import { SidebarToggle, useShellLayout } from "./ShellLayout";
+import { SyncProblemPill, useSyncProblem } from "./SyncProblem";
 import { UpdatePill } from "./UpdatePrompt";
 
 /** The bar at the top of a view or panel: one line, with a rule below. */
@@ -22,6 +23,7 @@ export function ViewHeader({ children, className }: { children?: ReactNode; clas
   const { sidebar } = useShellLayout();
   const { mine, incoming } = useMyHuddle();
   const readyUpdate = useReadyUpdate();
+  const syncProblem = useSyncProblem();
   return (
     <header className={cx("@container/header px-5", HEADER_BAR, className)}>
       <AnimatePresence initial={false}>
@@ -35,6 +37,7 @@ export function ViewHeader({ children, className }: { children?: ReactNode; clas
           ) : (
             incoming && <IncomingHuddlePill key="incoming" incoming={incoming} />
           ))}
+        {!sidebar.isDocked && syncProblem && <SyncProblemPill key="sync-problem" problem={syncProblem} />}
         {!sidebar.isDocked && readyUpdate && <UpdatePill key="update" version={readyUpdate} />}
       </AnimatePresence>
     </header>

@@ -83,8 +83,9 @@ class ThreadViewModel(
     fun tryAgain() {
         viewModelScope.launch {
             followed.withWorkspace { workspace ->
-                syncRetry.start(workspace::checkNow)
-                mutableState.update { it.copy(syncLine = syncRetry.shown(it.syncLine)) }
+                syncRetry.start(workspace::tryAgain) {
+                    mutableState.update { it.copy(syncLine = syncRetry.shown(it.syncLine)) }
+                }
             }
         }
     }

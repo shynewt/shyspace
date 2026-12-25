@@ -122,8 +122,9 @@ class HomeViewModel(private val core: ShyCore, private val removals: Removals) :
         val handle = shown ?: return
         viewModelScope.launch {
             handle.withWorkspace { workspace ->
-                syncRetry.start(workspace::checkNow)
-                mutableState.update { state -> if (state is HomeState.Ready) state.copy(syncLine = syncRetry.shown(state.syncLine)) else state }
+                syncRetry.start(workspace::tryAgain) {
+                    mutableState.update { state -> if (state is HomeState.Ready) state.copy(syncLine = syncRetry.shown(state.syncLine)) else state }
+                }
             }
         }
     }
