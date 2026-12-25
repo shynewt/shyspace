@@ -1032,11 +1032,14 @@ impl Bucket {
             .context("can't delete from the bucket")
     }
 
-    /// Writes a small object in `folder` and deletes it again.
+    /// Writes a small object in `folder` and deletes it again. Only a refused
+    /// write counts as refused: a delete that is comes as another failure.
     pub async fn try_writing_in(&self, folder: &str) -> Result<()> {
         let path = Path::from(format!("{folder}/{}", hex::encode(rand::random::<[u8; 8]>())));
         self.put(&path, Vec::new()).await?;
-        self.delete(&path).await
+        self.delete(&path)
+            .await
+            .map_err(|error| anyhow!("wrote to the bucket, but can't delete from it: {error:#}"))
     }
 
     /// Whether deleted or overwritten data can be brought back, proved

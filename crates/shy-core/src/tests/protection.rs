@@ -18,7 +18,11 @@ use object_store::{
 };
 
 use super::support::*;
-use crate::{Networking, Workspace, transport::bucket::Bucket, views::StorageProtection};
+use crate::{
+    Networking, Workspace,
+    transport::{bucket::Bucket, heads::is_refused},
+    views::StorageProtection,
+};
 
 /// What a provider does with versions.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -255,6 +259,17 @@ async fn version_ids_that_keep_nothing_count_as_unprotected() {
             "{versions:?}"
         );
     }
+}
+
+/// Trying keys out relies on it: a key that writes but can't delete must not
+/// pass for one that only reads.
+#[tokio::test]
+async fn a_write_that_cant_be_deleted_is_not_mistaken_for_a_refused_write() {
+    let bucket = Bucket::without_signing(Arc::new(FakeStore::new(Versions::None, true)));
+
+    let failed = bucket.try_writing_in("ops/mine").await.unwrap_err();
+
+    assert!(!is_refused(&failed), "{failed:#}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
