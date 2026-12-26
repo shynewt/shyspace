@@ -5,8 +5,10 @@ import { type Browser, BUCKET, CliMember, withApp, withTempDirs } from "./harnes
 const TIMEOUT = { timeout: 30_000 };
 
 async function createWorkspace(app: Browser) {
+  await app.$("button*=Create or restore a workspace").click();
   await app.$("aria/Workspace").setValue("Acme");
   await app.$("aria/Your name").setValue("Ada");
+  await app.$("button*=Use my own S3 storage").click();
   await app.$("aria/Endpoint").setValue(BUCKET.endpoint);
   await app.$("aria/Bucket").setValue(BUCKET.bucket);
   await app.$("aria/Region").setValue(BUCKET.region);
