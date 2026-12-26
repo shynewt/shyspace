@@ -70,23 +70,29 @@ test("an invite you started to fill in is still there after a look at the other 
   await expect(page.getByLabel("Your name")).toHaveValue("Grace");
 });
 
-test("switching between the two ways to join moves nothing on the screen", async ({ page }) => {
-  const other = page.getByRole("button", { name: "Create or restore a workspace" });
-  const welcome = page.getByRole("heading", { name: "Welcome to shyspace" });
-  const places = async () =>
-    [await welcome.boundingBox(), await other.boundingBox()].map((box) => Math.round(box?.y ?? -1));
-  await expect(async () => {
-    const before = await places();
-    await page.waitForTimeout(100);
-    expect(await places()).toEqual(before);
-  }).toPass();
-  const joining = await places();
+for (const [font, spacing] of [
+  ["the usual font", "normal"],
+  ["a wider font", "0.05em"],
+] as const) {
+  test(`switching between the two ways to join moves nothing on the screen, in ${font}`, async ({ page }) => {
+    await page.addStyleTag({ content: `* { letter-spacing: ${spacing} !important; }` });
+    const other = page.getByRole("button", { name: "Create or restore a workspace" });
+    const welcome = page.getByRole("heading", { name: "Welcome to shyspace" });
+    const places = async () =>
+      [await welcome.boundingBox(), await other.boundingBox()].map((box) => Math.round(box?.y ?? -1));
+    await expect(async () => {
+      const before = await places();
+      await page.waitForTimeout(100);
+      expect(await places()).toEqual(before);
+    }).toPass();
+    const joining = await places();
 
-  await page.getByRole("radio", { name: "New device" }).click();
-  await expect(page.getByLabel("Link code")).toBeVisible();
+    await page.getByRole("radio", { name: "New device" }).click();
+    await expect(page.getByLabel("Link code")).toBeVisible();
 
-  expect(await places()).toEqual(joining);
-});
+    expect(await places()).toEqual(joining);
+  });
+}
 
 test("creating a workspace needs a bucket that passed the connection test", async ({ page }) => {
   await openByHand(page);
@@ -278,6 +284,6 @@ test("joining says where an invite comes from", async ({ page }) => {
   await page.goto("?start=onboarding");
 
   await expect(page.getByLabel("Invite code")).toHaveAccessibleDescription(
-    "Don't have one? Ask the person who runs the workspace to invite you.",
+    "No invite? Ask the person who runs the workspace.",
   );
 });
