@@ -45,11 +45,18 @@ const MIGRATIONS: &[&str] = &[
 /// fingerprint is taken may alter. Each release's kept fixture holds the
 /// same.
 #[cfg(test)]
-pub(crate) const RELEASED_SCHEMAS: &[(&str, usize, &str)] = &[(
-    "0.1.8",
-    16,
-    "4c7d0ff2aeec3c21319c73fc30bf752c0624da9ecd02d97efac64a169025bb9f",
-)];
+pub(crate) const RELEASED_SCHEMAS: &[(&str, usize, &str)] = &[
+    (
+        "0.1.8",
+        16,
+        "4c7d0ff2aeec3c21319c73fc30bf752c0624da9ecd02d97efac64a169025bb9f",
+    ),
+    (
+        "0.1.9",
+        18,
+        "677ce2e4b348242aaff2825af176280e2367836b68cdd661f46d0141a84e59d3",
+    ),
+];
 
 /// Two meta values, no table: whether a removal deletes this copy, and
 /// whether it's hidden as likely removed. An older version would show a
