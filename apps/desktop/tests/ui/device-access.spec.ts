@@ -392,6 +392,28 @@ test("it can all be done from the keyboard, and closing gives focus back", async
   await expect(page.getByRole("dialog", { name: "Save your updated recovery kit" })).toBeVisible();
 });
 
+test("Escape the moment the setup opens closes the setup, not the settings under it", async ({ page }) => {
+  await startOnR2(page);
+  const panel = await openStorage(page);
+  const setUpButton = panel.getByRole("button", { name: "Set up" });
+  await setUpButton.focus();
+  await setUpButton.evaluate(async (button) => {
+    const setupOpened = new Promise<void>((resolve) => {
+      new MutationObserver((_, observer) => {
+        if (document.querySelectorAll("[role=dialog]").length < 2) return;
+        observer.disconnect();
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        resolve();
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    if (button instanceof HTMLElement) button.click();
+    await setupOpened;
+  });
+
+  await expect(page.getByRole("dialog", { name: "Give each device its own access" })).toHaveCount(0);
+  await expect(setUpButton).toBeVisible();
+});
+
 test("the setup fits a narrow window without scrolling sideways", async ({ page }) => {
   await page.setViewportSize({ width: 640, height: 520 });
   await startOnR2(page);

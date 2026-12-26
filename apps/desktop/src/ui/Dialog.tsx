@@ -5,6 +5,7 @@ import { type ReactNode, type RefObject, useEffect, useRef } from "react";
 import { cx } from "./cx";
 import { IconButton } from "./IconButton";
 import { fade, pop } from "./motion";
+import { useEscapeForTopDialog } from "./openDialogs";
 
 type DialogProps = {
   open: boolean;
@@ -65,6 +66,7 @@ export function Dialog({
   useEffect(() => {
     if (open) returnTarget.current = returnFocusTo;
   }, [open, returnFocusTo]);
+  const passEscapeToTopDialog = useEscapeForTopDialog(open, onOpenChange);
   return (
     <RadixDialog.Root open={open} onOpenChange={onOpenChange}>
       <RadixDialog.Portal>
@@ -79,6 +81,7 @@ export function Dialog({
         >
           <RadixDialog.Content
             asChild
+            onEscapeKeyDown={passEscapeToTopDialog}
             onPointerDownOutside={(event) => {
               // Pressing the window's drag strip moves the window; it isn't a click away from the dialog.
               const isOnDragStrip =
